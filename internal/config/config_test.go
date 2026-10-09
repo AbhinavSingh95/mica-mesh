@@ -1,8 +1,10 @@
 package config_test
 
 import (
+	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -11,7 +13,58 @@ import (
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	meshruntime "github.com/AbhinavSingh95/mica-mesh/internal/runtime"
+	"golang.org/x/sys/unix"
 )
+
+func TestConfigFileTypeHelper(t *testing.T) {
+	path := os.Getenv("MICA_CONFIG_FILE_TYPE_TEST")
+	if path == "" {
+		return
+	}
+	if _, err := config.Load(path, true); err == nil || !strings.Contains(err.Error(), "regular file") {
+		t.Fatalf("non-regular configuration: %v", err)
+	}
+}
+
+func TestConfigRejectsNonRegularFilesWithoutBlocking(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "config.pipe")
+	if err := unix.Mkfifo(fifo, 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "config-link")
+	if err := os.Symlink(fifo, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{fifo, link, dir, os.DevNull} {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			// A separate process bounds even a blocked open and is always reaped.
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestConfigFileTypeHelper$")
+			cmd.Env = append(os.Environ(), "MICA_CONFIG_FILE_TYPE_TEST="+path, "GORACE="+os.Getenv("GORACE")+" atexit_sleep_ms=0")
+			out, err := cmd.CombinedOutput()
+			if ctx.Err() != nil {
+				t.Fatalf("configuration read blocked: %v", ctx.Err())
+			}
+			if err != nil {
+				t.Fatalf("configuration rejection failed: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+func TestConfigAcceptsSymlinkToRegularFile(t *testing.T) {
+	path := configFile(t, `{"runtime_port":8081}`)
+	link := filepath.Join(t.TempDir(), "config-link.json")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := config.Load(link, true)
+	if err != nil || loaded.Config.RuntimePort != 8081 {
+		t.Fatalf("regular config symlink: %+v, %v", loaded, err)
+	}
+}
 
 func configFile(t *testing.T, contents string) string {
 	t.Helper()

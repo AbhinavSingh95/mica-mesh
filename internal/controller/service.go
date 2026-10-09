@@ -11,6 +11,7 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
@@ -387,8 +388,15 @@ func (s *Service) acquireConnection(workerID, endpoint string) (*workerConnectio
 	key := connectionKey{workerID, endpoint}
 	c := s.connections[key]
 	if c == nil {
+		// Heartbeats drive bounded reverse probes. Limit transport backoff and
+		// stalled handshakes so a retained connection cannot hide a recovered
+		// worker behind gRPC's default 120-second/20-second waits.
+		transportBackoff := backoff.DefaultConfig
+		transportBackoff.MaxDelay = time.Second
 		// NewClient does not do network I/O; the first cancellable RPC connects.
-		conn, err := grpc.NewClient(endpoint, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, err := grpc.NewClient(endpoint,
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+			grpc.WithConnectParams(grpc.ConnectParams{Backoff: transportBackoff, MinConnectTimeout: 2 * time.Second}))
 		if err != nil {
 			return nil, err
 		}

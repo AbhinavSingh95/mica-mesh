@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/runtime"
+	"golang.org/x/sys/unix"
 )
 
 // Config contains command settings, with roles supplied separately by start flags.
@@ -80,14 +81,23 @@ type Loaded struct {
 // have been applied, so typed file values (including zero) can be overridden.
 func Load(path string, required bool) (Loaded, error) {
 	cfg := Default()
-	file, err := os.Open(path)
+	// Nonblocking open lets descriptor validation reject FIFOs without waiting
+	// for another process. Inspect the opened file to avoid a path-check race.
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		if !required && errors.Is(err, os.ErrNotExist) {
 			return Loaded{Config: cfg}, nil
 		}
 		return Loaded{}, fmt.Errorf("read configuration %q: %w", path, err)
 	}
-	data, readErr := io.ReadAll(io.LimitReader(file, maxConfigBytes+1))
+	info, readErr := file.Stat()
+	if readErr == nil && !info.Mode().IsRegular() {
+		readErr = errors.New("configuration must be a regular file; select a JSON file")
+	}
+	var data []byte
+	if readErr == nil {
+		data, readErr = io.ReadAll(io.LimitReader(file, maxConfigBytes+1))
+	}
 	if err := errors.Join(readErr, file.Close()); err != nil {
 		return Loaded{}, fmt.Errorf("read configuration %q: %w", path, err)
 	}

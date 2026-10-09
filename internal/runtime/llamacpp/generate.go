@@ -204,8 +204,8 @@ func (r *Runtime) checkTokenBudget(ctx context.Context, prompt string, limit int
 			return malformed()
 		}
 		for decoder.More() {
-			var id int64
-			if decoder.Decode(&id) != nil || id < 0 {
+			var id *int64
+			if decoder.Decode(&id) != nil || id == nil || *id < 0 {
 				return malformed()
 			}
 			count++

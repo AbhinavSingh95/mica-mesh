@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -952,5 +953,130 @@ func TestDeletedMembershipPrunesPendingProbes(t *testing.T) {
 	s.mu.Unlock()
 	if queued != 0 || pending != 0 {
 		t.Fatalf("deleted workers retained queued probes: %d/%d", queued, pending)
+	}
+}
+
+// stalledWorkerListener interrupts an established connection and withholds the
+// next HTTP/2 handshake. Later sockets reach the same healthy worker immediately.
+type stalledWorkerListener struct {
+	net.Listener
+	mu       sync.Mutex
+	active   []net.Conn
+	holdNext bool
+	held     chan struct{}
+}
+
+func (l *stalledWorkerListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		l.mu.Lock()
+		l.active = append(l.active, conn)
+		hold := l.holdNext
+		l.holdNext = false
+		l.mu.Unlock()
+		if hold {
+			close(l.held)
+			continue
+		}
+		return conn, nil
+	}
+}
+
+func (l *stalledWorkerListener) interrupt() {
+	l.mu.Lock()
+	l.holdNext = true
+	active := l.active
+	l.active = nil
+	l.mu.Unlock()
+	for _, conn := range active {
+		_ = conn.Close()
+	}
+}
+
+func TestReverseProbeRecoversFromStalledHandshake(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := &stalledWorkerListener{Listener: listener, held: make(chan struct{})}
+	w := &rpcWorker{}
+	server := grpc.NewServer(protocol.GenerationServerOption())
+	meshv1.RegisterWorkerServiceServer(server, w)
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(gate) }()
+	t.Cleanup(func() {
+		server.Stop()
+		await(t, served)
+		// The withheld socket never reaches grpc.Server, so this fixture owns it.
+		gate.mu.Lock()
+		active := gate.active
+		gate.active = nil
+		gate.mu.Unlock()
+		for _, conn := range active {
+			_ = conn.Close()
+		}
+	})
+	model := serviceModel()
+	s := New(serviceID(50), NewRegistry(model))
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	registration := &meshv1.RegisterWorkerRequest{WorkerId: serviceID(1), Endpoint: gate.Addr().String(), ProtocolMajor: 1,
+		Hardware: &meshv1.HardwareInfo{Hostname: "worker"}, Model: &meshv1.ModelDescriptor{Id: model.ID, Sha256: model.SHA256, ContextTokens: 4096}, Capacity: 1, Report: idleReport()}
+	registerReady(t, s, registration)
+	connection, err := s.acquireConnection(registration.WorkerId, registration.Endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.releaseConnection(connection)
+	state := connection.conn.GetState()
+	gate.interrupt()
+	disconnected, stopWaiting := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stopWaiting()
+	if !connection.conn.WaitForStateChange(disconnected, state) {
+		t.Fatal("reverse channel did not observe the interrupted socket")
+	}
+	// This probe starts the retained channel's reconnect. Its one-second RPC
+	// deadline must not leave an independent twenty-second handshake in progress.
+	s.probeWorker(registration.WorkerId)
+	await(t, gate.held)
+	if got := s.registry.Snapshot(time.Now())[0].State; got != meshv1.WorkerState_WORKER_STATE_UNHEALTHY {
+		t.Fatalf("failed reverse probe left worker state %v", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("healthy worker stayed unavailable behind a stalled reverse handshake")
+		case <-ticker.C:
+			if _, err := s.Heartbeat(ctx, &meshv1.HeartbeatRequest{WorkerId: registration.WorkerId, Report: idleReport()}); err != nil {
+				t.Fatal(err)
+			}
+			// Drive the same bounded reverse probe that Heartbeat queues, without
+			// waiting for an unobservable background queue phase.
+			s.probeWorker(registration.WorkerId)
+			rows := s.registry.Snapshot(time.Now())
+			if len(rows) != 1 || rows[0].WorkerId != registration.WorkerId {
+				t.Fatalf("recovery changed worker membership: %v", rows)
+			}
+			if rows[0].State == meshv1.WorkerState_WORKER_STATE_READY {
+				reservation, err := s.registry.Reserve(model.ID, inference().RequestId, time.Now())
+				if err != nil {
+					t.Fatalf("recovered worker was not eligible: %v", err)
+				}
+				if !s.registry.Release(reservation) {
+					t.Fatal("could not release recovered worker reservation")
+				}
+				return
+			}
+		}
 	}
 }

@@ -494,7 +494,7 @@ func TestTemplateRejectsInvalidUTF8(t *testing.T) {
 	}
 }
 func TestTokenizationAndTemplateFailures(t *testing.T) {
-	for name, payload := range map[string]string{"missing": "{}", "bad id": "{\"tokens\":[\"x\"]}", "negative": "{\"tokens\":[-1]}", "empty": "{\"tokens\":[]}", "trailing": "{\"tokens\":[1]}{}", "oversized": strings.Repeat(" ", 65537) + `{"tokens":[1]}`} {
+	for name, payload := range map[string]string{"missing": "{}", "bad id": "{\"tokens\":[\"x\"]}", "null": `{"tokens":[null]}`, "null after id": `{"tokens":[1,null]}`, "negative": "{\"tokens\":[-1]}", "empty": "{\"tokens\":[]}", "trailing": "{\"tokens\":[1]}{}", "oversized": strings.Repeat(" ", 65537) + `{"tokens":[1]}`} {
 		t.Run(name, func(t *testing.T) {
 			f := setup(t)
 			f.tokenHandler = func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, payload) }
