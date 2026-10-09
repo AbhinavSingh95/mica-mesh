@@ -12,7 +12,7 @@ import (
 
 func (m *screen) commandMenuView(budget int) (string, *tea.Cursor) {
 	input, cursor := m.editorView("Commands · type to filter", m.command)
-	footer := m.wrap(m.styles.muted.Render("↑/↓ Select · Tab Complete\nEnter Open · Esc Back"))
+	footer := m.controlsView("↑/↓ Select · Tab Complete · Enter Open · Esc Back")
 	if m.notice != "" {
 		footer = m.wrap(m.styles.waiting.Render(cleanText(m.notice))) + "\n" + footer
 	}
@@ -141,7 +141,7 @@ func (m *screen) logsView(budget int) string {
 		label = "Paused · End resumes live logs"
 	}
 	header := m.wrap(m.section("Logs") + "\n" + m.styles.muted.Render(label))
-	footer := m.detailFooter("PgUp/PgDn Scroll · End Live\n/ Commands · Esc Back · Ctrl-C")
+	footer := m.detailFooter("PgUp/PgDn Scroll · End Live · / Commands · Esc Back · Ctrl-C")
 	room := max(0, budget-lipgloss.Height(header)-lipgloss.Height(footer))
 	if room == 0 {
 		return header + "\n" + footer
@@ -160,9 +160,28 @@ func (m *screen) logsView(budget int) string {
 // Keep action feedback outside the scrollable details, including while logs
 // are paused. Longer address instructions remain in the status content.
 func (m *screen) detailFooter(controls string) string {
-	footer := m.wrap(m.styles.muted.Render(controls))
+	footer := m.controlsView(controls)
 	if m.notice != "" && !strings.Contains(m.notice, "\n") {
 		footer = m.wrap(m.styles.waiting.Render(cleanText(m.notice))) + "\n" + footer
 	}
 	return footer
+}
+
+// Wrap between hints so a key and its action stay together on narrow screens.
+func (m *screen) controlsView(controls string) string {
+	var lines []string
+	line := ""
+	for _, hint := range strings.Split(controls, " · ") {
+		next := hint
+		if line != "" {
+			next = line + " · " + hint
+		}
+		if line != "" && lipgloss.Width(next) > m.contentWidth() {
+			lines = append(lines, line)
+			line = hint
+		} else {
+			line = next
+		}
+	}
+	return m.styles.muted.Render(strings.Join(append(lines, line), "\n"))
 }

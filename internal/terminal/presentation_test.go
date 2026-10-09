@@ -300,19 +300,24 @@ func TestComposerGrowsWithInputAndKeepsOnePromptMarker(t *testing.T) {
 	}
 }
 
-func TestWideLayoutUsesCenteredReadingColumn(t *testing.T) {
+func TestWideLayoutUsesAvailableWidth(t *testing.T) {
 	for _, width := range []int{160, 240} {
 		m := readyScreen()
 		m.Update(tea.WindowSizeMsg{Width: width, Height: 40})
 		m.Update(tea.PasteMsg{Content: "hello 世界"})
 		v := m.View()
 		lines := strings.Split(ansi.Strip(v.Content), "\n")
+		foundDivider := false
 		for _, line := range lines {
 			if strings.HasPrefix(strings.TrimSpace(line), "──") {
-				if len([]rune(strings.TrimSpace(line))) != 104 || strings.Index(line, "─") != (width-104)/2 {
-					t.Fatalf("wide layout has no centered reading column: %q", line)
+				foundDivider = true
+				if len([]rune(strings.TrimSpace(line))) != width-4 || strings.Index(line, "─") != 2 {
+					t.Fatalf("layout does not use available width with fixed margins: %q", line)
 				}
 			}
+		}
+		if !foundDivider {
+			t.Fatal("layout lost its divider")
 		}
 		if v.Cursor == nil {
 			t.Fatal("wide layout lost its cursor")
@@ -320,7 +325,45 @@ func TestWideLayoutUsesCenteredReadingColumn(t *testing.T) {
 		line := lines[v.Cursor.Y]
 		index := strings.Index(line, "hello 世界")
 		if index < 0 || v.Cursor.X != lipgloss.Width(line[:index]+"hello 世界") {
-			t.Fatal("centering moved the cursor away from the input")
+			t.Fatal("layout moved the cursor away from the input")
+		}
+	}
+}
+
+func TestControlsStayOnOneLineWhenTheyFit(t *testing.T) {
+	for _, width := range []int{80, 120, 240} {
+		for _, command := range []string{"logs", "status", "doctor", "agents", "help", "menu", "roles"} {
+			t.Run(fmt.Sprintf("%d/%s", width, command), func(t *testing.T) {
+				m := readyScreen()
+				m.Update(tea.WindowSizeMsg{Width: width, Height: 32})
+				controls := []string{"PgUp/PgDn Scroll", "/ Commands", "Esc Back", "Ctrl-C"}
+				switch command {
+				case "menu":
+					m.menu = true
+					controls = []string{"↑/↓ Select", "Tab Complete", "Enter Open", "Esc Back"}
+				case "roles":
+					m.state.phase = picking
+					controls = []string{"↑/↓ Select", "Enter Start", "F1 Help", "Ctrl-C"}
+				default:
+					m.activateCommand(command)
+					if command == "logs" {
+						controls = append(controls, "End Live")
+					}
+				}
+				text := ansi.Strip(m.View().Content)
+				for _, line := range strings.Split(text, "\n") {
+					if !strings.Contains(line, controls[0]) {
+						continue
+					}
+					for _, control := range controls {
+						if !strings.Contains(line, control) {
+							t.Fatalf("control %q moved off the footer line: %s", control, text)
+						}
+					}
+					return
+				}
+				t.Fatalf("footer controls missing: %s", text)
+			})
 		}
 	}
 }

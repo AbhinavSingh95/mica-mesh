@@ -47,9 +47,9 @@ func (m *screen) setTheme(dark bool) {
 
 func (m *screen) roomy() bool { return m.width >= 60 && m.height >= 24 }
 
-// Keep prose and input readable on a wide terminal. All panels share this
-// width, so wrapping and cursor placement use the same coordinate system.
-func (m *screen) contentWidth() int { return min(104, max(1, m.width-4)) }
+// All panels use the available width inside the two-cell side margins.
+// Wrapping and cursor placement share this coordinate system.
+func (m *screen) contentWidth() int { return max(1, m.width-4) }
 
 func (m *screen) section(label string) string {
 	return m.styles.muted.Render(strings.ToUpper(label))

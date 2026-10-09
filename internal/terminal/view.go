@@ -44,13 +44,13 @@ func (m *screen) View() tea.View {
 	case m.menu:
 		body, cursor = m.commandMenuView(budget)
 	case m.panelKind == helpPanel:
-		body = m.panel(m.helpView(), "PgUp/PgDn Scroll · / Commands\nEsc Back · Ctrl-C Cancel/exit", budget)
+		body = m.panel(m.helpView(), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C Cancel/exit", budget)
 	case m.panelKind == diagnosisPanel:
-		body = m.panel(m.section("Diagnosis")+"\n"+m.diagnosisStatus()+"\n"+cleanText(m.state.notice)+"\n\n"+cleanText(m.state.diagnosis), "PgUp/PgDn Scroll · / Commands\nEsc Back · Ctrl-C Cancel/exit", budget)
+		body = m.panel(m.section("Diagnosis")+"\n"+m.diagnosisStatus()+"\n"+cleanText(m.state.notice)+"\n\n"+cleanText(m.state.diagnosis), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C Cancel/exit", budget)
 	case m.panelKind == statusPanel:
-		body = m.panel(m.statusView(), "PgUp/PgDn Scroll · / Commands\nEsc Back · Ctrl-C Cancel/exit", budget)
+		body = m.panel(m.statusView(), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C Cancel/exit", budget)
 	case m.panelKind == agentsPanel:
-		body = m.panel(m.agentsView(), "PgUp/PgDn Scroll · / Commands\nEsc Back · Ctrl-C Cancel/exit", budget)
+		body = m.panel(m.agentsView(), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C Cancel/exit", budget)
 	case m.panelKind == logsPanel:
 		body = m.logsView(budget)
 	case m.editing:
@@ -59,7 +59,7 @@ func (m *screen) View() tea.View {
 			label = "Runtime port (1–65535)"
 		}
 		body, cursor = m.editorView(label, m.prompt)
-		body += "\n" + m.styles.muted.Render("Enter Apply · Esc Back")
+		body += "\n" + m.controlsView("Enter Apply · Esc Back")
 	case m.state.phase == picking:
 		body = m.pickerView(budget)
 	case m.state.phase == choosingNetwork:
@@ -105,12 +105,10 @@ func (m *screen) frame(content string, cursor *tea.Cursor) tea.View {
 	if len(lines) > max(1, m.height-2) {
 		lines = lines[:max(1, m.height-2)]
 	}
-	left := max(2, (m.width-width)/2)
-	right := max(0, m.width-width-left)
-	v := tea.NewView(lipgloss.NewStyle().Padding(1, right, 1, left).Render(strings.Join(lines, "\n")))
+	v := tea.NewView(lipgloss.NewStyle().Padding(1, 2).Render(strings.Join(lines, "\n")))
 	v.AltScreen = true
 	if cursor != nil {
-		cursor.X += left
+		cursor.X += 2
 		cursor.Y++
 		if cursor.Y < m.height-1 && cursor.X < m.width-2 {
 			v.Cursor = cursor
@@ -122,7 +120,7 @@ func (m *screen) wrap(s string) string {
 	return lipgloss.NewStyle().Width(m.contentWidth()).MaxWidth(m.contentWidth()).Render(s)
 }
 func (m *screen) panel(text, footer string, budget int) string {
-	foot := m.wrap(m.styles.muted.Render(footer))
+	foot := m.controlsView(footer)
 	if m.panelKind != homePanel {
 		foot = m.detailFooter(footer)
 	}
@@ -177,7 +175,7 @@ func (m *screen) pickerView(budget int) string {
 		}
 		text += "\n" + line
 	}
-	return m.panel(text, "↑/↓ Select · Enter Start · F1 Help\nCtrl-C or q Exit", budget)
+	return m.panel(text, "↑/↓ Select · Enter Start · F1 Help · Ctrl-C or q Exit", budget)
 }
 func (m *screen) listener() string {
 	if m.state.role == config.RoleController {
@@ -248,7 +246,7 @@ func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea
 	if m.requestBusy() {
 		footer = "PgUp History · / Commands · Ctrl-C"
 	} else if m.state.phase == failed {
-		footer = "/retry · /doctor · /roles\n/ Commands · Ctrl-C Exit"
+		footer = "/retry · /doctor · /roles · / Commands · Ctrl-C Exit"
 	}
 	input, cursor = m.editorView(label, m.prompt)
 	if m.roomy() {
@@ -261,7 +259,7 @@ func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea
 	if !m.canSubmit() {
 		cursor = nil
 	}
-	input += "\n" + m.styles.muted.Render(footer)
+	input += "\n" + m.controlsView(footer)
 	header = m.wrap(header)
 	input = m.wrap(input)
 	// Notices can be long. Keep the input and footer visible while the full
@@ -420,7 +418,7 @@ func (m *screen) agentView(budget int) string {
 	}
 	footer := "/ Commands · Ctrl-C Exit"
 	if m.state.phase == failed {
-		footer = "/retry · /doctor · /roles\n" + footer
+		footer = "/retry · /doctor · /roles · " + footer
 	}
 	if m.state.network != app.Local && len(m.state.candidates) > 1 && !m.state.agent.Membership.Registered {
 		out += "\nChoose a Controller (↑/↓, Enter):"
@@ -445,8 +443,8 @@ func (m *screen) agentView(budget int) string {
 			out += "\n\n" + m.styles.muted.Render("Start a Controller in another terminal or on another Mac.")
 		}
 	}
-	if lipgloss.Height(m.wrap(out))+lipgloss.Height(m.wrap(footer)) > budget {
-		footer = "PgUp/PgDn Details\n" + footer
+	if lipgloss.Height(m.wrap(out))+lipgloss.Height(m.controlsView(footer)) > budget {
+		footer = "PgUp/PgDn Details · " + footer
 	}
 	return m.panel(out, footer, budget)
 }
