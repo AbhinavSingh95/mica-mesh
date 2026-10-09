@@ -43,7 +43,7 @@ func (m *screen) commandMenuView(budget int) (string, *tea.Cursor) {
 		}
 		// Menu descriptions are summaries; full help remains scrollable.
 		for _, row := range strings.Split(line, "\n") {
-			lines = append(lines, style.Width(max(1, m.width-4)).MaxWidth(max(1, m.width-4)).Render(row))
+			lines = append(lines, style.Width(m.contentWidth()).MaxWidth(m.contentWidth()).Render(row))
 		}
 	}
 	if len(matches) == 0 {
@@ -67,6 +67,9 @@ func (m *screen) helpView() string {
 
 func (m *screen) statusView() string {
 	out := m.section("Status") + "\n" + m.diagnosisStatus()
+	if strings.Contains(m.notice, "\n") {
+		out += "\n\n" + cleanText(m.notice)
+	}
 	if m.state.role == config.RoleWorker {
 		out += "\n\n" + m.agentDetails()
 	} else {
@@ -74,14 +77,11 @@ func (m *screen) statusView() string {
 		if endpoint == "" {
 			endpoint = m.listener()
 		}
-		out += "\n\nController endpoint  " + cleanText(endpoint) + "\nModel  " + cleanText(m.state.cfg.Model) + "\n" + m.agentCounts()
+		out += "\n" + m.agentCounts() + "\n\n" + m.detailGroup("Connections", [][2]string{{"Controller endpoint", endpoint}}) + "\n\n" + m.detailGroup("Model", [][2]string{{"Model", m.state.cfg.Model}})
 		out += "\nUse /agents for membership and capacity details."
 	}
 	if m.state.notice != "" {
 		out += "\n\n" + cleanText(m.state.notice)
-	}
-	if strings.Contains(m.notice, "\n") {
-		out += "\n\n" + cleanText(m.notice)
 	}
 	return out
 }

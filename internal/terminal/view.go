@@ -15,7 +15,7 @@ import (
 
 // View lays out copied display state. It performs no application work.
 func (m *screen) View() tea.View {
-	width := max(1, m.width-4)
+	width := m.contentWidth()
 	role := ""
 	if m.state.role == config.RoleController {
 		role = "Controller"
@@ -99,16 +99,18 @@ func (m *screen) View() tea.View {
 	return m.frame(content, cursor)
 }
 func (m *screen) frame(content string, cursor *tea.Cursor) tea.View {
-	width := max(1, m.width-4)
+	width := m.contentWidth()
 	content = lipgloss.NewStyle().Width(width).MaxWidth(width).Render(content)
 	lines := strings.Split(content, "\n")
 	if len(lines) > max(1, m.height-2) {
 		lines = lines[:max(1, m.height-2)]
 	}
-	v := tea.NewView(lipgloss.NewStyle().Padding(1, 2).Render(strings.Join(lines, "\n")))
+	left := max(2, (m.width-width)/2)
+	right := max(0, m.width-width-left)
+	v := tea.NewView(lipgloss.NewStyle().Padding(1, right, 1, left).Render(strings.Join(lines, "\n")))
 	v.AltScreen = true
 	if cursor != nil {
-		cursor.X += 2
+		cursor.X += left
 		cursor.Y++
 		if cursor.Y < m.height-1 && cursor.X < m.width-2 {
 			v.Cursor = cursor
@@ -117,7 +119,7 @@ func (m *screen) frame(content string, cursor *tea.Cursor) tea.View {
 	return v
 }
 func (m *screen) wrap(s string) string {
-	return lipgloss.NewStyle().Width(max(1, m.width-4)).MaxWidth(max(1, m.width-4)).Render(s)
+	return lipgloss.NewStyle().Width(m.contentWidth()).MaxWidth(m.contentWidth()).Render(s)
 }
 func (m *screen) panel(text, footer string, budget int) string {
 	foot := m.wrap(m.styles.muted.Render(footer))
@@ -136,7 +138,7 @@ func (m *screen) panel(text, footer string, budget int) string {
 }
 
 func (m *screen) card(content string) string {
-	return m.styles.border.Width(m.width-4).Padding(0, 1).Render(content)
+	return m.styles.border.Width(m.contentWidth()).Padding(0, 1).Render(content)
 }
 
 // editorView returns the cursor relative to its own layout. Explicit offsets
@@ -146,7 +148,7 @@ func (m *screen) editorView(label string, editor textarea.Model) (string, *tea.C
 	input := editor.View()
 	cursor := editor.Cursor()
 	if m.roomy() {
-		input = m.card(input)
+		input = m.styles.composer.Width(m.contentWidth()).Padding(0, 1).Render(input)
 		if cursor != nil {
 			cursor.X += 2 // Border and one column of inner padding.
 			cursor.Y++
@@ -242,13 +244,20 @@ func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea
 			label = m.activity() + " Stopping · checking Agent cleanup"
 		}
 	}
-	footer := "Enter Send · / Commands · Ctrl-C Cancel/exit"
+	footer := "Enter Send · Ctrl-J New line · / Commands · Ctrl-C Cancel/exit"
 	if m.requestBusy() {
 		footer = "PgUp History · / Commands · Ctrl-C"
 	} else if m.state.phase == failed {
 		footer = "/retry · /doctor · /roles\n/ Commands · Ctrl-C Exit"
 	}
 	input, cursor = m.editorView(label, m.prompt)
+	if m.roomy() {
+		header += "\n"
+		input = "\n" + input
+		if cursor != nil {
+			cursor.Y++
+		}
+	}
 	if !m.canSubmit() {
 		cursor = nil
 	}
@@ -269,7 +278,7 @@ func (m *screen) controllerView(budget int) (string, *tea.Cursor) {
 	header, input, cursor, room := m.controllerLayout(budget)
 	response := ""
 	for _, r := range m.records {
-		prompt := m.styles.accent.Render("› "+r.prompt) + "\n"
+		prompt := m.styles.accent.Bold(true).Render("› "+r.prompt) + "\n"
 		answer := r.response
 		if r.omitted {
 			answer = omission + answer
@@ -303,7 +312,7 @@ func (m *screen) controllerView(budget int) (string, *tea.Cursor) {
 			// remains visible. Page Up still reaches every retained field.
 			response += prompt + style.Render(meta) + "\n" + answer + "\n"
 		} else {
-			response += prompt + answer + "\n" + style.Render(meta) + "\n"
+			response += prompt + "\n" + answer + "\n" + style.Render(meta) + "\n\n"
 		}
 	}
 	prefix := header
@@ -458,7 +467,17 @@ func (m *screen) agentDetails() string {
 	if controller == "" {
 		controller = "Not selected"
 	}
-	return "Name  " + agentName(m.state.agent.WorkerID) + "\nHost  " + cleanText(m.state.agent.Hostname) + "\nModel  " + cleanText(model) + "\nAgent listen  " + cleanText(endpoint) + fmt.Sprintf("\nRuntime address  127.0.0.1:%d", m.state.cfg.RuntimePort) + "\nController address  " + cleanText(controller) + "\nAgent ID  " + cleanText(m.state.agent.WorkerID)
+	return m.detailGroup("Connections", [][2]string{{"Agent listen", endpoint}, {"Runtime address", fmt.Sprintf("127.0.0.1:%d", m.state.cfg.RuntimePort)}, {"Controller address", controller}}) + "\n\n" +
+		m.detailGroup("Model", [][2]string{{"Model", model}}) + "\n\n" +
+		m.detailGroup("Identity", [][2]string{{"Name", agentName(m.state.agent.WorkerID)}, {"Host", m.state.agent.Hostname}, {"Agent ID", m.state.agent.WorkerID}})
+}
+
+func (m *screen) detailGroup(title string, fields [][2]string) string {
+	out := m.styles.accent.Bold(true).Render(strings.ToUpper(title))
+	for _, field := range fields {
+		out += "\n" + m.styles.muted.Render(fmt.Sprintf("%-18s  ", field[0])) + cleanText(field[1])
+	}
+	return out
 }
 
 func firstLine(s string) string {

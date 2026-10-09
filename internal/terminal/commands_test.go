@@ -75,7 +75,7 @@ func TestHomeLeavesDetailedAddressesBehindStatus(t *testing.T) {
 	}
 	typeKeys(m, "/status")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if text = ansi.Strip(m.View().Content); !strings.Contains(text, "Runtime address") || !strings.Contains(text, "Agent listen") || !strings.Contains(text, "Host  studio-mac") {
+	if text = ansi.Strip(m.View().Content); !strings.Contains(text, "Runtime address") || !strings.Contains(text, "Agent listen") || !strings.Contains(text, "Host") || !strings.Contains(text, "studio-mac") {
 		t.Fatalf("status lost role details: %s", text)
 	}
 }

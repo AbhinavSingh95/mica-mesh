@@ -134,6 +134,18 @@ func newScreen(o Options) *screen {
 		phase = checking
 	}
 	m := &screen{state: sessionSnapshot{network: o.Network, role: o.Role, phase: phase, cfg: o.Config, version: "development", now: time.Now()}, width: 80, height: 24, prompt: newPrompt(), progress: progress.New(progress.WithoutPercentage()), controls: newControls()}
+	m.prompt.DynamicHeight = true
+	m.prompt.MinHeight = 1
+	// Bubbles counts the existing wrapped row again when budgeting a paste.
+	// Leave room for both counts; updatePrompt enforces the 16 KiB byte limit.
+	// This positive setting also keeps MaxHeight from limiting logical lines.
+	m.prompt.MaxContentHeight = 2 * (promptLimit + 1)
+	m.prompt.SetPromptFunc(2, func(info textarea.PromptInfo) string {
+		if info.LineNumber == 0 {
+			return "› "
+		}
+		return "  "
+	})
 	m.command = newPrompt()
 	m.command.Prompt = "/"
 	m.command.Placeholder = "Type a command"
@@ -145,12 +157,12 @@ func newScreen(o Options) *screen {
 func (m *screen) Init() tea.Cmd { return tea.RequestBackgroundColor }
 
 func (m *screen) resizeEditor() {
-	width := max(1, m.width-4)
+	width := m.contentWidth()
 	if m.roomy() {
 		width = max(1, width-4) // Border and one padding cell on each side.
 	}
+	m.prompt.MaxHeight = min(5, max(1, m.height-18))
 	m.prompt.SetWidth(width)
-	m.prompt.SetHeight(min(3, max(1, m.height-24)))
 	// Refresh wrapped viewport content before Bubbles positions the cursor.
 	// Size setters alone retain the old scroll bounds. A nil update starts no
 	// effects because this editor has no virtual cursor or viewport animation.
@@ -158,7 +170,7 @@ func (m *screen) resizeEditor() {
 	m.command.SetWidth(width)
 	m.command.SetHeight(1)
 	m.command, _ = m.command.Update(nil)
-	m.progress.SetWidth(min(40, max(1, m.width-8)))
+	m.progress.SetWidth(min(40, max(1, m.contentWidth()-4)))
 }
 func (m *screen) requestBusy() bool {
 	r := m.state.request

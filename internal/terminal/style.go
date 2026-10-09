@@ -11,7 +11,7 @@ import (
 // Colors adapt to the terminal background; the Console owns NO_COLOR conversion.
 type screenStyles struct {
 	accent, muted, ready, waiting, failure lipgloss.Style
-	border, selected                       lipgloss.Style
+	border, selected, composer             lipgloss.Style
 }
 
 func (m *screen) setTheme(dark bool) {
@@ -19,6 +19,7 @@ func (m *screen) setTheme(dark bool) {
 	accent := choose(lipgloss.Color("#00766C"), lipgloss.Color("#59DDC5"))
 	muted := choose(lipgloss.Color("#526B66"), lipgloss.Color("#9BB4AE"))
 	border := choose(lipgloss.Color("#708A83"), lipgloss.Color("#58716B"))
+	surface := choose(lipgloss.Color("#EDF5F1"), lipgloss.Color("#1B2B27"))
 	m.styles = screenStyles{
 		accent:   lipgloss.NewStyle().Foreground(accent),
 		muted:    lipgloss.NewStyle().Foreground(muted),
@@ -27,9 +28,10 @@ func (m *screen) setTheme(dark bool) {
 		failure:  lipgloss.NewStyle().Foreground(choose(lipgloss.Color("#A43B3B"), lipgloss.Color("#F7948B"))),
 		border:   lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border),
 		selected: lipgloss.NewStyle().Foreground(accent).Background(choose(lipgloss.Color("#DFEFE9"), lipgloss.Color("#173A34"))),
+		composer: lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Background(surface),
 	}
 	styles := textarea.DefaultStyles(dark)
-	styles.Focused.Base = lipgloss.NewStyle()
+	styles.Focused.Base = lipgloss.NewStyle().Background(surface)
 	styles.Focused.CursorLine = lipgloss.NewStyle()
 	styles.Focused.Prompt = m.styles.accent
 	styles.Focused.Placeholder = m.styles.muted
@@ -44,6 +46,10 @@ func (m *screen) setTheme(dark bool) {
 }
 
 func (m *screen) roomy() bool { return m.width >= 60 && m.height >= 24 }
+
+// Keep prose and input readable on a wide terminal. All panels share this
+// width, so wrapping and cursor placement use the same coordinate system.
+func (m *screen) contentWidth() int { return min(104, max(1, m.width-4)) }
 
 func (m *screen) section(label string) string {
 	return m.styles.muted.Render(strings.ToUpper(label))

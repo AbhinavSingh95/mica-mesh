@@ -111,7 +111,7 @@ func TestActivityChangesOnlyWhileWorkIsPending(t *testing.T) {
 }
 
 func TestStyledEditorCursorTracksUnicodeAndResize(t *testing.T) {
-	for _, size := range [][2]int{{40, 12}, {52, 18}, {80, 24}, {110, 32}} {
+	for _, size := range [][2]int{{40, 12}, {52, 18}, {80, 24}, {110, 32}, {240, 60}} {
 		m := readyScreen()
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		m.prompt.SetValue("hello 世界")
@@ -176,7 +176,7 @@ func TestDiagnosisKeepsCurrentHealthAndExpiresOldStatus(t *testing.T) {
 }
 
 func TestRolePanelsFitSmallAndLargeTerminals(t *testing.T) {
-	for _, size := range [][2]int{{40, 12}, {52, 18}, {60, 24}, {80, 24}, {110, 32}} {
+	for _, size := range [][2]int{{40, 12}, {52, 18}, {60, 24}, {80, 24}, {110, 32}, {240, 60}} {
 		for _, role := range []config.Role{config.RoleController, config.RoleWorker} {
 			for _, panel := range []string{"roles", "network", "consent", "download", "help", "diagnosis", "edit", "running", "failed"} {
 				t.Run(fmt.Sprintf("%v/%v/%s", size, role, panel), func(t *testing.T) {
@@ -228,7 +228,7 @@ func TestEditorCursorFollowsWrappedAndMultilineText(t *testing.T) {
 	for _, value := range []string{strings.Repeat("世界", 50) + "END", "first line\nsecond line\nEND"} {
 		m := readyScreen()
 		m.Update(tea.PasteMsg{Content: value})
-		for _, size := range [][2]int{{80, 24}, {40, 12}, {110, 32}} {
+		for _, size := range [][2]int{{80, 24}, {40, 12}, {110, 32}, {240, 60}} {
 			m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 			v := m.View()
 			if v.Cursor == nil {
@@ -263,6 +263,97 @@ func TestCompactControllerKeepsStreamingTextAndHistory(t *testing.T) {
 	for _, want := range []string{"first text", "Agent Mac", "ORIGINAL INPUT"} {
 		if !strings.Contains(seen, want) {
 			t.Fatalf("compact history skipped %q:\n%s", want, seen)
+		}
+	}
+}
+
+func TestComposerGrowsWithInputAndKeepsOnePromptMarker(t *testing.T) {
+	m := readyScreen()
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	if m.prompt.Height() != 1 {
+		t.Fatalf("empty composer uses %d rows, want one", m.prompt.Height())
+	}
+	m.Update(tea.PasteMsg{Content: "first line\nsecond line\nthird line"})
+	if m.prompt.Height() != 3 || strings.Count(ansi.Strip(m.prompt.View()), "›") != 1 {
+		t.Fatalf("composer did not grow cleanly: %s", m.prompt.View())
+	}
+	// A viewport limit must not become a hidden input limit.
+	m.prompt.SelectAll()
+	for _, value := range []string{strings.Repeat("line\n", 30) + "END", strings.Repeat("\n", promptLimit)} {
+		m.prompt.SelectAll()
+		m.Update(tea.PasteMsg{Content: value})
+		if m.prompt.Value() != value || m.prompt.Height() > 5 {
+			t.Fatalf("composer paste: got %d bytes, want %d; height %d", len(m.prompt.Value()), len(value), m.prompt.Height())
+		}
+	}
+	m.prompt.SelectAll()
+	m.Update(tea.PasteMsg{Content: "short"})
+	if m.prompt.Height() != 1 || !strings.Contains(ansi.Strip(m.View().Content), "Ctrl-J") {
+		t.Fatal("composer did not shrink or explain multiline input")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 8, Height: 8})
+	m.prompt.SelectAll()
+	m.Update(tea.PasteMsg{Content: strings.Repeat("x", promptLimit/2)})
+	m.Update(tea.PasteMsg{Content: strings.Repeat("\n", promptLimit/2)})
+	if len(m.prompt.Value()) != promptLimit {
+		t.Fatal("resize changed the accepted prompt budget")
+	}
+}
+
+func TestWideLayoutUsesCenteredReadingColumn(t *testing.T) {
+	for _, width := range []int{160, 240} {
+		m := readyScreen()
+		m.Update(tea.WindowSizeMsg{Width: width, Height: 40})
+		m.Update(tea.PasteMsg{Content: "hello 世界"})
+		v := m.View()
+		lines := strings.Split(ansi.Strip(v.Content), "\n")
+		for _, line := range lines {
+			if strings.HasPrefix(strings.TrimSpace(line), "──") {
+				if len([]rune(strings.TrimSpace(line))) != 104 || strings.Index(line, "─") != (width-104)/2 {
+					t.Fatalf("wide layout has no centered reading column: %q", line)
+				}
+			}
+		}
+		if v.Cursor == nil {
+			t.Fatal("wide layout lost its cursor")
+		}
+		line := lines[v.Cursor.Y]
+		index := strings.Index(line, "hello 世界")
+		if index < 0 || v.Cursor.X != lipgloss.Width(line[:index]+"hello 世界") {
+			t.Fatal("centering moved the cursor away from the input")
+		}
+	}
+}
+
+func TestTranscriptSeparatesIndependentRequests(t *testing.T) {
+	m := readyScreen()
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 40})
+	m.records = []record{{id: "one", prompt: "FIRST PROMPT", response: "FIRST ANSWER", done: true}, {id: "two", prompt: "SECOND PROMPT", response: "SECOND ANSWER", done: true}}
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	positions := map[string]int{}
+	for i, line := range lines {
+		for _, text := range []string{"FIRST PROMPT", "FIRST ANSWER", "SECOND PROMPT"} {
+			if strings.Contains(line, text) {
+				positions[text] = i
+			}
+		}
+	}
+	if len(positions) != 3 || positions["FIRST ANSWER"]-positions["FIRST PROMPT"] < 2 || positions["SECOND PROMPT"]-positions["FIRST ANSWER"] < 3 {
+		t.Fatalf("requests have no visual separation: %s", m.View().Content)
+	}
+}
+
+func TestAgentStatusGroupsOperationalDetails(t *testing.T) {
+	m := readyScreen()
+	m.state.role = config.RoleWorker
+	m.state.agent.Hostname = "studio-mac"
+	m.state.agent.WorkerID = "test-agent"
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	m.activateCommand("status")
+	text := ansi.Strip(m.View().Content)
+	for _, want := range []string{"IDENTITY", "MODEL", "CONNECTIONS", "studio-mac", "test-agent", "Runtime address", "Controller address"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("status lost group or detail %q: %s", want, text)
 		}
 	}
 }
