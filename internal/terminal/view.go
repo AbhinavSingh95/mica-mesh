@@ -47,6 +47,10 @@ func (m *screen) View() tea.View {
 		body = m.panel(m.helpView(), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C Cancel/exit", budget)
 	case m.panelKind == diagnosisPanel:
 		body = m.panel(m.section("Diagnosis")+"\n"+m.diagnosisStatus()+"\n"+cleanText(m.state.notice)+"\n\n"+cleanText(m.state.diagnosis), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C Cancel/exit", budget)
+	case m.panelKind == profilePanel:
+		body = m.panel(m.profileView(), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C", budget)
+	case m.panelKind == modelPanel:
+		body = m.panel(m.modelView(), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C", budget)
 	case m.panelKind == statusPanel:
 		body = m.panel(m.statusView(), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C Cancel/exit", budget)
 	case m.panelKind == agentsPanel:
@@ -159,10 +163,10 @@ func (m *screen) editorView(label string, editor textarea.Model) (string, *tea.C
 }
 
 func (m *screen) pickerView(budget int) string {
-	text := m.styles.accent.Bold(true).Render("Choose a role") + "\nOne role per terminal.\n"
+	text := m.brandView() + m.styles.accent.Bold(true).Render("Choose a role") + "\nOne role per terminal.\n"
 	for i, choice := range []struct{ name, description string }{
 		{"Controller", "Connect Agents and test inference."},
-		{"Agent", "Prepare this Mac and serve requests."},
+		{"Agent", "Inspect this Mac. Prepare and start when ready."},
 	} {
 		prefix := "  "
 		style := m.styles.muted
@@ -175,7 +179,7 @@ func (m *screen) pickerView(budget int) string {
 		}
 		text += "\n" + line
 	}
-	return m.panel(text, "↑/↓ Select · Enter Start · F1 Help · Ctrl-C or q Exit", budget)
+	return m.panel(text, "↑/↓ Select · Enter Open · F1 Help · Ctrl-C or q Exit", budget)
 }
 func (m *screen) listener() string {
 	if m.state.role == config.RoleController {
@@ -185,6 +189,10 @@ func (m *screen) listener() string {
 }
 func (m *screen) phaseLabel() string {
 	switch m.state.phase {
+	case idle:
+		return "Stopped"
+	case profiling:
+		return "Profiling"
 	case checking:
 		return "Checking"
 	case preparing:
@@ -214,6 +222,9 @@ func (m *screen) cleanupNotice() string {
 // This keeps every retained line reachable when notices or resize reduce it.
 func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea.Cursor, historyRows int) {
 	header = m.agentCounts()
+	if len(m.records) == 0 && !m.requestBusy() && m.roomy() && m.height >= 28 {
+		header = m.brandView() + header
+	}
 	if m.state.phase != running {
 		header += " · " + m.statusLabel(m.phaseLabel())
 		if m.state.phase != failed {
@@ -356,6 +367,9 @@ func (m *screen) diagnosisStatus() string {
 }
 
 func (m *screen) agentStatusView() string {
+	if m.state.phase == idle || m.state.phase == profiling {
+		return m.styles.muted.Render("Runtime  Stopped")
+	}
 	runtimeState := "Starting"
 	if r := m.state.agent.Report; r != nil {
 		switch r.RuntimeState {
@@ -394,6 +408,47 @@ func (m *screen) agentStatusView() string {
 }
 
 func (m *screen) agentView(budget int) string {
+	if m.state.phase == idle || m.state.phase == profiling {
+		out := m.brandView() + m.styles.accent.Bold(true).Render("Agent workspace")
+		profile := "Not saved"
+		if !m.state.profile.CapturedAt.IsZero() {
+			profile = "Saved " + m.state.profile.CapturedAt.Local().Format("02 Jan 15:04")
+		}
+		model := "Not checked"
+		if m.state.modelPrepared {
+			model = "Prepared"
+		}
+		gap := "\n"
+		if m.roomy() {
+			gap = "\n\n"
+		}
+		out += gap + m.detailGroup("", [][2]string{{"Profile", profile}, {"Model", model}, {"Runtime", "Stopped"}})
+		next := "/profile  Inspect this Mac."
+		if !m.state.profile.CapturedAt.IsZero() {
+			next = "/setup  Prepare the model files."
+		}
+		if m.state.modelPrepared {
+			next = "/start  Start serving inference requests."
+		}
+		if m.state.phase == profiling {
+			next = m.activity() + " Collecting hardware information…"
+		}
+		out += gap + m.styles.accent.Render(next)
+		if m.state.notice != "" {
+			out += "\n\n" + cleanText(m.state.notice)
+		}
+		if m.state.profileNotice != "" {
+			out += "\n" + cleanText(m.state.profileNotice)
+		}
+		if m.notice != "" {
+			out += "\n" + cleanText(m.notice)
+		}
+		footer := "/ Commands · Ctrl-C Exit"
+		if m.state.operationBusy {
+			footer = "/cancel Cancel · / Commands · Ctrl-C Cancel"
+		}
+		return m.panel(out, footer, budget)
+	}
 	out := m.agentStatusView()
 	if m.state.agent.WorkerID != "" {
 		out = m.styles.accent.Bold(true).Render(agentName(m.state.agent.WorkerID)) + "\n" + out
@@ -404,19 +459,19 @@ func (m *screen) agentView(budget int) string {
 	if m.state.phase == preparing {
 		out += "\n" + m.preparationView()
 	}
-	if m.state.phase != running {
-		out += "\n" + m.agentDetails()
-	}
 	if m.state.agent.Report != nil && m.state.agent.Report.LastError != "" {
-		out += "\n" + m.styles.failure.Render(cleanText(m.state.agent.Report.LastError)) + "\n/port Change runtime port · /doctor Details"
+		out += "\n" + m.styles.failure.Render(cleanText(m.state.agent.Report.LastError)) + "\n/stop, then /port to change the runtime port. /doctor shows details."
 	}
 	if m.state.notice != "" {
-		out += "\n" + m.styles.waiting.Render(cleanText(firstLine(m.state.notice)))
+		out += "\n" + m.styles.waiting.Render(cleanText(m.state.notice))
 	}
 	if m.notice != "" {
 		out += "\n" + m.styles.waiting.Render(cleanText(firstLine(m.notice)))
 	}
 	footer := "/ Commands · Ctrl-C Exit"
+	if m.state.operationBusy && m.state.phase != running {
+		footer = "/cancel Cancel · / Commands · Ctrl-C Cancel"
+	}
 	if m.state.phase == failed {
 		footer = "/retry · /doctor · /roles · " + footer
 	}
@@ -465,9 +520,12 @@ func (m *screen) agentDetails() string {
 	if controller == "" {
 		controller = "Not selected"
 	}
-	return m.detailGroup("Connections", [][2]string{{"Agent listen", endpoint}, {"Runtime address", fmt.Sprintf("127.0.0.1:%d", m.state.cfg.RuntimePort)}, {"Controller address", controller}}) + "\n\n" +
-		m.detailGroup("Model", [][2]string{{"Model", model}}) + "\n\n" +
-		m.detailGroup("Identity", [][2]string{{"Name", agentName(m.state.agent.WorkerID)}, {"Host", m.state.agent.Hostname}, {"Agent ID", m.state.agent.WorkerID}})
+	out := m.detailGroup("Connections", [][2]string{{"Agent listen", endpoint}, {"Runtime address", fmt.Sprintf("127.0.0.1:%d", m.state.cfg.RuntimePort)}, {"Controller address", controller}}) + "\n\n" +
+		m.detailGroup("Model", [][2]string{{"Model", model}})
+	if m.state.agent.WorkerID != "" || m.state.agent.Hostname != "" {
+		out += "\n\n" + m.detailGroup("Identity", [][2]string{{"Name", agentName(m.state.agent.WorkerID)}, {"Host", m.state.agent.Hostname}, {"Agent ID", m.state.agent.WorkerID}})
+	}
+	return out
 }
 
 func (m *screen) detailGroup(title string, fields [][2]string) string {

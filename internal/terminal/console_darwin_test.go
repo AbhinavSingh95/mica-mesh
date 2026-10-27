@@ -280,7 +280,7 @@ func TestRoleScreenColorPolicyThroughPTY(t *testing.T) {
 				var output string
 				received := false
 				m := newScreen(Options{Config: config.Default(), Role: role})
-				label := "Checking"
+				label := "Stopped"
 				if role == config.RoleController {
 					m = readyScreen()
 					label = "1 ready"

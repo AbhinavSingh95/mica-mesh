@@ -28,6 +28,8 @@ const (
 	running
 	stopping
 	failed
+	idle
+	profiling
 )
 
 type cleanupState uint8
@@ -53,6 +55,11 @@ const (
 	changeAddress
 	changePort
 	submit
+	profileMachine
+	prepareModel
+	startAgent
+	stopAgent
+	cancelOperation
 )
 
 type action struct {
@@ -77,22 +84,26 @@ type requestView struct {
 	text                                            *textQueue
 }
 type sessionSnapshot struct {
-	network                   app.NetworkMode
-	role                      config.Role
-	phase                     flow
-	cfg                       config.Config
-	endpoint, version, notice string
-	diagnosis                 string
-	status                    *meshv1.GetClusterStatusResponse
-	statusAt, now             time.Time
-	statusError               bool
-	agent                     app.AgentStatus
-	candidates                []discovery.Candidate
-	interfaces                []discovery.InterfaceAddress
-	progress                  setup.Progress
-	download                  setup.Download
-	request                   requestView
-	submissions               uint64
+	network                    app.NetworkMode
+	role                       config.Role
+	phase                      flow
+	cfg                        config.Config
+	endpoint, version, notice  string
+	diagnosis                  string
+	status                     *meshv1.GetClusterStatusResponse
+	statusAt, now              time.Time
+	statusError                bool
+	agent                      app.AgentStatus
+	candidates                 []discovery.Candidate
+	interfaces                 []discovery.InterfaceAddress
+	progress                   setup.Progress
+	download                   setup.Download
+	request                    requestView
+	profile                    setup.HardwareProfile
+	profilePath, profileNotice string
+	operationBusy              bool
+	modelPrepared              bool
+	submissions                uint64
 }
 type observationMsg struct{}
 type record struct {
@@ -130,7 +141,9 @@ type screen struct {
 
 func newScreen(o Options) *screen {
 	phase := picking
-	if o.Role != 0 {
+	if o.Role == config.RoleWorker {
+		phase = idle
+	} else if o.Role != 0 {
 		phase = checking
 	}
 	m := &screen{state: sessionSnapshot{network: o.Network, role: o.Role, phase: phase, cfg: o.Config, version: "development", now: time.Now()}, width: 80, height: 24, prompt: newPrompt(), progress: progress.New(progress.WithoutPercentage()), controls: newControls()}
@@ -374,7 +387,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.state.phase != choosingNetwork {
 			choices = len(m.state.candidates)
 		}
-		if m.state.phase == choosingNetwork || m.state.role == config.RoleWorker && choices > 1 && !m.state.agent.Membership.Registered {
+		if m.state.phase == choosingNetwork || m.state.phase == running && m.state.role == config.RoleWorker && choices > 1 && !m.state.agent.Membership.Registered {
 			switch key {
 			case "up":
 				m.selection = max(0, m.selection-1)
@@ -398,7 +411,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.send(action{kind: consent})
 			}
 			if key == "n" {
-				m.send(action{kind: returnToPicker})
+				m.send(action{kind: cancelOperation})
 			}
 			break
 		}

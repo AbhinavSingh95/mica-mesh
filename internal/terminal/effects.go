@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
@@ -13,6 +14,7 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/doctor"
+	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 )
@@ -30,19 +32,22 @@ type controllerConnection struct {
 	close    func() error
 }
 type sessionEffects struct {
-	check      func(context.Context, Options) (Options, bool, error)
-	prepare    func(context.Context, Options, func(setup.Progress) error) (config.Config, error)
-	start      func(context.Context, config.Config, config.Role, app.Options) (*roleHandle, error)
-	connect    func(string) (*controllerConnection, error)
-	interfaces func() ([]discovery.InterfaceAddress, error)
-	candidates func(context.Context) ([]discovery.Candidate, error)
-	diagnose   func(context.Context, config.Config, setup.Layout, doctor.Role, doctor.Options) (doctor.Report, error)
-	now        func() time.Time
+	loadProfile func(context.Context, Options) (setup.HardwareProfile, string, error)
+	profile     func(context.Context, Options) (setup.HardwareProfile, string, error)
+	check       func(context.Context, Options) (Options, bool, error)
+	prepare     func(context.Context, Options, func(setup.Progress) error) (config.Config, error)
+	start       func(context.Context, config.Config, config.Role, app.Options) (*roleHandle, error)
+	connect     func(string) (*controllerConnection, error)
+	interfaces  func() ([]discovery.InterfaceAddress, error)
+	candidates  func(context.Context) ([]discovery.Candidate, error)
+	diagnose    func(context.Context, config.Config, setup.Layout, doctor.Role, doctor.Options) (doctor.Report, error)
+	now         func() time.Time
 }
 
 func productionEffects() sessionEffects {
 	return sessionEffects{
 		check: checkAgentFiles, prepare: prepareAgentFiles,
+		loadProfile: loadAgentProfile, profile: collectAgentProfile,
 		start: func(ctx context.Context, cfg config.Config, role config.Role, o app.Options) (*roleHandle, error) {
 			p, err := app.Start(ctx, cfg, role, o)
 			if err != nil {
@@ -72,7 +77,7 @@ func checkAgentFiles(ctx context.Context, o Options) (Options, bool, error) {
 	if o.Assets.RuntimeBinary && o.Assets.ModelPath {
 		return o, false, validateRole(o)
 	}
-	if o.Layout.ReleaseRoot == "" || o.Layout.DataRoot == "" {
+	if o.Layout.ReleaseRoot == "" {
 		executable, err := os.Executable()
 		if err != nil {
 			return o, false, err
@@ -81,11 +86,14 @@ func checkAgentFiles(ctx context.Context, o Options) (Options, bool, error) {
 		if err != nil {
 			return o, false, err
 		}
-		home, err := os.UserHomeDir()
+		o.Layout.ReleaseRoot = filepath.Dir(filepath.Dir(executable))
+	}
+	if o.Layout.DataRoot == "" {
+		root, err := profileDataRoot(o)
 		if err != nil {
 			return o, false, err
 		}
-		o.Layout = setup.Layout{ReleaseRoot: filepath.Dir(filepath.Dir(executable)), DataRoot: filepath.Join(home, "Library", "Application Support", "Mica Mesh")}
+		o.Layout.DataRoot = root
 	}
 	cfg, err := setup.ResolveManaged(ctx, o.Config, o.Assets, o.Layout)
 	if err == nil {
@@ -118,4 +126,37 @@ func prepareAgentFiles(ctx context.Context, o Options, progress func(setup.Progr
 	}
 	o.Config = cfg
 	return cfg, validateRole(o)
+}
+
+func profileDataRoot(o Options) (string, error) {
+	if o.Layout.DataRoot != "" {
+		return o.Layout.DataRoot, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, "Library", "Application Support", "Mica Mesh"), nil
+}
+func loadAgentProfile(ctx context.Context, o Options) (setup.HardwareProfile, string, error) {
+	root, err := profileDataRoot(o)
+	if err != nil {
+		return setup.HardwareProfile{}, "", err
+	}
+	p, err := setup.LoadHardwareProfile(ctx, root)
+	return p, filepath.Join(root, setup.HardwareProfileFilename), err
+}
+func collectAgentProfile(ctx context.Context, o Options) (setup.HardwareProfile, string, error) {
+	root, err := profileDataRoot(o)
+	if err != nil {
+		return setup.HardwareProfile{}, "", err
+	}
+	p := setup.HardwareProfile{Schema: 1, CapturedAt: time.Now().UTC(), OS: runtime.GOOS, Hardware: hardware.Profile(ctx)}
+	if err := ctx.Err(); err != nil {
+		return setup.HardwareProfile{}, "", err
+	}
+	if err := setup.SaveHardwareProfile(ctx, root, p); err != nil {
+		return setup.HardwareProfile{}, "", err
+	}
+	return p, filepath.Join(root, setup.HardwareProfileFilename), nil
 }

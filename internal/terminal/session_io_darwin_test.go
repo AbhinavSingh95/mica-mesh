@@ -49,6 +49,16 @@ func TestInputEOFJoinsRunningRoleAndRestoresTerminal(t *testing.T) {
 	err = runPTY(t, c, master, m, func(ctx context.Context, _ *tea.Program) error {
 		done := make(chan error, 1)
 		go func() { done <- s.run(ctx, nil) }()
+		for current := box.snapshot(); current.phase != idle || current.operationBusy; current = box.snapshot() {
+			select {
+			case <-box.wake:
+			case <-ctx.Done():
+				source.Close()
+				<-done
+				return ctx.Err()
+			}
+		}
+		m.controls.actions <- action{kind: startAgent}
 		for box.snapshot().phase != running {
 			select {
 			case <-box.wake:

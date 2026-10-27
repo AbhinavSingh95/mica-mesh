@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -43,7 +44,7 @@ func (m *screen) commandMenuView(budget int) (string, *tea.Cursor) {
 		}
 		// Menu descriptions are summaries; full help remains scrollable.
 		for _, row := range strings.Split(line, "\n") {
-			lines = append(lines, style.Width(m.contentWidth()).MaxWidth(m.contentWidth()).Render(row))
+			lines = append(lines, style.Width(m.contentWidth()).MaxWidth(m.contentWidth()).MaxHeight(1).Render(row))
 		}
 	}
 	if len(matches) == 0 {
@@ -58,6 +59,9 @@ func (m *screen) commandMenuView(budget int) (string, *tea.Cursor) {
 
 func (m *screen) helpView() string {
 	text := m.section("Help") + "\n\nRun one role in each terminal.\nController accepts prompts. Agent owns the runtime.\nEach prompt is a new request. History is not model context.\n\nType / to find a command. Use ↑/↓, Tab and Enter.\nEsc returns without changing your draft.\nType // to begin a prompt with a literal slash.\nPasted text stays literal.\n"
+	if m.state.role == config.RoleWorker {
+		text += "\nAgent opens stopped. /profile inspects this Mac.\n/setup prepares model files. /start begins serving.\n/stop returns here and keeps your files.\n"
+	}
 	for _, c := range m.commands() {
 		text += "\n/" + c.name + "  " + c.description
 	}
@@ -71,6 +75,9 @@ func (m *screen) statusView() string {
 		out += "\n\n" + cleanText(m.notice)
 	}
 	if m.state.role == config.RoleWorker {
+		if m.state.profilePath != "" {
+			out += "\n\n" + m.detailGroup("Storage", [][2]string{{"Managed directory", filepath.Dir(m.state.profilePath)}})
+		}
 		out += "\n\n" + m.agentDetails()
 	} else {
 		endpoint := m.state.endpoint
@@ -184,4 +191,65 @@ func (m *screen) controlsView(controls string) string {
 		}
 	}
 	return m.styles.muted.Render(strings.Join(append(lines, line), "\n"))
+}
+
+func (m *screen) profileView() string {
+	out := m.section("Hardware profile")
+	if m.state.phase == profiling {
+		out += "\n" + m.activity() + " Collecting and saving hardware information…"
+	}
+	p := m.state.profile
+	if p.Hardware == nil {
+		out += "\n\nNo saved profile. Use /profile while the Agent is stopped."
+	} else {
+		h := p.Hardware
+		unknown := "Unknown"
+		cpu, cores, ram, gpu, memory := unknown, unknown, unknown, unknown, unknown
+		if h.Cpu != nil {
+			cpu = *h.Cpu
+		}
+		if h.CpuCores != nil {
+			cores = fmt.Sprint(*h.CpuCores)
+		}
+		if h.RamBytes != nil {
+			ram = fmt.Sprintf("%.1f GiB", float64(*h.RamBytes)/(1<<30))
+		}
+		if h.Gpu != nil {
+			gpu = *h.Gpu
+		}
+		if h.UnifiedMemory != nil {
+			memory = "No"
+			if *h.UnifiedMemory {
+				memory = "Yes (shared with RAM)"
+			}
+		}
+		out += "\n\n" + m.detailGroup("This Mac", [][2]string{{"Host", h.Hostname}, {"Architecture", h.Architecture}, {"OS", p.OS}, {"CPU", cpu}, {"CPU cores", cores}, {"RAM", ram}, {"GPU", gpu}, {"Unified memory", memory}})
+		out += "\n\n" + m.detailGroup("Saved record", [][2]string{{"Captured", p.CapturedAt.Local().Format("02 Jan 2006 15:04:05 MST")}, {"File", m.state.profilePath}})
+	}
+	if m.state.profileNotice != "" {
+		out += "\n\n" + cleanText(m.state.profileNotice)
+	}
+	if m.state.notice != "" {
+		out += "\n\n" + cleanText(m.state.notice)
+	}
+	out += "\n\nHardware inventory only. This is not an inference benchmark."
+	if m.state.phase == running {
+		out += "\nUse /stop, then /profile to refresh it."
+	} else {
+		out += "\nNext: /setup prepares model files; /start uses prepared files."
+	}
+	return out
+}
+
+func (m *screen) modelView() string {
+	state := "Not checked in this session"
+	if m.state.modelPrepared {
+		state = "Prepared files; runtime readiness is checked at /start"
+	}
+	out := m.section("Model") + "\n\n" + m.detailGroup("Current model", [][2]string{{"Model", m.state.cfg.Model}, {"State", state}, {"Context tokens", fmt.Sprint(m.state.cfg.ModelDescriptor.ContextTokens)}, {"Backend", m.state.cfg.Backend}})
+	if m.state.cfg.ModelPath != "" {
+		out += "\n\n" + m.detailGroup("Local files", [][2]string{{"Model path", m.state.cfg.ModelPath}, {"Runtime", m.state.cfg.RuntimeBinary}})
+	}
+	out += "\n\n/setup  Prepare and verify model files.\n/start  Start the Agent with prepared files.\n\nThis MVP uses one configured model. No model catalog is installed."
+	return out
 }

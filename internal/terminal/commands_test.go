@@ -9,12 +9,48 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/charmbracelet/x/ansi"
 )
 
 func typeKeys(m *screen, text string) {
 	for _, r := range text {
 		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+}
+
+func TestAgentConsentDeclineKeepsWorkspace(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = awaitingConsent
+	typeKeys(m, "n")
+	if a := <-m.controls.actions; a.kind != cancelOperation {
+		t.Fatalf("decline action = %v; want operation cancellation", a.kind)
+	}
+}
+
+func TestStoppedAgentIgnoresOldDiscoveryChoices(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = awaitingConsent
+	m.state.candidates = make([]discovery.Candidate, 2)
+	typeKeys(m, "y")
+	select {
+	case a := <-m.controls.actions:
+		if a.kind != consent {
+			t.Fatalf("consent dispatched discovery action: %v", a.kind)
+		}
+	default:
+		t.Fatal("old discovery choices swallowed consent")
+	}
+}
+
+func TestCommandNameTakesPriorityOverDescription(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	for _, query := range []string{"model", "mod", "start", "sta", "stop"} {
+		m.command.SetValue(query)
+		matches := m.matchingCommands()
+		if len(matches) == 0 || !strings.HasPrefix(matches[0].name, query) {
+			t.Fatalf("%q did not prioritize the command name: %v", query, matches)
+		}
 	}
 }
 
@@ -273,5 +309,56 @@ func TestCompactLogsKeepControlsWithInputRejection(t *testing.T) {
 	text := ansi.Strip(v.Content)
 	if !strings.Contains(text, "Input rejected.") || !strings.Contains(text, "Esc Back") || !strings.Contains(text, "Ctrl-C") || lipgloss.Height(v.Content) > 12 {
 		t.Fatalf("compact logs lost feedback or controls: %s", text)
+	}
+}
+
+func TestAgentWorkspaceCommandsAreDiscoverable(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = idle
+	for _, name := range []string{"profile", "model", "setup", "start", "stop", "cancel", "logs", "doctor", "help"} {
+		found := false
+		for _, command := range m.commands() {
+			if command.name == name {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("Agent workspace has no /%s command", name)
+		}
+	}
+	m.state.role = config.RoleController
+	for _, command := range m.commands() {
+		if command.name == "setup" || command.name == "profile" || command.name == "start" || command.name == "stop" {
+			t.Errorf("Controller exposes Agent operation /%s", command.name)
+		}
+	}
+}
+
+func TestAgentWorkspaceActionsStayExplicit(t *testing.T) {
+	for name, kind := range map[string]actionKind{"profile": profileMachine, "setup": prepareModel, "start": startAgent} {
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+		m.state.phase = idle
+		typeKeys(m, "/"+name)
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		select {
+		case action := <-m.controls.actions:
+			if action.kind != kind {
+				t.Errorf("/%s dispatched %v instead of %v", name, action.kind, kind)
+			}
+		default:
+			t.Errorf("/%s did not dispatch its explicit operation", name)
+		}
+	}
+}
+
+func TestAgentCannotSetupStartOrChangePortWhileServing(t *testing.T) {
+	for _, name := range []string{"setup", "start", "port"} {
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+		m.state.phase = running
+		typeKeys(m, "/"+name)
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if len(m.controls.actions) != 0 || m.editing || !strings.Contains(m.notice, "/stop") {
+			t.Errorf("/%s needs a clear /stop recovery without a side effect: %q", name, m.notice)
+		}
 	}
 }

@@ -72,3 +72,13 @@ func (m *screen) statusLabel(label string) string {
 	}
 	return s.Render(label)
 }
+
+// The static mark uses the existing theme and gives way to operational content.
+func (m *screen) brandView() string {
+	if !m.roomy() {
+		return ""
+	}
+	return m.styles.muted.Render("  o───o") + "\n" +
+		m.styles.muted.Render("  │ ╲ │   ") + m.styles.accent.Bold(true).Render("MICA MESH") + "\n" +
+		m.styles.muted.Render("  o───o   Inference, together.") + "\n\n"
+}

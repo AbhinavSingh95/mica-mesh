@@ -25,6 +25,12 @@ func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 			var agent, controller *terminalChild
 			startAgent := func() {
 				agent = startTerminal(t, binary, []string{"agent", "--local", "--config", f.config, "--worker-listen", "127.0.0.1:0", "--controller-address", f.address}, env)
+				agent.await("Agent workspace")
+				agent.await("Ctrl-C Exit")
+				if f.launches.Load() != 0 {
+					t.Fatal("opening Agent launched runtime")
+				}
+				agent.send("/start\r")
 				agent.await("Runtime  Ready")
 			}
 			startController := func() {
@@ -146,6 +152,12 @@ func TestGuidedSIGTERMDuringGenerationJoinsRequestOnly(t *testing.T) {
 	binary := stockCLI(t)
 	env := terminalEnvironment("HOME="+t.TempDir(), "MICA_TEST_CONTROL="+f.server.URL)
 	agent := startTerminal(t, binary, []string{"agent", "--local", "--config", f.config, "--worker-listen", "127.0.0.1:0", "--controller-address", f.address}, env)
+	agent.await("Agent workspace")
+	agent.await("Ctrl-C Exit")
+	if f.launches.Load() != 0 {
+		t.Fatal("opening Agent launched runtime")
+	}
+	agent.send("/start\r")
 	agent.await("Runtime  Ready")
 	controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address}, env)
 	controller.await("1 ready")
@@ -180,6 +192,12 @@ func TestGuidedDiagnosisDoesNotFailOwnedPorts(t *testing.T) {
 				address = "127.0.0.1:0"
 			}
 			agent := startTerminal(t, binary, []string{"agent", "--local", "--config", f.config, "--worker-listen", address, "--controller-address", f.address, "--controller-listen", "127.0.0.1:0"}, env)
+			agent.await("Agent workspace")
+			agent.await("Ctrl-C Exit")
+			if f.launches.Load() != 0 {
+				t.Fatal("opening Agent launched runtime")
+			}
+			agent.send("/start\r")
 			agent.await("Runtime  Ready")
 			controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address, "--worker-listen", "127.0.0.1:0"}, env)
 			controller.await("1 ready")
@@ -235,21 +253,36 @@ func TestGuidedRuntimePortFailureCanRecover(t *testing.T) {
 	defer occupied.Close()
 	env := terminalEnvironment("HOME="+t.TempDir(), "MICA_TEST_CONTROL="+f.server.URL)
 	agent := startTerminal(t, stockCLI(t), []string{"agent", "--local", "--config", f.config, "--worker-listen", "127.0.0.1:0", "--controller-address", f.address}, env)
+	agent.await("Agent workspace")
+	agent.await("Ctrl-C Exit")
+	if f.launches.Load() != 0 {
+		t.Fatal("opening Agent launched runtime")
+	}
+	agent.send("/start\r")
 	agent.await("Runtime  Failed")
-	agent.await("/port Change runtime port")
+	agent.await("/stop, then /port to change the runtime port.")
 	// The listener belongs to this test and must remain usable throughout.
 	conn, err := net.DialTimeout("tcp4", occupied.Addr().String(), time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	conn.Close()
-	agent.send("\x1b[17~")
+	agent.send("/stop\r")
+	agent.await("Agent workspace")
+	agent.await("Ctrl-C Exit")
+	agent.send("/port\r")
 	agent.await("Runtime port")
 	_, port, err := net.SplitHostPort(freeEndpoint(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	agent.send(port + "\r")
+	agent.await("Runtime port updated")
+	agent.await("Agent workspace")
+	if f.launches.Load() != 0 {
+		t.Fatal("port edit launched runtime")
+	}
+	agent.send("/start\r")
 	agent.await("Runtime  Ready")
 	pid := int(f.pid.Load())
 	agent.finish(syscall.SIGTERM, "")
@@ -264,6 +297,12 @@ func TestGuidedSlashNavigationPreservesRequestAndRoleLifetimes(t *testing.T) {
 	binary := stockCLI(t)
 	env := terminalEnvironment("HOME="+t.TempDir(), "MICA_TEST_CONTROL="+f.server.URL)
 	agent := startTerminal(t, binary, []string{"agent", "--local", "--config", f.config, "--worker-listen", "127.0.0.1:0", "--controller-address", f.address}, env)
+	agent.await("Agent workspace")
+	agent.await("Ctrl-C Exit")
+	if f.launches.Load() != 0 {
+		t.Fatal("opening Agent launched runtime")
+	}
+	agent.send("/start\r")
 	agent.await("Runtime  Ready")
 	name := regexp.MustCompile(`[A-Z][a-z]+-[0-9a-f]{8}`).FindString(agent.view())
 	if name == "" {

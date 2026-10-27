@@ -108,6 +108,9 @@ func TestStockGuidedAgentConsentHasNoEffects(t *testing.T) {
 			binary, home, root := consentBundle(t)
 			proxy := newHeldSetupProxy(t)
 			p := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
+			p.await("Agent workspace")
+			p.await("Ctrl-C Exit")
+			p.send("/setup\r")
 			p.await("Y Prepare")
 			for _, text := range []string{"qwen2.5-0.5b-instruct-q4_k_m", "491400032", "https://huggingface.co/", "Store:"} {
 				if !strings.Contains(p.text(), text) {
@@ -122,7 +125,8 @@ func TestStockGuidedAgentConsentHasNoEffects(t *testing.T) {
 				} else {
 					p.send("\x03")
 				}
-				p.await("Choose a role")
+				p.await("Agent workspace")
+				p.await("Ctrl-C Exit")
 				p.finish(nil, "\x03")
 			}
 			select {
@@ -147,6 +151,9 @@ func TestStockGuidedSetupCancelReleasesLockAndStaging(t *testing.T) {
 			binary, home, _ := consentBundle(t)
 			proxy := newHeldSetupProxy(t)
 			p := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
+			p.await("Agent workspace")
+			p.await("Ctrl-C Exit")
+			p.send("/setup\r")
 			p.await("Y Prepare")
 			p.send("y")
 			proxy.await(t)
@@ -154,7 +161,8 @@ func TestStockGuidedSetupCancelReleasesLockAndStaging(t *testing.T) {
 				p.finish(syscall.SIGTERM, "")
 			} else {
 				p.send("\x03")
-				p.await("Choose a role")
+				p.await("Agent workspace")
+				p.await("Ctrl-C Exit")
 				p.finish(nil, "\x03")
 			}
 			waitTerminalEvent(t, proxy.ended)
@@ -162,6 +170,9 @@ func TestStockGuidedSetupCancelReleasesLockAndStaging(t *testing.T) {
 			// A second real process must pass the same non-waiting lock and reach
 			// the proxy. Receipt inspection alone would not prove lock release.
 			retry := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
+			retry.await("Agent workspace")
+			retry.await("Ctrl-C Exit")
+			retry.send("/setup\r")
 			retry.await("Y Prepare")
 			retry.send("y")
 			proxy.await(t)
@@ -177,6 +188,9 @@ func TestStockGuidedSetupFailureKeepsRecoveryScreen(t *testing.T) {
 	proxy := newHeldSetupProxy(t)
 	proxy.reject.Store(true)
 	p := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
+	p.await("Agent workspace")
+	p.await("Ctrl-C Exit")
+	p.send("/setup\r")
 	p.await("Y Prepare")
 	p.send("y")
 	proxy.await(t)
@@ -193,5 +207,62 @@ func TestStockGuidedSetupFailureKeepsRecoveryScreen(t *testing.T) {
 	noActivatedSetup(t, home)
 	if strings.Contains(p.text(), fmt.Sprintf("%s[31m", "\x1b")) {
 		t.Fatal("NO_COLOR produced colored failure output")
+	}
+}
+
+func TestStockGuidedAgentSavedProfileAcrossStoppedSessions(t *testing.T) {
+	f := manualTerminalRuntime(t)
+	binary := stockCLI(t)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := terminalEnvironment("HOME="+home, "MICA_TEST_CONTROL="+f.server.URL)
+	args := []string{"agent", "--local", "--config", f.config, "--worker-listen", "127.0.0.1:0", "--controller-address", f.address}
+	first := startTerminal(t, binary, args, env)
+	first.await("Agent workspace")
+	first.await("Ctrl-C Exit")
+	if f.launches.Load() != 0 {
+		t.Fatal("prepared Agent launched runtime on entry")
+	}
+	first.send("/profile\r")
+	first.await("Hardware profile saved.")
+	root := filepath.Join(home, "Library", "Application Support", "Mica Mesh")
+	path := filepath.Join(root, setup.HardwareProfileFilename)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	profile, err := setup.LoadHardwareProfile(ctx, root)
+	cancel()
+	if err != nil || profile.Hardware == nil || profile.CapturedAt.IsZero() {
+		t.Fatalf("profile was not saved: %+v %v", profile, err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("profile permissions: %v %v", info, err)
+	}
+	if f.launches.Load() != 0 {
+		t.Fatal("profile launched runtime")
+	}
+	first.finish(nil, "/quit\r")
+	second := startTerminal(t, binary, args, env)
+	second.await("Agent workspace")
+	second.await("Saved ")
+	second.await("Ctrl-C Exit")
+	second.send("/model\r")
+	second.await("MODEL")
+	second.await("Not checked in this session")
+	second.finish(nil, "/quit\r")
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(saved) {
+		t.Fatalf("opening a session changed saved profile: %v", err)
+	}
+	if f.launches.Load() != 0 || f.pid.Load() != 0 {
+		t.Fatal("inspection started runtime")
+	}
+	if _, err := os.Stat(filepath.Join(root, "models")); !os.IsNotExist(err) {
+		t.Fatalf("inspection created model storage: %v", err)
 	}
 }

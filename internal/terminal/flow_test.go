@@ -20,7 +20,13 @@ import (
 
 func testEffects() sessionEffects {
 	return sessionEffects{
-		now:   time.Now,
+		now: time.Now,
+		loadProfile: func(context.Context, Options) (setup.HardwareProfile, string, error) {
+			return setup.HardwareProfile{}, "", nil
+		},
+		profile: func(context.Context, Options) (setup.HardwareProfile, string, error) {
+			return setup.HardwareProfile{}, "", nil
+		},
 		check: func(ctx context.Context, o Options) (Options, bool, error) { return o, false, nil },
 		prepare: func(ctx context.Context, o Options, p func(setup.Progress) error) (config.Config, error) {
 			return o.Config, nil
@@ -132,6 +138,10 @@ func TestLocalDiagnosisAcceptsEphemeralListeners(t *testing.T) {
 		e := testEffects()
 		e.diagnose = doctor.Run
 		h := startSession(t, Options{Config: cfg, Role: role, Network: app.Local}, e)
+		if role == config.RoleWorker {
+			h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+			h.act(action{kind: startAgent})
+		}
 		h.await(t, func(s sessionSnapshot) bool { return s.phase == running })
 		h.act(action{kind: diagnose})
 		s := h.await(t, func(s sessionSnapshot) bool { return strings.Contains(s.diagnosis, "configuration ·") })
@@ -149,12 +159,14 @@ func TestAgentConsentPrecedesEffects(t *testing.T) {
 		return o.Config, nil
 	}
 	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: prepareModel})
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == awaitingConsent })
 	if prepares.Load() != 0 {
 		t.Fatal("setup started without consent")
 	}
 	h.act(action{kind: consent})
-	h.await(t, func(s sessionSnapshot) bool { return s.phase == running })
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && s.modelPrepared })
 	if prepares.Load() != 1 {
 		t.Fatal("consent did not prepare")
 	}
@@ -165,6 +177,8 @@ func TestSetupFailureKeepsRecoveryAction(t *testing.T) {
 		return o, false, errors.New("bundle missing")
 	}
 	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: prepareModel})
 	s := h.await(t, func(s sessionSnapshot) bool { return s.phase == failed })
 	if s.notice == "" {
 		t.Fatal("no recovery notice")
@@ -207,6 +221,8 @@ func TestAmbiguousLANInterfaceOffersNamedChoices(t *testing.T) {
 
 func TestNoControllerKeepsRuntimeReadyAndOffersAddressEntry(t *testing.T) {
 	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}, testEffects())
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: startAgent})
 	s := h.await(t, func(s sessionSnapshot) bool { return s.agent.Report != nil })
 	m := newScreen(Options{})
 	m.state = s
@@ -228,6 +244,8 @@ func TestMultipleControllersRequireSelection(t *testing.T) {
 	o.Config.RuntimeBinary = "/runtime"
 	o.Config.ModelPath = "/model"
 	h := startSession(t, o, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: startAgent})
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == choosingNetwork })
 	h.act(action{kind: acceptNetwork})
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == running })
@@ -243,7 +261,7 @@ func TestMultipleControllersRequireSelection(t *testing.T) {
 		t.Fatalf("choice ignored: %s %v", got, err)
 	}
 }
-func TestSetupCancelJoinsBeforePicker(t *testing.T) {
+func TestSetupCancelJoinsBeforeWorkspace(t *testing.T) {
 	e := testEffects()
 	e.check = func(ctx context.Context, o Options) (Options, bool, error) { return o, true, nil }
 	cleaning := make(chan struct{})
@@ -255,6 +273,8 @@ func TestSetupCancelJoinsBeforePicker(t *testing.T) {
 		return o.Config, ctx.Err()
 	}
 	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: prepareModel})
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == awaitingConsent })
 	h.act(action{kind: consent})
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == preparing })
@@ -265,10 +285,10 @@ func TestSetupCancelJoinsBeforePicker(t *testing.T) {
 		t.Fatal("setup not canceled")
 	}
 	if h.box.snapshot().phase == picking {
-		t.Fatal("picker overtook setup cleanup")
+		t.Fatal("workspace overtook setup cleanup")
 	}
 	close(release)
-	h.await(t, func(s sessionSnapshot) bool { return s.phase == picking })
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle })
 }
 func TestOccupiedRuntimePortOffersPortChoice(t *testing.T) {
 	e := testEffects()
@@ -280,10 +300,12 @@ func TestOccupiedRuntimePortOffersPortChoice(t *testing.T) {
 		return p, err
 	}
 	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: startAgent})
 	s := h.await(t, func(s sessionSnapshot) bool { return s.agent.Report != nil })
 	m := newScreen(Options{})
 	m.state = s
-	if !strings.Contains(m.View().Content, "Change runtime port") {
+	if !strings.Contains(m.View().Content, "/stop, then /port") {
 		t.Fatal("no runtime port recovery")
 	}
 }
@@ -333,6 +355,8 @@ func TestLocalAgentAddressChangeGivesRestartAction(t *testing.T) {
 	o := Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}
 	o.Config.ControllerAddress = "127.0.0.1:50101"
 	h := startSession(t, o, testEffects())
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: startAgent})
 	s := h.await(t, func(s sessionSnapshot) bool { return s.agent.Report != nil })
 	m := newScreen(o)
 	m.state = s

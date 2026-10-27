@@ -31,8 +31,12 @@ func TestRolePickerShowsOnlyControllerAndAgent(t *testing.T) {
 func TestDirectRoleSkipsPicker(t *testing.T) {
 	for _, role := range []config.Role{config.RoleController, config.RoleWorker} {
 		text := newScreen(Options{Config: config.Default(), Role: role}).View().Content
-		if strings.Contains(text, "Choose a role") || !strings.Contains(text, "Checking") {
-			t.Errorf("direct role has no checking screen: %s", text)
+		want := "Checking"
+		if role == config.RoleWorker {
+			want = "Agent workspace"
+		}
+		if strings.Contains(text, "Choose a role") || !strings.Contains(text, want) {
+			t.Errorf("direct role did not open its screen: %s", text)
 		}
 	}
 }

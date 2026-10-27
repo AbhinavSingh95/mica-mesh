@@ -19,6 +19,8 @@ const (
 	agentsPanel
 	logsPanel
 	diagnosisPanel
+	profilePanel
+	modelPanel
 )
 
 type menuCommand struct{ name, description, unavailable string }
@@ -31,10 +33,11 @@ func (m *screen) commands() []menuCommand {
 		commands = append(commands, menuCommand{"agents", "Show Agent names, health and details", ""}, menuCommand{"clear", "Clear completed test output", ""}, menuCommand{"cancel", "Cancel the current inference request", ""})
 	}
 	if m.state.role == config.RoleWorker {
-		commands = append(commands, menuCommand{"controller", "View or select the Controller address", ""}, menuCommand{"port", "Change runtime port and restart Agent", ""})
+		commands = append([]menuCommand{{"profile", "Inspect and save hardware", ""}, {"model", "Inspect model and file state", ""}, {"setup", "Prepare model files with consent", ""}, {"start", "Start serving requests", ""}}, commands...)
+		commands = append(commands, menuCommand{"stop", "Stop the Agent; keep this workspace open", ""}, menuCommand{"cancel", "Cancel the current setup operation", ""}, menuCommand{"controller", "View or select the Controller address", ""}, menuCommand{"port", "Set the runtime port while stopped", ""})
 	}
 	if m.state.role != 0 {
-		commands = append(commands, menuCommand{"retry", "Retry after a startup or runtime failure", ""})
+		commands = append(commands, menuCommand{"retry", "Retry the operation that failed", ""})
 	}
 	commands = append(commands, menuCommand{"roles", "Stop this role and choose another", ""}, menuCommand{"quit", "Stop this role and exit", ""})
 	for i := range commands {
@@ -48,8 +51,30 @@ func (m *screen) commands() []menuCommand {
 			if m.requestBusy() {
 				c.unavailable = "Wait for request cleanup before clearing output."
 			}
+		case "profile":
+			if m.state.phase == running {
+				c.description = "View the saved hardware profile"
+			} else if m.state.operationBusy {
+				c.unavailable = "Wait, or use /cancel."
+			}
+		case "setup", "start", "port":
+			if m.state.phase == running {
+				c.unavailable = "Use /stop first."
+			} else if m.state.operationBusy || m.state.phase == stopping {
+				c.unavailable = "Wait, or use /cancel."
+			} else if m.state.phase == awaitingConsent || m.state.phase == choosingNetwork {
+				c.unavailable = "Finish the choice, or use /cancel."
+			}
+		case "stop":
+			if m.state.phase == idle && !m.state.operationBusy {
+				c.unavailable = "The Agent is already stopped."
+			}
 		case "cancel":
-			if !m.requestBusy() {
+			if m.state.role == config.RoleWorker {
+				if m.state.phase == running || !m.state.operationBusy && m.state.phase != awaitingConsent && m.state.phase != choosingNetwork {
+					c.unavailable = "No operation to cancel. Use /stop to stop serving."
+				}
+			} else if !m.requestBusy() {
 				c.unavailable = "There is no active request."
 			}
 		case "retry":
@@ -68,13 +93,18 @@ func (m *screen) commands() []menuCommand {
 
 func (m *screen) matchingCommands() []menuCommand {
 	query := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(m.command.Value())), "/")
-	var matches []menuCommand
+	var exact, prefix, detail []menuCommand
 	for _, c := range m.commands() {
-		if strings.Contains(c.name, query) || strings.Contains(strings.ToLower(c.description), query) {
-			matches = append(matches, c)
+		switch {
+		case c.name == query:
+			exact = append(exact, c)
+		case strings.HasPrefix(c.name, query):
+			prefix = append(prefix, c)
+		case strings.Contains(c.name, query) || strings.Contains(strings.ToLower(c.description), query):
+			detail = append(detail, c)
 		}
 	}
-	return matches
+	return append(append(exact, prefix...), detail...)
 }
 
 func (m *screen) openPanel(panel panelKind) {
@@ -95,6 +125,19 @@ func (m *screen) activateCommand(name string) {
 	}
 	m.openPanel(homePanel)
 	switch name {
+	case "profile":
+		m.openPanel(profilePanel)
+		if m.state.phase != running {
+			m.send(action{kind: profileMachine})
+		}
+	case "model":
+		m.openPanel(modelPanel)
+	case "setup":
+		m.send(action{kind: prepareModel})
+	case "start":
+		m.send(action{kind: startAgent})
+	case "stop":
+		m.send(action{kind: stopAgent})
 	case "help":
 		m.openPanel(helpPanel)
 	case "status":
@@ -114,7 +157,11 @@ func (m *screen) activateCommand(name string) {
 		// A completed snapshot can be delivered again after clearing the view.
 		m.clearedRequest = m.state.request.id
 	case "cancel":
-		notifyModel(m.controls.cancelRequest)
+		if m.state.role == config.RoleWorker {
+			m.send(action{kind: cancelOperation})
+		} else {
+			notifyModel(m.controls.cancelRequest)
+		}
 	case "roles":
 		m.send(action{kind: returnToPicker})
 	case "quit":

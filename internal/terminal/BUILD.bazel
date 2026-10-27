@@ -25,6 +25,7 @@ go_library(
         "//internal/config",
         "//internal/discovery",
         "//internal/doctor",
+        "//internal/hardware",
         "//internal/protocol",
         "//internal/setup",
         "//protocol/mesh/v1:mesh",
@@ -60,6 +61,7 @@ go_test(
         "session_io_darwin_test.go",
         "session_test.go",
         "two_worker_test.go",
+        "workspace_test.go",
     ],
     embed = [":terminal"],
     deps = [

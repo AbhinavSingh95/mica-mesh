@@ -3,6 +3,7 @@ package terminal
 import (
 	"fmt"
 	"image/color"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -16,6 +17,44 @@ import (
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/charmbracelet/x/ansi"
 )
+
+func TestAgentWorkspaceShowsStorageAndCompactNextAction(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.profilePath = filepath.Join("/private/owned-data", setup.HardwareProfileFilename)
+	if text := ansi.Strip(m.statusView()); !strings.Contains(text, "Managed directory") || !strings.Contains(text, "/private/owned-data") {
+		t.Fatalf("status does not identify owned storage: %s", text)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	text := ansi.Strip(m.View().Content)
+	for _, want := range []string{"/profile", "Stopped", "/ Commands"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("compact workspace hides %q: %s", want, text)
+		}
+	}
+}
+
+func TestProfileAndModelDetailsKeepUnknownsAndEscapeExternalText(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.profile = setup.HardwareProfile{Schema: 1, OS: "darwin", CapturedAt: time.Unix(1, 0), Hardware: &meshv1.HardwareInfo{Hostname: "host\x1b[2J", Architecture: "arm64"}}
+	m.state.profilePath = "/owned/profile.json"
+	profile := ansi.Strip(m.profileView())
+	for _, want := range []string{"Unknown", "arm64", "/owned/profile.json", "inventory", "/setup"} {
+		if !strings.Contains(profile, want) {
+			t.Errorf("profile missing %q: %s", want, profile)
+		}
+	}
+	if strings.Contains(m.profileView(), "\x1b[2J") {
+		t.Fatal("profile retained terminal control bytes")
+	}
+	model := ansi.Strip(m.modelView())
+	if !strings.Contains(model, "Not checked") || strings.Contains(model, "Runtime  Ready") {
+		t.Fatalf("model details imply unverified readiness: %s", model)
+	}
+	m.state.modelPrepared = true
+	if !strings.Contains(ansi.Strip(m.modelView()), "readiness is checked at /start") {
+		t.Fatal("model details do not distinguish files from runtime readiness")
+	}
+}
 
 func TestRoleChromeAdaptsColorWithoutChangingMeaning(t *testing.T) {
 	for _, role := range []config.Role{0, config.RoleController, config.RoleWorker} {
@@ -94,6 +133,7 @@ func TestDownloadProgressReportsMeasuredBytes(t *testing.T) {
 
 func TestActivityChangesOnlyWhileWorkIsPending(t *testing.T) {
 	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = checking
 	m.state.now = time.Unix(100, 0)
 	before := m.View().Content
 	m.state.now = m.state.now.Add(250 * time.Millisecond)
@@ -343,7 +383,7 @@ func TestControlsStayOnOneLineWhenTheyFit(t *testing.T) {
 					controls = []string{"↑/↓ Select", "Tab Complete", "Enter Open", "Esc Back"}
 				case "roles":
 					m.state.phase = picking
-					controls = []string{"↑/↓ Select", "Enter Start", "F1 Help", "Ctrl-C"}
+					controls = []string{"↑/↓ Select", "Enter Open", "F1 Help", "Ctrl-C"}
 				default:
 					m.activateCommand(command)
 					if command == "logs" {
@@ -398,5 +438,37 @@ func TestAgentStatusGroupsOperationalDetails(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("status lost group or detail %q: %s", want, text)
 		}
+	}
+}
+
+func TestAgentWorkspaceHomeExplainsNextStep(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = idle
+	text := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Agent workspace", "Stopped", "/profile", "/ Commands"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("workspace missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Waiting for Controller") || strings.Contains(text, "Runtime address") {
+		t.Fatalf("stopped Agent looks like a running service:\n%s", text)
+	}
+}
+
+func TestWorkspaceBrandingIsQuietAndResponsive(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = idle
+	if !strings.Contains(ansi.Strip(m.View().Content), "MICA MESH") {
+		t.Fatal("standard workspace has no mesh wordmark")
+	}
+	m.activateCommand("logs")
+	if strings.Contains(ansi.Strip(m.View().Content), "MICA MESH") {
+		t.Fatal("wordmark crowds the log view")
+	}
+	m.openPanel(homePanel)
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	v := m.View()
+	if strings.Contains(ansi.Strip(v.Content), "MICA MESH") || !strings.Contains(ansi.Strip(v.Content), "/ Commands") || lipgloss.Height(v.Content) > 12 {
+		t.Fatalf("compact workspace lost controls or kept decorative rows:\n%s", ansi.Strip(v.Content))
 	}
 }
