@@ -511,11 +511,14 @@ func (r forbiddenRoleInput) Read([]byte) (int, error) {
 func TestPlainRolesNeverPromptOrDownload(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	for _, role := range []string{"controller", "agent"} {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if role == "controller" {
+			cancel() // The Controller otherwise serves until shutdown.
+		}
 		var out, diag bytes.Buffer
 		args := []string{role, "--plain", "--local", "--config", fileConfig(t, `{}`), "--controller-listen", "127.0.0.1:0", "--worker-listen", "127.0.0.1:0"}
 		code := Main(ctx, args, forbiddenRoleInput{t}, &out, &diag)
+		cancel()
 		if role == "controller" && code != 0 {
 			t.Fatalf("Controller requires assets: %s", diag.String())
 		}
