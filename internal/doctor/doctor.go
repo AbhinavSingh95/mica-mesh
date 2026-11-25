@@ -134,14 +134,14 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		report.Checks = append(report.Checks, Check{Name: "Agent files and runtime", State: NotChecked, Detail: "This role needs no local runtime or model."}, Check{Name: "controller connection", State: NotChecked, Detail: "Doctor makes no outbound connection. Use mica-mesh status to check the controller."})
 		return report, ctx.Err()
 	}
-	managed := cfg.RuntimeBinary == "" || cfg.ModelPath == ""
-	if managed {
+	managedModel := cfg.ModelPath == ""
+	if cfg.RuntimeBinary == "" || managedModel {
 		var err error
-		layout, err = layout.Resolve()
+		layout, err = layout.Resolve(managedModel)
 		if err != nil {
 			return report, err
 		}
-		resolved, err := setup.ResolveManaged(ctx, cfg, config.AssetFields{RuntimeBinary: cfg.RuntimeBinary != "", ModelPath: cfg.ModelPath != "", Backend: true}, layout)
+		resolved, _, err := setup.ResolveManaged(ctx, cfg, config.AssetFields{RuntimeBinary: cfg.RuntimeBinary != "", ModelPath: !managedModel, Backend: true}, layout)
 		if interrupted := ctx.Err(); interrupted != nil {
 			return report, interrupted
 		}
@@ -159,6 +159,8 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 			cfg = resolved
 		}
 		ready = record("managed files", "Verified package: "+layout.ReleaseRoot, action, err) && ready
+	}
+	if managedModel {
 		folderErr := writableParent(layout.DataRoot)
 		if folderErr != nil {
 			folderErr = fmt.Errorf("%s: %w", layout.DataRoot, folderErr)

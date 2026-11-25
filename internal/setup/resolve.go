@@ -19,51 +19,71 @@ type ErrNotPrepared struct {
 
 func (e *ErrNotPrepared) Error() string {
 	if e.PackageInvalid {
-		return fmt.Sprintf("check installed package: %v; install the native package, then run mica-mesh setup", e.Cause)
+		return fmt.Sprintf("check installed package: %v. Install the native package. If you need the managed model, run mica-mesh setup", e.Cause)
 	}
 	return fmt.Sprintf("managed files are not prepared: %v; run mica-mesh setup", e.Cause)
 }
 func (e *ErrNotPrepared) Unwrap() error { return e.Cause }
 
 // ResolveManaged fills asset settings omitted from the file and visited flags.
-// It reads local metadata without downloads or writes.
-func ResolveManaged(ctx context.Context, cfg config.Config, fields config.AssetFields, layout Layout) (config.Config, error) {
+// It returns the verified release even when the managed model check fails.
+// Guided setup can then ask for consent without reading the package again.
+func ResolveManaged(ctx context.Context, cfg config.Config, fields config.AssetFields, layout Layout) (config.Config, *Release, error) {
 	if fields.RuntimeBinary && !filepath.IsAbs(cfg.RuntimeBinary) {
-		return cfg, errors.New("worker runtime_binary must be an absolute path")
+		return cfg, nil, errors.New("worker runtime_binary must be an absolute path")
 	}
 	if fields.ModelPath && !filepath.IsAbs(cfg.ModelPath) {
-		return cfg, errors.New("worker model_path must be an absolute path")
+		return cfg, nil, errors.New("worker model_path must be an absolute path")
 	}
 	if fields.Backend && cfg.Backend != "cpu" && cfg.Backend != "metal" {
-		return cfg, errors.New("backend must be metal or cpu")
+		return cfg, nil, errors.New("backend must be metal or cpu")
 	}
 	if fields.RuntimeBinary && fields.ModelPath {
-		return cfg, nil
+		return cfg, nil, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return cfg, err
+		return cfg, nil, err
 	}
 	defaults := config.Default()
 	if cfg.ModelDescriptor != defaults.ModelDescriptor || cfg.Model != defaults.Model {
-		return cfg, &ErrNotPrepared{Cause: errors.New("managed files require the pinned model descriptor; use manual paths for another descriptor")}
+		return cfg, nil, &ErrNotPrepared{Cause: errors.New("managed files require the pinned model descriptor; use manual paths for another descriptor")}
+	}
+	if err := checkReleaseRoot(layout.ReleaseRoot); err != nil {
+		return cfg, nil, &ErrNotPrepared{Cause: err, PackageInvalid: true}
 	}
 	release, err := LoadRelease(ctx, layout.ReleaseRoot)
 	if interrupted := ctx.Err(); interrupted != nil {
-		return cfg, interrupted
+		return cfg, nil, interrupted
 	}
 	if err != nil {
-		return cfg, &ErrNotPrepared{Cause: err, PackageInvalid: true}
+		return cfg, nil, &ErrNotPrepared{Cause: err, PackageInvalid: true}
 	}
 	if !fields.RuntimeBinary && fields.Backend && cfg.Backend != release.Backend {
-		return cfg, &ErrNotPrepared{Cause: errors.New("backend differs from the packaged runtime; set runtime_binary to a matching manual runtime")}
+		return cfg, nil, &ErrNotPrepared{Cause: errors.New("backend differs from the packaged runtime; set runtime_binary to a matching manual runtime")}
+	}
+	if fields.ModelPath {
+		packaged := installation(layout, release, pinnedModel())
+		return packaged.Apply(cfg, fields), &release, nil
 	}
 	installed, err := LoadInstallation(ctx, layout, release)
 	if interrupted := ctx.Err(); interrupted != nil {
-		return cfg, interrupted
+		return cfg, nil, interrupted
 	}
 	if err != nil {
-		return cfg, &ErrNotPrepared{Cause: err}
+		return cfg, &release, &ErrNotPrepared{Cause: err}
 	}
+	return installed.Apply(cfg, fields), &release, nil
+}
+
+func checkReleaseRoot(root string) error {
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
+		return errors.New("release root must be an absolute directory path")
+	}
+	return nil
+}
+
+// Apply fills only the paths and backend the operator left to the package.
+func (installed Installation) Apply(cfg config.Config, fields config.AssetFields) config.Config {
 	if !fields.RuntimeBinary {
 		cfg.RuntimeBinary = installed.RuntimeBinary
 	}
@@ -73,12 +93,12 @@ func ResolveManaged(ctx context.Context, cfg config.Config, fields config.AssetF
 	if !fields.Backend {
 		cfg.Backend = installed.Backend
 	}
-	return cfg, nil
+	return cfg
 }
 
-// Resolve fills omitted roots from the installed executable and the user's home.
-// It follows the CLI link and does not create or verify any assets.
-func (l Layout) Resolve() (Layout, error) {
+// Resolve locates the release from the executable. It needs the user's data
+// root only when setup owns the model. It never creates or verifies assets.
+func (l Layout) Resolve(managedModel bool) (Layout, error) {
 	if l.ReleaseRoot == "" {
 		executable, err := os.Executable()
 		if err != nil {
@@ -89,9 +109,12 @@ func (l Layout) Resolve() (Layout, error) {
 			return l, err
 		}
 	}
-	var err error
-	l.DataRoot, err = l.ManagedDataRoot()
-	return l, err
+	if managedModel {
+		var err error
+		l.DataRoot, err = l.ManagedDataRoot()
+		return l, err
+	}
+	return l, nil
 }
 
 func installedReleaseRoot(executable string) (string, error) {

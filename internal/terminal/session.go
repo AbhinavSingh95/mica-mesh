@@ -163,6 +163,7 @@ type requestOwner struct {
 func (r *requestOwner) snapshot() requestView { r.mu.Lock(); defer r.mu.Unlock(); return r.view }
 
 type session struct {
+	initial         Options // Restore invocation settings when the operator changes roles.
 	options         Options
 	state           sessionSnapshot
 	effects         sessionEffects
@@ -192,7 +193,7 @@ func newSession(o Options, e sessionEffects, c controls, m *sessionMailbox) *ses
 	} else if o.Role != 0 {
 		phase = checking
 	}
-	return &session{options: o, state: sessionSnapshot{network: o.Network, role: o.Role, phase: phase, cfg: o.Config, version: "development", now: e.now()}, effects: e, controls: c, mailbox: m, requestWake: make(chan struct{}, 1), observations: observations{wake: make(chan struct{}, 1)}}
+	return &session{initial: o, options: o, state: sessionSnapshot{network: o.Network, role: o.Role, phase: phase, cfg: o.Config, version: "development", now: e.now()}, effects: e, controls: c, mailbox: m, requestWake: make(chan struct{}, 1), observations: observations{wake: make(chan struct{}, 1)}}
 }
 func (s *session) publish() {
 	s.state.operationBusy = s.operation != nil
@@ -319,8 +320,16 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 }
 func (s *session) beginRole(parent context.Context, role config.Role) {
 	s.generation++
+	fromPicker := s.options.Role == 0 || s.state.canChooseLocal
 	s.options.Role = role
-	s.state = sessionSnapshot{network: s.options.Network, role: role, phase: checking, cfg: s.options.Config, version: "development"}
+	if s.options.Network == app.Local {
+		if role == config.RoleController {
+			s.options.Config.ControllerAddress = ""
+		} else if s.options.Config.ControllerAddress == "" {
+			s.options.Config.ControllerAddress = "127.0.0.1:50051"
+		}
+	}
+	s.state = sessionSnapshot{canChooseLocal: fromPicker && s.options.Network == app.LAN, network: s.options.Network, role: role, phase: checking, cfg: s.options.Config, version: "development"}
 	s.roleCtx, s.cancelRole = context.WithCancel(parent)
 	s.choiceMu.Lock()
 	s.choice = ""
@@ -342,45 +351,8 @@ func (s *session) beginRole(parent context.Context, role config.Role) {
 		return
 	}
 	s.operationAction = startAgent
-	s.operation = make(chan operationResult, 1)
-	out := s.operation
-	o := s.options
-	e := s.effects
-	go func() {
-		r := operationResult{kind: checking, options: o}
-		if o.Network == app.LAN {
-			r.interfaces, r.err = e.interfaces()
-			if r.err != nil {
-				out <- r
-				return
-			}
-			host, _, _ := net.SplitHostPort(s.roleListener(o))
-			filtered := r.interfaces[:0]
-			for _, v := range r.interfaces {
-				if o.Config.AdvertiseAddress != "" && v.IPv4 != o.Config.AdvertiseAddress {
-					continue
-				}
-				if ip := net.ParseIP(host); ip != nil && !ip.IsUnspecified() && ip.String() != v.IPv4 {
-					continue
-				}
-				filtered = append(filtered, v)
-			}
-			r.interfaces = filtered
-			if len(filtered) == 0 {
-				r.err = errors.New("no usable LAN interface; connect to your LAN, then press F5 to retry")
-				out <- r
-				return
-			}
-		}
-		out <- r
-	}()
+	s.beginNetwork()
 	s.publish()
-}
-func (s *session) roleListener(o Options) string {
-	if o.Role == config.RoleController {
-		return o.Config.ControllerListen
-	}
-	return o.Config.WorkerListen
 }
 func (s *session) completeOperation(r operationResult) {
 	if r.kind == idle {
@@ -403,6 +375,13 @@ func (s *session) completeOperation(r operationResult) {
 		s.publish()
 		return
 	}
+	if r.kind == choosingNetwork && r.err != nil && s.state.canChooseLocal {
+		s.state.phase = choosingNetwork
+		s.state.interfaces = nil
+		s.state.notice = r.err.Error()
+		s.publish()
+		return
+	}
 	if r.err != nil {
 		if r.process != nil {
 			r.err = errors.Join(r.err, r.process.close(), r.process.wait())
@@ -419,31 +398,24 @@ func (s *session) completeOperation(r operationResult) {
 		if s.options.Release != nil {
 			s.state.version = s.options.Release.Version
 		}
-		if s.state.role == config.RoleWorker {
-			s.state.modelPrepared = !r.needsConsent
-			if s.operationAction == prepareModel {
-				if r.needsConsent {
-					s.state.phase = awaitingConsent
-				} else {
-					s.state.phase = idle
-					s.state.notice = "Model files are prepared. Use /start to start Agent."
-				}
-			} else if r.needsConsent {
-				s.fail(errors.New("Agent model files are missing. Use /setup, then /start"))
-				return
+		s.state.modelPrepared = !r.needsConsent
+		if s.operationAction == prepareModel {
+			if r.needsConsent {
+				s.state.phase = awaitingConsent
 			} else {
-				s.beginNetwork()
+				s.state.phase = idle
+				s.state.notice = "Model files are prepared. Use /start to start Agent."
 			}
+		} else if r.needsConsent {
+			s.fail(errors.New("Agent model files are missing. Use /setup, then /start"))
+			return
 		} else {
 			s.beginNetwork()
 		}
 	case choosingNetwork:
 		s.state.interfaces = r.interfaces
 		s.state.phase = choosingNetwork
-		if len(r.interfaces) == 1 {
-			s.options.Config.AdvertiseAddress = r.interfaces[0].IPv4
-			s.state.cfg = s.options.Config
-		}
+		s.state.notice = ""
 	case preparing:
 		s.options.Config = r.options.Config
 		s.state.cfg = r.options.Config
@@ -478,14 +450,6 @@ func (s *session) beginNetwork() {
 		s.startRole()
 		return
 	}
-	if s.state.role == config.RoleController {
-		s.state.phase = choosingNetwork
-		if len(s.state.interfaces) == 1 {
-			s.options.Config.AdvertiseAddress = s.state.interfaces[0].IPv4
-			s.state.cfg = s.options.Config
-		}
-		return
-	}
 	s.state.phase = checking
 	s.operation = make(chan operationResult, 1)
 	out, o, e := s.operation, s.options, s.effects
@@ -493,7 +457,11 @@ func (s *session) beginNetwork() {
 		r := operationResult{kind: choosingNetwork}
 		r.interfaces, r.err = e.interfaces()
 		if r.err == nil {
-			host, _, _ := net.SplitHostPort(o.Config.WorkerListen)
+			listen := o.Config.WorkerListen
+			if o.Role == config.RoleController {
+				listen = o.Config.ControllerListen
+			}
+			host, _, _ := net.SplitHostPort(listen)
 			filtered := r.interfaces[:0]
 			for _, v := range r.interfaces {
 				if o.Config.AdvertiseAddress != "" && v.IPv4 != o.Config.AdvertiseAddress {
@@ -506,7 +474,7 @@ func (s *session) beginNetwork() {
 			}
 			r.interfaces = filtered
 			if len(filtered) == 0 {
-				r.err = errors.New("no usable LAN interface; connect to your LAN, then use /retry")
+				r.err = errors.New("No usable LAN interface. Check your network connection.")
 			}
 		}
 		out <- r
@@ -641,7 +609,7 @@ func (s *session) fail(err error) {
 	s.publish()
 }
 func (s *session) handle(ctx context.Context, a action) error {
-	if s.operation != nil && (a.kind == consent || a.kind == acceptNetwork || a.kind == chooseInterface) {
+	if s.operation != nil && (a.kind == consent || a.kind == acceptNetwork || a.kind == useLocalNetwork || a.kind == chooseInterface) {
 		s.state.notice = "An operation is in progress. Use /cancel, or wait for it to finish."
 		s.publish()
 		return nil
@@ -675,8 +643,22 @@ func (s *session) handle(ctx context.Context, a action) error {
 		if s.state.phase == picking && (a.role == config.RoleController || a.role == config.RoleWorker) {
 			s.beginRole(ctx, a.role)
 		}
+	case useLocalNetwork:
+		if s.state.phase != choosingNetwork || !s.state.canChooseLocal {
+			return nil
+		}
+		s.options.Network = app.Local
+		s.options.Config.LocalDefaults(s.options.Role)
+		s.state.network, s.state.cfg = app.Local, s.options.Config
+		s.startRole()
+		s.publish()
 	case acceptNetwork, chooseInterface:
 		if s.state.phase != choosingNetwork {
+			return nil
+		}
+		if len(s.state.interfaces) == 0 {
+			s.beginNetwork()
+			s.publish()
 			return nil
 		}
 		if a.kind == chooseInterface {
@@ -693,6 +675,9 @@ func (s *session) handle(ctx context.Context, a action) error {
 			s.state.cfg = s.options.Config
 		} else if len(s.state.interfaces) > 1 {
 			return nil
+		} else {
+			s.options.Config.AdvertiseAddress = s.state.interfaces[0].IPv4
+			s.state.cfg = s.options.Config
 		}
 		s.startRole()
 		s.publish()
@@ -829,6 +814,7 @@ func (s *session) toPicker() error {
 	if err != nil && role != config.RoleWorker {
 		return err
 	}
+	s.options = s.initial
 	s.options.Role = 0
 	s.state = sessionSnapshot{network: s.options.Network, phase: picking, cfg: s.options.Config, version: "development"}
 	if err != nil {

@@ -38,7 +38,7 @@ func runSetup(ctx context.Context, yes bool, stdin io.Reader, stderr io.Writer) 
 			return err
 		}
 	}
-	layout, err := (setup.Layout{}).Resolve()
+	layout, err := (setup.Layout{}).Resolve(true)
 	if err != nil {
 		return err
 	}
@@ -59,7 +59,7 @@ func prepareSetup(ctx context.Context, yes bool, stdin io.Reader, stderr io.Writ
 		}
 	}
 	model := setup.ModelDownload(layout)
-	if _, err := fmt.Fprintf(stderr, "Model: %s\nDownload: %d bytes over HTTPS from %s\nStore: %s\nA verified existing model needs no download.\n", model.ID, model.SizeBytes, model.URL, model.Path); err != nil {
+	if _, err := fmt.Fprintf(stderr, "Model: %s\nStore: %s\nSetup verifies and reuses an existing model. If the file is missing, setup downloads %d bytes over HTTPS.\nSource: %s\n", model.ID, model.Path, model.SizeBytes, model.URL); err != nil {
 		return err
 	}
 	if !yes {

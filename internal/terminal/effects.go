@@ -81,25 +81,20 @@ func checkAgentFiles(ctx context.Context, o Options) (Options, bool, error) {
 		return o, false, validateRole(o)
 	}
 	var err error
-	o.Layout, err = o.Layout.Resolve()
+	o.Layout, err = o.Layout.Resolve(!o.Assets.ModelPath)
 	if err != nil {
 		return o, false, err
 	}
-	cfg, err := setup.ResolveManaged(ctx, o.Config, o.Assets, o.Layout)
+	cfg, release, err := setup.ResolveManaged(ctx, o.Config, o.Assets, o.Layout)
+	o.Release = release
 	if err == nil {
 		o.Config = cfg
 		return o, false, validateRole(o)
 	}
-	// Only absent installation files can lead to preparation. Explicit invalid
-	// configuration and damaged artifacts retain their actionable failure.
-	if !errors.Is(err, os.ErrNotExist) {
+	// Only a verified package and missing managed model files can lead to consent.
+	if release == nil || !errors.Is(err, os.ErrNotExist) {
 		return o, false, err
 	}
-	release, loadErr := setup.LoadRelease(ctx, o.Layout.ReleaseRoot)
-	if loadErr != nil {
-		return o, false, fmt.Errorf("check Agent package: %w; install the native package, then press F5 to retry", loadErr)
-	}
-	o.Release = &release
 	return o, true, nil
 }
 func checkManualAssets(o Options) error {
@@ -120,19 +115,16 @@ func prepareAgentFiles(ctx context.Context, o Options, progress func(setup.Progr
 		return o.Config, errors.New("Agent package is missing; install the native package and retry")
 	}
 	manager := setup.New(o.Layout, *o.Release, nil)
-	if _, err := manager.Prepare(ctx, progress); err != nil {
+	installed, err := manager.Prepare(ctx, progress)
+	if err != nil {
 		return o.Config, err
 	}
-	cfg, err := setup.ResolveManaged(ctx, o.Config, o.Assets, o.Layout)
-	if err != nil {
-		return cfg, err
-	}
-	o.Config = cfg
+	o.Config = installed.Apply(o.Config, o.Assets)
 	// An operator-owned file can change during a managed download.
 	if err := checkManualAssets(o); err != nil {
-		return cfg, err
+		return o.Config, err
 	}
-	return cfg, validateRole(o)
+	return o.Config, validateRole(o)
 }
 
 func loadAgentProfile(ctx context.Context, o Options) (setup.HardwareProfile, string, error) {

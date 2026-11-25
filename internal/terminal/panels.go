@@ -60,7 +60,7 @@ func (m *screen) commandMenuView(budget int) (string, *tea.Cursor) {
 func (m *screen) helpView() string {
 	text := m.section("Help") + "\n\nRun one role in each terminal.\nController accepts prompts. Agent owns the runtime.\nEach prompt is a new request. History is not model context.\n\nType / to find a command. Use ↑/↓, Tab and Enter.\nEsc returns without changing your draft.\nType // to begin a prompt with a literal slash.\nPasted text stays literal.\n"
 	if m.state.role == config.RoleWorker {
-		text += "\nAgent opens stopped. /profile inspects this Mac.\n/setup prepares model files. /start begins serving.\n/stop returns here and keeps your files.\n"
+		text += "\nAgent opens stopped. Press Enter for /setup to check the model files.\nOnce prepared, press S for /start to serve requests.\n/stop keeps your files. /profile saves optional hardware information.\n"
 	}
 	for _, c := range m.commands() {
 		text += "\n/" + c.name + "  " + c.description

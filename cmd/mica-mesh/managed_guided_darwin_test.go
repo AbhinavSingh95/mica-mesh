@@ -112,7 +112,8 @@ func TestStockGuidedAgentConsentHasNoEffects(t *testing.T) {
 			p := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
 			p.await("Agent workspace")
 			p.await("Ctrl-C Exit")
-			p.send("/setup\r")
+			p.await("Enter Prepare files")
+			p.send("\r")
 			p.await("Y Prepare")
 			for _, text := range []string{"qwen2.5-0.5b-instruct-q4_k_m", "491400032", "https://huggingface.co/", "Store:"} {
 				if !strings.Contains(p.text(), text) {
@@ -123,7 +124,7 @@ func TestStockGuidedAgentConsentHasNoEffects(t *testing.T) {
 				p.finish(syscall.SIGTERM, "")
 			} else {
 				if ending == "decline" {
-					p.send("n")
+					p.send("\rn") // Enter must not approve the download.
 				} else {
 					p.send("\x03")
 				}

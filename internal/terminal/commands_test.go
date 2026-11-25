@@ -19,12 +19,115 @@ func typeKeys(m *screen, text string) {
 	}
 }
 
-func TestAgentConsentDeclineKeepsWorkspace(t *testing.T) {
+func requireAction(t *testing.T, m *screen, want action) {
+	t.Helper()
+	select {
+	case got := <-m.controls.actions:
+		if got != want {
+			t.Fatalf("action = %+v; want %+v", got, want)
+		}
+	default:
+		t.Fatalf("missing action %+v", want)
+	}
+}
+
+func TestDownloadConsentRequiresYesOrNo(t *testing.T) {
 	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
 	m.state.phase = awaitingConsent
-	typeKeys(m, "n")
-	if a := <-m.controls.actions; a.kind != cancelOperation {
-		t.Fatalf("decline action = %v; want operation cancellation", a.kind)
+	for _, repeat := range []bool{false, true} {
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter, IsRepeat: repeat})
+	}
+	select {
+	case a := <-m.controls.actions:
+		t.Fatalf("Enter authorized an action at the download prompt: %+v", a)
+	default:
+	}
+	for _, key := range []string{"n", "N"} {
+		typeKeys(m, key)
+		requireAction(t, m, action{kind: cancelOperation})
+	}
+	for _, key := range []string{"y", "Y"} {
+		typeKeys(m, key)
+		requireAction(t, m, action{kind: consent})
+	}
+}
+
+func TestStoppedAgentShortcutRunsVisibleAction(t *testing.T) {
+	for _, tc := range []struct {
+		command, label string
+		key            tea.KeyPressMsg
+		prepared       bool
+		want           actionKind
+	}{
+		{"setup", "Enter Prepare files", tea.KeyPressMsg{Code: tea.KeyEnter}, false, prepareModel},
+		{"start", "S Start serving", tea.KeyPressMsg{Code: 's', Text: "s"}, true, startAgent},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+			m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+			m.state.modelPrepared = tc.prepared
+			text := ansi.Strip(m.View().Content)
+			for _, want := range []string{tc.label, "/" + tc.command, "/ Commands", "Ctrl-C", "Stopped"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("compact Agent hides %q:\n%s", want, text)
+				}
+			}
+			m.Update(tc.key)
+			m.Update(tc.key)
+			requireAction(t, m, action{kind: tc.want})
+			tc.key.IsRepeat = true
+			m.Update(tc.key)
+			if len(m.controls.actions) != 0 {
+				t.Fatal("repeat event dispatched another action")
+			}
+		})
+	}
+}
+
+func TestHeldEnterCannotAdvanceFromSetupToStart(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.mailbox = newMailbox()
+	typeKeys(m, "/setup")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireAction(t, m, action{kind: prepareModel})
+	next := m.state
+	next.modelPrepared = true
+	m.mailbox.publish(next)
+	m.Update(observationMsg{})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.controls.actions) != 0 {
+		t.Fatal("holding Enter through setup started the runtime")
+	}
+	typeKeys(m, "S")
+	requireAction(t, m, action{kind: startAgent})
+}
+
+func TestAgentShortcutsOnlyRunOnIdleHome(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.modelPrepared = true
+	for _, phase := range []flow{checking, preparing, starting, stopping, profiling, failed, running} {
+		m.state.phase = phase
+		typeKeys(m, "s")
+		if len(m.controls.actions) != 0 {
+			t.Fatalf("start shortcut ran during phase %v", phase)
+		}
+	}
+	m.state.phase = idle
+	m.state.operationBusy = true
+	typeKeys(m, "s")
+	m.state.operationBusy = false
+	m.activateCommand("help")
+	typeKeys(m, "s")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	typeKeys(m, "/s")
+	if !m.menu || m.command.Value() != "s" || len(m.controls.actions) != 0 {
+		t.Fatal("a busy screen, detail panel, or command search ran the start shortcut")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m.activateCommand("port")
+	typeKeys(m, "s")
+	if !m.editing || m.prompt.Value() != "s" || len(m.controls.actions) != 0 {
+		t.Fatal("start shortcut intercepted an edit")
 	}
 }
 

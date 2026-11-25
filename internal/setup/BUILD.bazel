@@ -24,6 +24,7 @@ go_test(
     size = "small",
     srcs = [
         "manager_test.go",
+        "mixed_assets_test.go",
         "profile_test.go",
         "receipt_test.go",
         "release_test.go",

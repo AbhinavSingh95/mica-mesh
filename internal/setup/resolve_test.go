@@ -27,7 +27,7 @@ func TestExplicitEmptyPathDoesNotUseManagedDefault(t *testing.T) {
 			if strings.EqualFold(key, "runtime_binary") && !loaded.Assets.RuntimeBinary || strings.EqualFold(key, "model_path") && !loaded.Assets.ModelPath {
 				t.Fatal("empty field has no presence")
 			}
-			cfg, err := ResolveManaged(context.Background(), loaded.Config, loaded.Assets, m.layout)
+			cfg, _, err := ResolveManaged(context.Background(), loaded.Config, loaded.Assets, m.layout)
 			if err == nil {
 				err = config.Validate(cfg, config.RoleWorker)
 			}
@@ -43,7 +43,7 @@ func TestManualPathsWorkWithoutReceipt(t *testing.T) {
 	cfg := config.Default()
 	cfg.RuntimeBinary, cfg.ModelPath = "/manual/server", "/manual/model"
 	for _, backend := range []bool{false, true} {
-		got, err := ResolveManaged(context.Background(), cfg, config.AssetFields{RuntimeBinary: true, ModelPath: true, Backend: backend}, Layout{})
+		got, _, err := ResolveManaged(context.Background(), cfg, config.AssetFields{RuntimeBinary: true, ModelPath: true, Backend: backend}, Layout{})
 		if err != nil || got != cfg {
 			t.Fatalf("manual config = %+v, err = %v", got, err)
 		}
@@ -70,7 +70,7 @@ func TestManagedPathsFillOnlyOmittedSettings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := ResolveManaged(context.Background(), cfg, fields, m.layout)
+			got, _, err := ResolveManaged(context.Background(), cfg, fields, m.layout)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -101,13 +101,13 @@ func TestExplicitBackendNeedsMatchingRuntime(t *testing.T) {
 	if m.release.Backend == "cpu" {
 		cfg.Backend = "metal"
 	}
-	_, err := ResolveManaged(context.Background(), cfg, config.AssetFields{Backend: true}, m.layout)
+	_, _, err := ResolveManaged(context.Background(), cfg, config.AssetFields{Backend: true}, m.layout)
 	var unavailable *ErrNotPrepared
 	if !errors.As(err, &unavailable) {
 		t.Fatalf("unmatched runtime = %v", err)
 	}
 	cfg.RuntimeBinary = "/manual/server"
-	got, err := ResolveManaged(context.Background(), cfg, config.AssetFields{RuntimeBinary: true, Backend: true}, m.layout)
+	got, _, err := ResolveManaged(context.Background(), cfg, config.AssetFields{RuntimeBinary: true, Backend: true}, m.layout)
 	if err != nil || got.Backend != cfg.Backend || got.RuntimeBinary != cfg.RuntimeBinary || got.ModelPath == "" {
 		t.Fatalf("manual backend = %+v, %v", got, err)
 	}
@@ -131,7 +131,7 @@ func TestReceiptCannotRedirectExecution(t *testing.T) {
 	if err := os.WriteFile(name, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ResolveManaged(context.Background(), config.Default(), config.AssetFields{}, m.layout)
+	got, _, err := ResolveManaged(context.Background(), config.Default(), config.AssetFields{}, m.layout)
 	var unavailable *ErrNotPrepared
 	if !errors.As(err, &unavailable) || got.RuntimeBinary == "/outside/server" {
 		t.Fatalf("redirect = %+v, %v", got, err)
@@ -167,7 +167,7 @@ func TestManagedResolutionRejectsUnpreparedFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = ResolveManaged(ctx, cfg, config.AssetFields{}, m.layout)
+			_, _, err = ResolveManaged(ctx, cfg, config.AssetFields{}, m.layout)
 			var unavailable *ErrNotPrepared
 			if failure == "canceled" {
 				if !errors.Is(err, context.Canceled) || errors.As(err, &unavailable) {

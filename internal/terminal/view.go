@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"charm.land/bubbles/v2/textarea"
@@ -26,11 +27,11 @@ func (m *screen) View() tea.View {
 	title := m.styles.accent.Bold(true).Render("Mica Mesh")
 	if role != "" {
 		title += "  " + m.styles.selected.Bold(true).Padding(0, 1).Render(role)
-		scope := "LAN"
 		if m.state.network == app.Local {
-			scope = "Local"
+			title += "  " + m.styles.muted.Render("Local")
+		} else if !m.state.canChooseLocal || m.state.phase == running {
+			title += "  " + m.styles.muted.Render("LAN")
 		}
-		title += "  " + m.styles.muted.Render(scope)
 	} else {
 		title += m.styles.muted.Render(" · " + cleanText(m.state.version))
 	}
@@ -67,8 +68,22 @@ func (m *screen) View() tea.View {
 	case m.state.phase == picking:
 		body = m.pickerView(budget)
 	case m.state.phase == choosingNetwork:
-		text := m.section("Network access") + "\nListen: " + cleanText(m.listener()) + "\nDevices on your LAN can connect.\n"
 		choices := m.state.interfaces
+		text := m.section("Network access")
+		footer := "N Start on LAN"
+		if len(choices) == 0 {
+			text += "\n" + cleanText(m.state.notice)
+			footer = "Enter Check LAN again"
+		} else {
+			text += "\nListen: " + cleanText(m.listener()) + "\nUse a trusted LAN. Mesh traffic is unencrypted.\n"
+			if len(choices) > 1 {
+				footer = "↑/↓ Select · " + footer
+			}
+		}
+		if m.state.canChooseLocal {
+			footer = "L This Mac only · " + footer
+		}
+		footer += " · F3 Roles"
 		start := max(0, m.selection-1)
 		end := min(len(choices), start+max(1, budget-5))
 		for i := start; i < end; i++ {
@@ -82,10 +97,10 @@ func (m *screen) View() tea.View {
 			}
 			text += line + "\n"
 		}
-		body = m.panel(text, "↑/↓ Select · Enter Start · F3 Roles", budget)
+		body = m.panel(text, footer, budget)
 	case m.state.phase == awaitingConsent:
 		d := m.state.download
-		text := m.section("Prepare Agent files") + "\nModel: " + cleanText(d.ID) + fmt.Sprintf("\nDownload: %.1f MB over HTTPS\nExact size: %d bytes\n", float64(d.SizeBytes)/1e6, d.SizeBytes) + "Source: " + cleanText(d.URL) + "\nStore: " + cleanText(d.Path) + "\nVerified files need no new download."
+		text := m.section("Prepare Agent files") + "\nModel: " + cleanText(d.ID) + fmt.Sprintf("\nDownload if missing: %.1f MB over HTTPS\nExact size: %d bytes\n", float64(d.SizeBytes)/1e6, d.SizeBytes) + "Source: " + cleanText(d.URL) + "\nStore: " + cleanText(d.Path) + "\nVerified files need no new download."
 		// Consent must show the entire source/destination. A short terminal scrolls
 		// this panel with PgUp/PgDn; consent controls remain outside the viewport.
 		body = m.panel(text, "PgDn Details · Y Prepare · N Back", budget)
@@ -166,7 +181,7 @@ func (m *screen) pickerView(budget int) string {
 	text := m.brandView() + m.styles.accent.Bold(true).Render("Choose a role") + "\nOne role per terminal.\n"
 	for i, choice := range []struct{ name, description string }{
 		{"Controller", "Connect Agents and test inference."},
-		{"Agent", "Inspect this Mac. Prepare and start when ready."},
+		{"Agent", "Prepare the model and serve requests."},
 	} {
 		prefix := "  "
 		style := m.styles.muted
@@ -283,7 +298,54 @@ func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea
 	return header, input, cursor, max(0, budget-lipgloss.Height(header)-lipgloss.Height(input))
 }
 
+// peerCommand uses the running Controller's actual bound port. Only numeric
+// endpoints from the current session may appear in a copyable command.
+func (m *screen) peerCommand() string {
+	local := m.state.network == app.Local
+	if m.state.role == config.RoleWorker {
+		target := m.state.cfg.ControllerAddress
+		if !local && target == "" {
+			return "mica-mesh controller"
+		}
+		if local && (target == "" || target == "127.0.0.1:50051") {
+			return "mica-mesh controller --local"
+		}
+		addr, err := netip.ParseAddrPort(target)
+		if local && err == nil && addr.Addr().Is4() && addr.Addr().IsLoopback() && addr.Port() != 0 {
+			return "mica-mesh controller --local --controller-listen " + addr.String()
+		}
+		return ""
+	}
+	addr, err := netip.ParseAddrPort(m.state.endpoint)
+	if err != nil || !addr.Addr().Is4() || addr.Port() == 0 || addr.Addr().IsUnspecified() || local != addr.Addr().IsLoopback() {
+		return ""
+	}
+	cmd := "mica-mesh agent"
+	if local {
+		cmd += " --local"
+		if addr.String() == "127.0.0.1:50051" {
+			return cmd
+		}
+	}
+	return cmd + " --controller-address " + addr.String()
+}
+
+func (m *screen) showAgentHandoff() bool {
+	return m.state.role == config.RoleController && m.state.phase == running && !m.state.statusError &&
+		m.state.status != nil && len(m.state.status.Workers) == 0 && capacityFresh(m.state.statusAt, m.state.now) &&
+		len(m.records) == 0 && !m.forgottenCleanup && m.prompt.Value() == "" && !m.requestBusy() && m.peerCommand() != ""
+}
+
 func (m *screen) controllerView(budget int) (string, *tea.Cursor) {
+	if m.showAgentHandoff() {
+		where := "On the Agent Mac, run"
+		if m.state.network == app.Local {
+			where = "In a second terminal, run"
+		}
+		body := m.section("Waiting for an Agent") + "\n" + where + "\n" + m.styles.accent.Render(m.peerCommand()) +
+			"\nUse /setup, then /start. Leave both terminals open."
+		return m.panel(body, "PgUp/PgDn Details · / Commands · Ctrl-C Exit", budget), nil
+	}
 	header, input, cursor, room := m.controllerLayout(budget)
 	response := ""
 	for _, r := range m.records {
@@ -329,7 +391,7 @@ func (m *screen) controllerView(budget int) (string, *tea.Cursor) {
 		if response == "" && m.roomy() {
 			response = m.styles.muted.Render("INFERENCE TEST\nSend a prompt to check the mesh.\nYour application supplies its own context.")
 			if !m.canSubmit() {
-				response = m.styles.muted.Render("INFERENCE TEST\nStart an Agent in another terminal.\nThis screen updates when it connects.")
+				response = m.styles.muted.Render("Open /agents to check Agent readiness and connection details.")
 			}
 		}
 		lines := strings.Split(m.wrap(strings.TrimSpace(response)), "\n")
@@ -422,18 +484,18 @@ func (m *screen) agentView(budget int) string {
 		if m.roomy() {
 			gap = "\n\n"
 		}
-		out += gap + m.detailGroup("", [][2]string{{"Profile", profile}, {"Model", model}, {"Runtime", "Stopped"}})
-		next := "/profile  Inspect this Mac."
-		if !m.state.profile.CapturedAt.IsZero() {
-			next = "/setup  Prepare the model files."
-		}
+		next := "Enter Prepare files (/setup)"
 		if m.state.modelPrepared {
-			next = "/start  Start serving inference requests."
+			next = "S Start serving (/start)"
 		}
 		if m.state.phase == profiling {
 			next = m.activity() + " Collecting hardware information…"
+		} else if m.state.operationBusy {
+			next = m.activity() + " Checking local files…"
 		}
 		out += gap + m.styles.accent.Render(next)
+		out += gap + strings.TrimSpace(m.detailGroup("", [][2]string{{"Model", model}, {"Runtime", "Stopped"}, {"Profile", profile}}))
+		out += "\n" + m.styles.muted.Render("Use /profile for optional inventory.")
 		if m.state.notice != "" {
 			out += "\n\n" + cleanText(m.state.notice)
 		}
@@ -446,6 +508,9 @@ func (m *screen) agentView(budget int) string {
 		footer := "/ Commands · Ctrl-C Exit"
 		if m.state.operationBusy {
 			footer = "/cancel Cancel · / Commands · Ctrl-C Cancel"
+		}
+		if lipgloss.Height(m.wrap(out))+lipgloss.Height(m.controlsView(footer)) > budget {
+			footer = "PgUp/PgDn Details · " + footer
 		}
 		return m.panel(out, footer, budget)
 	}
@@ -478,6 +543,9 @@ func (m *screen) agentView(budget int) string {
 	if m.state.network != app.Local && len(m.state.candidates) > 1 && !m.state.agent.Membership.Registered {
 		out += "\nChoose a Controller (↑/↓, Enter):"
 		start := max(0, m.selection-1)
+		if !m.roomy() {
+			start = m.selection
+		}
 		for i := start; i < min(len(m.state.candidates), start+2); i++ {
 			c := m.state.candidates[i]
 			prefix := "  "
@@ -491,11 +559,20 @@ func (m *screen) agentView(budget int) string {
 			out += "\n" + line + "\n" + m.styles.muted.Render(cleanText(c.InstanceID))
 		}
 	}
-	if m.roomy() && m.state.phase == running {
-		if m.state.agent.Membership.Registered {
+	if m.state.phase == running {
+		switch {
+		case m.state.agent.Membership.Registered && m.roomy():
 			out += "\n\n" + m.styles.muted.Render("Leave this terminal open to serve requests.")
-		} else {
-			out += "\n\n" + m.styles.muted.Render("Start a Controller in another terminal or on another Mac.")
+		case !m.state.agent.Membership.Registered && len(m.state.candidates) == 0:
+			if command := m.peerCommand(); command != "" {
+				where := "On the Controller Mac, run"
+				if m.state.network == app.Local {
+					where = "In a second terminal, run"
+				}
+				out += "\n" + where + "\n" + m.styles.accent.Render(command)
+			} else {
+				out += "\nCheck the Controller at " + cleanText(m.state.cfg.ControllerAddress) + ". Use /controller for connection options."
+			}
 		}
 	}
 	if lipgloss.Height(m.wrap(out))+lipgloss.Height(m.controlsView(footer)) > budget {
@@ -555,7 +632,7 @@ func (m *screen) preparationView() string {
 	case setup.Saving:
 		return m.styles.waiting.Render("Saving files · " + m.activity())
 	case setup.Complete:
-		return m.styles.ready.Render("Files verified · Starting runtime")
+		return m.styles.ready.Render("Files verified")
 	default:
 		return m.styles.waiting.Render("Checking files · " + m.activity())
 	}

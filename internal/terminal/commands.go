@@ -33,7 +33,7 @@ func (m *screen) commands() []menuCommand {
 		commands = append(commands, menuCommand{"agents", "Show Agent names, health and details", ""}, menuCommand{"clear", "Clear completed test output", ""}, menuCommand{"cancel", "Cancel the current inference request", ""})
 	}
 	if m.state.role == config.RoleWorker {
-		commands = append([]menuCommand{{"profile", "Inspect and save hardware", ""}, {"model", "Inspect model and file state", ""}, {"setup", "Prepare model files with consent", ""}, {"start", "Start serving requests", ""}}, commands...)
+		commands = append([]menuCommand{{"setup", "Prepare model files with consent", ""}, {"start", "Start serving requests", ""}, {"profile", "Save optional hardware inventory", ""}, {"model", "Inspect model and file state", ""}}, commands...)
 		commands = append(commands, menuCommand{"stop", "Stop the Agent; keep this workspace open", ""}, menuCommand{"cancel", "Cancel the current setup operation", ""}, menuCommand{"controller", "View or select the Controller address", ""}, menuCommand{"port", "Set the runtime port while stopped", ""})
 	}
 	if m.state.role != 0 {

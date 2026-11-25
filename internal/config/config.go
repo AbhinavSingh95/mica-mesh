@@ -64,6 +64,18 @@ func Default() Config {
 	}
 }
 
+// LocalDefaults selects the standard connection settings for a same-Mac session.
+// Explicit CLI flags can override these settings before ValidateLocal.
+func (c *Config) LocalDefaults(role Role) {
+	c.ControllerListen = "127.0.0.1:50051"
+	c.WorkerListen = "127.0.0.1:50052"
+	c.AdvertiseAddress = ""
+	c.ControllerAddress = ""
+	if role == RoleWorker {
+		c.ControllerAddress = c.ControllerListen
+	}
+}
+
 // This fixed schema needs little space; bound input before parsing to 64 KiB.
 const maxConfigBytes = 64 * 1024
 

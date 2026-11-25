@@ -46,6 +46,7 @@ type actionKind uint8
 const (
 	chooseRole actionKind = iota
 	acceptNetwork
+	useLocalNetwork
 	consent
 	retry
 	returnToPicker
@@ -84,6 +85,7 @@ type requestView struct {
 	text                                            *textQueue
 }
 type sessionSnapshot struct {
+	canChooseLocal             bool
 	network                    app.NetworkMode
 	role                       config.Role
 	phase                      flow
@@ -242,18 +244,11 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pendingSubmission == 0 {
 			m.consume()
 		}
-		if previous.role != m.state.role || previous.phase != m.state.phase {
-			m.selection = 0
-		}
+		m.updateSelection(previous)
 		if previous.role != m.state.role {
 			m.openPanel(homePanel)
 			m.prompt.Reset()
 		}
-		choices := len(m.state.candidates)
-		if m.state.phase == choosingNetwork {
-			choices = len(m.state.interfaces)
-		}
-		m.selection = min(m.selection, max(0, choices-1))
 	case diagnosticsMsg:
 		if m.console != nil {
 			if !m.logsPaused {
@@ -288,7 +283,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if key == "pgup" || key == "pgdown" {
 			step := max(1, m.height-10)
-			history := m.state.role == config.RoleController && m.panelKind == homePanel && !m.editing && m.state.phase != awaitingConsent && m.state.phase != choosingNetwork
+			history := m.state.role == config.RoleController && m.panelKind == homePanel && !m.editing && m.state.phase != awaitingConsent && m.state.phase != choosingNetwork && !m.showAgentHandoff()
 			if history {
 				_, _, _, rows := m.controllerLayout(max(0, m.height-4))
 				step = max(1, rows)
@@ -389,29 +384,50 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.state.phase == choosingNetwork || m.state.phase == running && m.state.role == config.RoleWorker && choices > 1 && !m.state.agent.Membership.Registered {
 			switch key {
+			case "l", "L":
+				if m.state.phase == choosingNetwork && m.state.canChooseLocal {
+					m.send(action{kind: useLocalNetwork})
+				}
 			case "up":
 				m.selection = max(0, m.selection-1)
 			case "down", "tab":
 				m.selection = min(max(0, choices-1), m.selection+1)
-			case "enter":
+			case "enter", "n", "N":
 				if m.state.phase == choosingNetwork {
+					// Enter also selects a role or submits /start. It can retry discovery, but cannot open LAN access.
+					confirmKey := "n"
+					if choices == 0 {
+						confirmKey = "enter"
+					}
+					if strings.ToLower(key) != confirmKey {
+						break
+					}
 					if choices > 1 {
 						m.send(action{kind: chooseInterface, value: m.state.interfaces[m.selection].IPv4})
 					} else {
 						m.send(action{kind: acceptNetwork})
 					}
-				} else if choices > 0 {
+				} else if key == "enter" && choices > 0 {
 					m.send(action{kind: chooseController, value: m.state.candidates[m.selection].Address})
 				}
 			}
 			break
 		}
 		if m.state.phase == awaitingConsent {
-			if key == "y" || key == "enter" {
+			if key == "y" || key == "Y" {
 				m.send(action{kind: consent})
 			}
-			if key == "n" {
+			if key == "n" || key == "N" {
 				m.send(action{kind: cancelOperation})
+			}
+			break
+		}
+		if m.state.role == config.RoleWorker && m.state.phase == idle && !m.state.operationBusy && !v.IsRepeat {
+			switch {
+			case key == "enter" && !m.state.modelPrepared:
+				m.activateCommand("setup")
+			case (key == "s" || key == "S") && m.state.modelPrepared:
+				m.activateCommand("start")
 			}
 			break
 		}
@@ -455,6 +471,29 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+func (m *screen) updateSelection(previous sessionSnapshot) {
+	if previous.role != m.state.role || previous.phase != m.state.phase {
+		m.selection = 0
+		return
+	}
+	switch m.state.phase {
+	case choosingNetwork:
+		m.selection = min(m.selection, max(0, len(m.state.interfaces)-1))
+	case running:
+		// Discovery can insert, remove, or readdress a Controller between keys.
+		if m.selection < len(previous.candidates) {
+			id := previous.candidates[m.selection].InstanceID
+			for i, candidate := range m.state.candidates {
+				if candidate.InstanceID == id {
+					m.selection = i
+					return
+				}
+			}
+		}
+		m.selection = min(m.selection, max(0, len(m.state.candidates)-1))
+	}
 }
 func (m *screen) rejectEdit() {
 	m.notice = "Input rejected. A prompt can contain at most 16 KiB of UTF-8 text."

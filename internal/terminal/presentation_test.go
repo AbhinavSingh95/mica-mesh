@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
@@ -26,7 +27,7 @@ func TestAgentWorkspaceShowsStorageAndCompactNextAction(t *testing.T) {
 	}
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
 	text := ansi.Strip(m.View().Content)
-	for _, want := range []string{"/profile", "Stopped", "/ Commands"} {
+	for _, want := range []string{"Enter Prepare files", "/setup", "Stopped", "/ Commands"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("compact workspace hides %q: %s", want, text)
 		}
@@ -445,13 +446,64 @@ func TestAgentWorkspaceHomeExplainsNextStep(t *testing.T) {
 	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
 	m.state.phase = idle
 	text := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Agent workspace", "Stopped", "/profile", "/ Commands"} {
+	for _, want := range []string{"Agent workspace", "Stopped", "/setup", "/profile", "optional", "/ Commands"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("workspace missing %q:\n%s", want, text)
 		}
 	}
 	if strings.Contains(text, "Waiting for Controller") || strings.Contains(text, "Runtime address") {
 		t.Fatalf("stopped Agent looks like a running service:\n%s", text)
+	}
+}
+
+func TestWaitingAgentShowsControllerCommandForItsNetwork(t *testing.T) {
+	for _, tc := range []struct {
+		mode          app.NetworkMode
+		address, want string
+	}{{app.Local, "", "mica-mesh controller --local"}, {app.LAN, "", "mica-mesh controller"}, {app.LAN, "10.0.0.8:55000", "10.0.0.8:55000"}} {
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker, Network: tc.mode})
+		m.state.phase = running
+		m.state.cfg.ControllerAddress = tc.address
+		m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+		text := ansi.Strip(m.View().Content)
+		if !strings.Contains(text, tc.want) || tc.mode == app.LAN && strings.Contains(text, "--local") {
+			t.Errorf("waiting Agent lost its connection instructions:\n%s", text)
+		}
+	}
+}
+
+func TestAgentShowsSelectedControllerOnCompactScreen(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = running
+	m.state.agent.WorkerID = "00000000-0000-0000-0000-000000000001"
+	m.state.candidates = []discovery.Candidate{
+		{InstanceID: "11111111-1111-1111-1111-111111111111", Hostname: "first-mac", Address: "10.0.0.1:50051"},
+		{InstanceID: "22222222-2222-2222-2222-222222222222", Hostname: "second-mac", Address: "10.0.0.2:50051"},
+	}
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "› second-mac") {
+		t.Fatalf("the selected Controller is off screen:\n%s", text)
+	}
+}
+
+func TestAgentWithDiscoveredControllerDoesNotSuggestStartingAnother(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = running
+	m.state.candidates = []discovery.Candidate{{Hostname: "controller", Address: "10.0.0.1:50051"}}
+	m.state.agent.Membership.ControllerAddress = "10.0.0.1:50051"
+	if text := ansi.Strip(m.View().Content); strings.Contains(text, "mica-mesh controller") || !strings.Contains(text, "Connecting") {
+		t.Fatalf("unexpected startup instructions while connecting:\n%s", text)
+	}
+}
+
+func TestModelPreparationFinishesWithoutAnnouncingStartup(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = preparing
+	m.state.progress.Phase = setup.Complete
+	text := ansi.Strip(m.View().Content)
+	if !strings.Contains(text, "Files verified") || strings.Contains(text, "Starting runtime") {
+		t.Fatalf("completed setup misreports startup:\n%s", text)
 	}
 }
 

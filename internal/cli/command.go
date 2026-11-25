@@ -127,13 +127,7 @@ func parse(args []string) (command, error) {
 	}
 	cfg := loaded.Config
 	if c.local {
-		cfg.ControllerListen = "127.0.0.1:50051"
-		cfg.WorkerListen = "127.0.0.1:50052"
-		cfg.AdvertiseAddress = ""
-		cfg.ControllerAddress = ""
-		if c.roles == config.RoleWorker {
-			cfg.ControllerAddress = "127.0.0.1:50051"
-		}
+		cfg.LocalDefaults(c.roles)
 	}
 	controllerTargetVisited := false
 	f.Visit(func(v *flag.Flag) {
@@ -196,11 +190,11 @@ func resolveWorkerConfig(ctx context.Context, c command) (config.Config, error) 
 		c.assets.ModelPath && !filepath.IsAbs(c.cfg.ModelPath) {
 		return c.cfg, c.validate(c.cfg, c.roles)
 	}
-	layout, err := (setup.Layout{}).Resolve()
+	layout, err := (setup.Layout{}).Resolve(!c.assets.ModelPath)
 	if err != nil {
 		return c.cfg, &setup.ErrNotPrepared{Cause: err}
 	}
-	cfg, err := setup.ResolveManaged(ctx, c.cfg, c.assets, layout)
+	cfg, _, err := setup.ResolveManaged(ctx, c.cfg, c.assets, layout)
 	if err != nil {
 		return cfg, err
 	}

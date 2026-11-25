@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -54,8 +53,8 @@ func LoadInstallation(ctx context.Context, layout Layout, release Release) (resu
 	if err := validateRelease(release); err != nil {
 		return Installation{}, fmt.Errorf("invalid release metadata: %w", err)
 	}
-	if !filepath.IsAbs(layout.ReleaseRoot) || filepath.Clean(layout.ReleaseRoot) != layout.ReleaseRoot {
-		return Installation{}, errors.New("release root must be an absolute directory path")
+	if err := checkReleaseRoot(layout.ReleaseRoot); err != nil {
+		return Installation{}, err
 	}
 	root, err := openDataRoot(layout.DataRoot, false)
 	if err != nil {

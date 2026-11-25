@@ -135,7 +135,9 @@ Usage:
 
 On a terminal, mica-mesh opens the guided Controller / Agent picker.
 Use one role in each terminal. Agent opens stopped.
-Use /profile to inspect, /setup to prepare files, and /start to serve.
+Choose L at the network screen to keep both roles on this Mac.
+In Agent, press Enter for /setup. Once prepared, press S for /start.
+Use /profile if you want to save hardware information.
 Each Controller prompt is a new request. History is not model context.
 Without a terminal, no arguments print help. --plain runs prepared services.
 
@@ -166,7 +168,7 @@ If multicast is unavailable or several controllers are found, use an explicit ad
 func commandHelp(name string) string {
 	switch name {
 	case "controller", "agent":
-		return "Usage: mica-mesh " + name + " [--local] [--plain] [options]\nRun one role per terminal. A usable terminal opens its guided screen.\nController accepts prompts. Agent opens stopped and owns its runtime.\nAgent commands: /profile inspects, /setup prepares files, /start serves, /stop stops.\nPlain Controller accepts requests through run. No prompts or downloads in plain mode.\n--local uses loopback only: Controller 127.0.0.1:50051, Agent 127.0.0.1:50052.\n--plain runs foreground services.\n\n" + commandOptions + discoveryHelp
+		return "Usage: mica-mesh " + name + " [--local] [--plain] [options]\nRun one role per terminal. A usable terminal opens its guided screen.\nController accepts prompts. Agent opens stopped and owns its runtime.\nAgent: press Enter for /setup. Once prepared, press S for /start.\nUse /stop to return to the workspace. Use /profile for optional hardware information.\nPlain Controller accepts requests through run. No prompts or downloads in plain mode.\n--local uses loopback only: Controller 127.0.0.1:50051, Agent 127.0.0.1:50052.\n--plain runs foreground services.\n\n" + commandOptions + discoveryHelp
 	case "setup":
 		return "Usage: mica-mesh setup [--yes]\nPrepare the pinned model in your managed data folder.\nUse --yes to consent in scripts. Setup needs an installed native runtime bundle.\n"
 	case "doctor":

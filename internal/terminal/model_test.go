@@ -113,16 +113,30 @@ func TestControllerEditorHasVisibleCursor(t *testing.T) {
 		t.Fatal("focused prompt has no terminal cursor")
 	}
 }
-func TestStatusRefreshPreservesControllerSelection(t *testing.T) {
+func TestStatusRefreshPreservesPickedRole(t *testing.T) {
+	m := newScreen(Options{})
+	m.mailbox = newMailbox()
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.mailbox.publish(m.state)
+	m.Update(observationMsg{})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireAction(t, m, action{kind: chooseRole, role: config.RoleWorker})
+}
+
+func TestDiscoveryRefreshPreservesSelectedController(t *testing.T) {
 	m := newScreen(Options{Role: config.RoleWorker})
-	m.selection = 1
 	m.state.phase = running
 	m.mailbox = newMailbox()
-	m.mailbox.publish(sessionSnapshot{role: config.RoleWorker, phase: running, candidates: []discovery.Candidate{{Address: "a"}, {Address: "b"}}})
+	m.state.candidates = []discovery.Candidate{{InstanceID: "b", Address: "10.0.0.2:50051"}, {InstanceID: "c", Address: "10.0.0.3:50051"}}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	// Another Controller appears ahead of the selected instance, which now
+	// advertises a different address.
+	next := m.state
+	next.candidates = []discovery.Candidate{{InstanceID: "a", Address: "10.0.0.1:50051"}, m.state.candidates[0], {InstanceID: "c", Address: "10.0.0.4:50051"}}
+	m.mailbox.publish(next)
 	m.Update(observationMsg{})
-	if m.selection != 1 {
-		t.Fatal("poll resets keyboard choice")
-	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireAction(t, m, action{kind: chooseController, value: "10.0.0.4:50051"})
 }
 func TestCompletionCannotOvertakeAcceptedText(t *testing.T) {
 	m := newScreen(Options{Role: config.RoleController})

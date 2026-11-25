@@ -35,7 +35,6 @@ func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 			}
 			startController := func() {
 				controller = startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address}, env)
-				controller.await("Each prompt is a new request.")
 			}
 			if order == "agent-first" {
 				startAgent()
@@ -43,7 +42,7 @@ func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 				startController()
 			} else {
 				startController()
-				controller.await("0 ready")
+				controller.await("mica-mesh agent --local --controller-address " + f.address)
 				startAgent()
 			}
 			controller.await("1 ready")
