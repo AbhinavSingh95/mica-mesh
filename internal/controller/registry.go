@@ -285,14 +285,16 @@ func (r *Registry) ApplyProbe(probe Probe, health *meshv1.HealthResponse, probeE
 	}
 	w.revision = r.advance()
 	switch {
+	case status.Code(probeErr) == codes.Unavailable:
+		w.probeError = "Agent health check could not reach the endpoint. Check the address and allow inbound TCP from the Controller on the Agent Mac."
 	case probeErr != nil:
-		w.probeError = "worker health probe failed"
+		w.probeError = "Agent health check failed. Check the Agent endpoint and its /status."
 	case health == nil:
-		w.probeError = "worker health probe returned no response"
+		w.probeError = "Agent health check returned no response. Check the Agent endpoint and its /status."
 	case health.WorkerId != probe.WorkerID:
-		w.probeError = "worker health probe identity mismatch"
+		w.probeError = "Agent health check found an identity mismatch. Check the Agent ID and endpoint in /status on the Agent Mac."
 	case validateReport(health.Report) != nil:
-		w.probeError = "worker health probe returned an invalid report"
+		w.probeError = "Agent health check returned an invalid report. Check that both Macs use matching releases."
 	default:
 		w.info.Report = proto.Clone(health.Report).(*meshv1.WorkerReport)
 		w.probeError = ""
@@ -345,7 +347,7 @@ func (r *Registry) validateRegistration(info *meshv1.RegisterWorkerRequest) erro
 		return status.Error(codes.InvalidArgument, "endpoint must be a concrete IPv4 address with a port between 1 and 65535")
 	}
 	if info.ProtocolMajor != protocol.Major {
-		return status.Error(codes.FailedPrecondition, "worker protocol major is incompatible")
+		return status.Errorf(codes.FailedPrecondition, "Agent uses protocol major %d. Controller requires %d. Install matching releases.", info.ProtocolMajor, protocol.Major)
 	}
 	if info.Capacity != 1 {
 		return status.Error(codes.FailedPrecondition, "worker capacity must be one")

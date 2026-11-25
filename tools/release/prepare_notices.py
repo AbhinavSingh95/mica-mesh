@@ -119,6 +119,9 @@ def prepare_notices(cli, helper, sources, output, *, run=run_command):
     config = read_json(sources, 4 * 1024 * 1024)
     if config.get('schema') != 1 or not config.get('source_identity') or (not config.get('project_files')):
         raise ValueError('Explicit source identity and project file inputs are required.')
+    # New captures store portable paths. Older manifests use absolute paths.
+    base = sources.parent
+    metadata_paths = {key: base / path for key, path in config['metadata_inputs'].items()}
     binaries = {}
     selected = {}
     archive_modules = {}
@@ -137,8 +140,8 @@ def prepare_notices(cli, helper, sources, output, *, run=run_command):
             previous = selected.setdefault(module['Path'], module['Version'])
             if previous != module['Version']:
                 raise ValueError('CLI and helper select different versions: ' + module['Path'])
-        params = Path(config['link_params'][name])
-        linked, input_modules = link_inputs(params, config['metadata_inputs'])
+        params = base / config['link_params'][name]
+        linked, input_modules = link_inputs(params, metadata_paths)
         for module, version in input_modules:
             previous = archive_modules.setdefault(module, version)
             if previous != version:
@@ -165,7 +168,7 @@ def prepare_notices(cli, helper, sources, output, *, run=run_command):
             raise ValueError('Link archive identity differs from binary metadata: ' + module)
     resolved = {}
     for entry in config['modules']:
-        metadata = read_json(Path(entry['metadata']))
+        metadata = read_json(base / entry['metadata'])
         purl = metadata.get('purl', '')
         if not purl.startswith('pkg:golang/') or '@' not in purl:
             raise ValueError('Use resolved Bazel package metadata, including its purl.')
@@ -197,14 +200,14 @@ def prepare_notices(cli, helper, sources, output, *, run=run_command):
         actual, entry = resolved[module]
         if actual != version:
             raise ValueError('Resolved source version differs from the binary: ' + module)
-        root = Path(entry['root']).resolve()
+        root = (base / entry['root']).resolve()
         scope = 'binary' if module in selected else 'link-input-only'
         component = {
             'path': module,
             'version': version,
             'scope': scope,
             'source_tree_sha256': tree_identity(root),
-            'metadata_sha256': digest(Path(entry['metadata'])),
+            'metadata_sha256': digest(base / entry['metadata']),
             'notices': [],
             'patches': []
         }
@@ -219,7 +222,7 @@ def prepare_notices(cli, helper, sources, output, *, run=run_command):
         if bool(patches) != (module in PATCHED):
             raise ValueError('Patch provenance differs from the reviewed module policy: ' + module)
         for path in patches:
-            patch = Path(path)
+            patch = base / path
             component['patches'].append({'file': patch.name, 'sha256': digest(patch)})
         if patches:
             sections.append((
@@ -247,7 +250,7 @@ def prepare_notices(cli, helper, sources, output, *, run=run_command):
                     block
                 )
         components.append(component)
-    sdk = Path(config['sdk_root']).resolve()
+    sdk = (base / config['sdk_root']).resolve()
     sdk_version = regular_bytes(sdk / 'VERSION', 4096).decode().splitlines()[0]
     if sdk_versions != {sdk_version}:
         raise ValueError('SDK source identity differs from the binaries.')
@@ -290,7 +293,7 @@ def prepare_notices(cli, helper, sources, output, *, run=run_command):
             (ASSETS / name).resolve()
         )
     components.append(component)
-    project = Path(config['project_root']).resolve()
+    project = (base / config['project_root']).resolve()
     state = []
     for relative in sorted(config['project_files']):
         path = Path(relative)

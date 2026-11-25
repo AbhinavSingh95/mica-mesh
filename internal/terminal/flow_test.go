@@ -33,7 +33,7 @@ func testEffects() sessionEffects {
 		},
 		start: func(ctx context.Context, c config.Config, r config.Role, o app.Options) (*roleHandle, error) {
 			child, cancel := context.WithCancel(ctx)
-			return &roleHandle{endpoint: "127.0.0.1:1", snapshot: func() (app.AgentStatus, bool) {
+			return &roleHandle{endpoint: "127.0.0.1:1", dialAddress: "127.0.0.1:1", snapshot: func() (app.AgentStatus, bool) {
 				return app.AgentStatus{Report: &meshv1.WorkerReport{RuntimeState: meshv1.RuntimeState_RUNTIME_STATE_READY}}, true
 			}, wait: func() error { <-child.Done(); return nil }, close: func() error { cancel(); return nil }}, nil
 		},
@@ -391,20 +391,6 @@ func TestCancelPendingSubmissionCannotExitRole(t *testing.T) {
 		t.Fatalf("cancel closed role or dropped request: %+v", s)
 	}
 }
-func TestAgentFileCheckPreservesExplicitSettings(t *testing.T) {
-	o := Options{Config: config.Default(), Role: config.RoleWorker, Assets: config.AssetFields{RuntimeBinary: true, ModelPath: true}}
-	o.Config.RuntimeBinary = "/manual/runtime"
-	o.Config.ModelPath = "/manual/model"
-	got, consent, err := checkAgentFiles(context.Background(), o)
-	if err != nil || consent || got.Config.RuntimeBinary != o.Config.RuntimeBinary {
-		t.Fatalf("manual assets altered: %+v %v", got, err)
-	}
-	o.Config.ModelPath = ""
-	if _, consent, err := checkAgentFiles(context.Background(), o); err == nil || consent {
-		t.Fatal("invalid explicit path offered download")
-	}
-}
-
 func TestRequestDeadlineObservesCleanup(t *testing.T) {
 	e := testEffects()
 	e.connect = func(string) (*controllerConnection, error) {
@@ -434,5 +420,47 @@ func TestRecoveredStatusClearsUnavailableNotice(t *testing.T) {
 	s.applyPoll(pollResult{started: time.Now(), status: &meshv1.GetClusterStatusResponse{}})
 	if strings.Contains(s.state.notice, "unavailable") {
 		t.Fatal("recovered status still reports failure")
+	}
+}
+
+func TestControllerStatusShowsAgentEndpointAndDialsLocalClient(t *testing.T) {
+	e := testEffects()
+	start := e.start
+	e.start = func(ctx context.Context, cfg config.Config, role config.Role, options app.Options) (*roleHandle, error) {
+		p, err := start(ctx, cfg, role, options)
+		p.endpoint, p.dialAddress = "192.0.2.17:55055", "127.0.0.1:55055"
+		return p, err
+	}
+	connect := e.connect
+	e.connect = func(address string) (*controllerConnection, error) {
+		if address != "127.0.0.1:55055" {
+			t.Errorf("local client dialed %q", address)
+		}
+		return connect(address)
+	}
+	h := startSession(t, Options{Config: config.Default(), Role: config.RoleController}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == choosingNetwork })
+	h.act(action{kind: acceptNetwork})
+	state := h.await(t, func(s sessionSnapshot) bool { return s.phase == running })
+	m := newScreen(Options{Config: state.cfg, Role: state.role})
+	m.state = state
+	if text := m.statusView(); !strings.Contains(text, "192.0.2.17:55055") || strings.Contains(text, "127.0.0.1:55055") {
+		t.Errorf("status does not give the Agent's endpoint: %s", text)
+	}
+}
+
+func TestGuidedDiagnosisTimeoutGivesRetryAction(t *testing.T) {
+	e := testEffects()
+	e.diagnose = func(context.Context, config.Config, setup.Layout, doctor.Role, doctor.Options) (doctor.Report, error) {
+		return doctor.Report{}, context.DeadlineExceeded
+	}
+	h := startSession(t, Options{Role: config.RoleWorker, Config: config.Default(), Network: app.Local}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: diagnose})
+	s := h.await(t, func(s sessionSnapshot) bool {
+		return s.diagnosis != "" && !strings.HasPrefix(s.diagnosis, "Checking") && !s.operationBusy
+	})
+	if !strings.Contains(s.diagnosis, "timed out") || !strings.Contains(s.diagnosis, "/doctor") {
+		t.Errorf("no recovery after interrupted checks: %s", s.diagnosis)
 	}
 }

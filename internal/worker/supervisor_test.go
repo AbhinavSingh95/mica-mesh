@@ -3,6 +3,8 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -109,7 +111,8 @@ func testRecovery(t *testing.T, stable bool) {
 }
 func TestPermanentStartErrorDoesNotRetry(t *testing.T) {
 	rt := fakeruntime.New()
-	rt.StartError = mesh.ErrInvalidInput
+	const path = "/private/operator/model.gguf"
+	rt.StartError = fmt.Errorf("missing %s: %w", path, mesh.ErrInvalidInput)
 	s := New(workerID, config(), &meshv1.HardwareInfo{}, rt)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -122,6 +125,12 @@ func TestPermanentStartErrorDoesNotRetry(t *testing.T) {
 	if rt.Counters().Starts != 1 || s.Report().RuntimeState != meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY {
 		t.Error("permanent failure retried or hidden")
 	}
+	if reason := s.Report().LastError; reason == "" || strings.Contains(reason, path) {
+		t.Errorf("unexpected public failure reason %q", reason)
+	}
+	if !strings.Contains(s.LocalReport().LastError, path) {
+		t.Error("Agent operator lost the failing path")
+	}
 	cancel()
 	if err := resultWait(t, done); err != nil {
 		t.Error(err)
@@ -133,7 +142,7 @@ func TestSupervisorStopWaitsForCleanup(t *testing.T) {
 	cleanup := make(chan struct{})
 	rt.ReleaseGate = release
 	rt.CleanupGate = cleanup
-	s := New(workerID, config(), &meshv1.HardwareInfo{}, rt)
+	s := New(workerID, config(), &meshv1.HardwareInfo{Hostname: "host"}, rt)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	park := make(chan struct{}, 1)
@@ -209,7 +218,7 @@ func TestRecoveryDoesNotReopenAdmission(t *testing.T) {
 	rt.ReleaseGate = release
 	rt.CleanupGate = cleanup
 	r := &failureRuntime{Runtime: rt, stopping: make(chan struct{}, 1), stopGate: make(chan struct{})}
-	s := New(workerID, config(), &meshv1.HardwareInfo{}, r)
+	s := New(workerID, config(), &meshv1.HardwareInfo{Hostname: "host"}, r)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	poll := make(chan struct{}, 1)

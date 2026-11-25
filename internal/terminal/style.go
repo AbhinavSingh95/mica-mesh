@@ -67,7 +67,7 @@ func (m *screen) statusLabel(label string) string {
 	switch label {
 	case "Ready", "Connected", "Complete":
 		s = m.styles.ready
-	case "Failed", "Unavailable":
+	case "Failed", "Unavailable", "Unhealthy", "Expired":
 		s = m.styles.failure
 	}
 	return s.Render(label)

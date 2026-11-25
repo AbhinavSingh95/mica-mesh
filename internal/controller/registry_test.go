@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
+	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
 	"github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"google.golang.org/grpc/codes"
@@ -26,7 +27,7 @@ func report() *meshv1.WorkerReport {
 func registration(n int) *meshv1.RegisterWorkerRequest {
 	m := model()
 	cpu := "test cpu"
-	return &meshv1.RegisterWorkerRequest{WorkerId: id(n), Endpoint: fmt.Sprintf("192.0.2.%d:50052", n), ProtocolMajor: 1,
+	return &meshv1.RegisterWorkerRequest{WorkerId: id(n), Endpoint: fmt.Sprintf("192.0.2.%d:50052", n), ProtocolMajor: protocol.Major,
 		Hardware: &meshv1.HardwareInfo{Hostname: fmt.Sprintf("worker-%d", n), Cpu: &cpu},
 		Model:    &meshv1.ModelDescriptor{Id: m.ID, Sha256: m.SHA256, ContextTokens: uint32(m.ContextTokens)}, Capacity: 1, Report: report()}
 }
@@ -351,10 +352,13 @@ func TestProbeValidationAndRevision(t *testing.T) {
 		name   string
 		health *meshv1.HealthResponse
 		err    error
+		action string
 	}{
-		{"failure", nil, errors.New("network failed")}, {"nil", nil, nil},
-		{"wrong identity", &meshv1.HealthResponse{WorkerId: id(2), Report: report()}, nil},
-		{"invalid report", &meshv1.HealthResponse{WorkerId: id(1), Report: &meshv1.WorkerReport{RuntimeState: 99}}, nil},
+		{"unreachable", nil, status.Error(codes.Unavailable, "connection refused"), "inbound TCP"},
+		{"RPC failure", nil, status.Error(codes.Unimplemented, "unknown service"), "Agent endpoint"},
+		{"nil", nil, nil, "Agent endpoint"},
+		{"wrong identity", &meshv1.HealthResponse{WorkerId: id(2), Report: report()}, nil, "Agent ID"},
+		{"invalid report", &meshv1.HealthResponse{WorkerId: id(1), Report: &meshv1.WorkerReport{RuntimeState: 99}}, nil, "matching releases"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -364,7 +368,10 @@ func TestProbeValidationAndRevision(t *testing.T) {
 			if r.ApplyProbe(p, tc.health, tc.err) {
 				t.Fatal("failed or malformed probe returned success")
 			}
-			state(t, r, receipt, meshv1.WorkerState_WORKER_STATE_UNHEALTHY)
+			row := state(t, r, receipt, meshv1.WorkerState_WORKER_STATE_UNHEALTHY)
+			if !strings.Contains(row.LastError, tc.action) || strings.Contains(row.LastError, "inbound TCP") != (tc.name == "unreachable") {
+				t.Errorf("wrong recovery action: %q", row.LastError)
+			}
 			if r.ApplyProbe(p, &meshv1.HealthResponse{WorkerId: id(1), Report: report()}, nil) {
 				t.Fatal("failed observation did not invalidate revision")
 			}
@@ -458,7 +465,7 @@ func TestRegistrationValidation(t *testing.T) {
 		{"wildcard endpoint", func(i *meshv1.RegisterWorkerRequest) { i.Endpoint = "0.0.0.0:50052" }, codes.InvalidArgument},
 		{"zero port", func(i *meshv1.RegisterWorkerRequest) { i.Endpoint = "192.0.2.1:0" }, codes.InvalidArgument},
 		{"capacity", func(i *meshv1.RegisterWorkerRequest) { i.Capacity = 2 }, codes.FailedPrecondition},
-		{"protocol", func(i *meshv1.RegisterWorkerRequest) { i.ProtocolMajor = 2 }, codes.FailedPrecondition},
+		{"major 1 lacks bound dispatch", func(i *meshv1.RegisterWorkerRequest) { i.ProtocolMajor = 1 }, codes.FailedPrecondition},
 		{"model ID", func(i *meshv1.RegisterWorkerRequest) { i.Model.Id = "other" }, codes.FailedPrecondition},
 		{"model digest", func(i *meshv1.RegisterWorkerRequest) { i.Model.Sha256 = strings.Repeat("cd", 32) }, codes.FailedPrecondition},
 		{"malformed digest", func(i *meshv1.RegisterWorkerRequest) { i.Model.Sha256 = "bad" }, codes.FailedPrecondition},

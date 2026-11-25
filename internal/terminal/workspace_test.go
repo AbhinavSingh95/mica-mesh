@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -381,5 +382,59 @@ func TestAgentAssetRecheckClearsPriorPreparedState(t *testing.T) {
 				t.Fatal("failed asset recheck still reports prepared files")
 			}
 		})
+	}
+}
+
+func TestAgentChecksManualFilesBeforeOfferingPreparation(t *testing.T) {
+	root := t.TempDir()
+	runtimePath := filepath.Join(root, "server")
+	modelPath := filepath.Join(root, "model")
+	unreadable := filepath.Join(root, "unreadable")
+	for path, mode := range map[string]os.FileMode{runtimePath: 0700, modelPath: 0600, unreadable: 0000} {
+		if err := os.WriteFile(path, []byte("fixture"), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	missing := filepath.Join(root, "missing")
+	for _, tc := range []struct{ name, runtime, model, flag string }{
+		{"missing runtime", missing, modelPath, "--runtime-binary"},
+		{"non-executable runtime", modelPath, modelPath, "--runtime-binary"},
+		{"runtime directory", root, modelPath, "--runtime-binary"},
+		{"missing model", runtimePath, missing, "--model-path"},
+		{"model directory", runtimePath, root, "--model-path"},
+		{"unreadable model", runtimePath, unreadable, "--model-path"},
+		{"bad runtime with managed model", missing, "", "--runtime-binary"},
+		{"bad model with managed runtime", "", missing, "--model-path"},
+		{"valid manual files", runtimePath, modelPath, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.RuntimeBinary, cfg.ModelPath = tc.runtime, tc.model
+			assets := config.AssetFields{RuntimeBinary: tc.runtime != "", ModelPath: tc.model != ""}
+			checked, consent, err := checkAgentFiles(context.Background(), Options{Role: config.RoleWorker, Config: cfg, Assets: assets})
+			if consent {
+				t.Fatal("offered download for manual file")
+			}
+			if tc.flag == "" {
+				if err != nil || checked.Config != cfg {
+					t.Fatalf("valid files changed: %+v, %v", checked.Config, err)
+				}
+				return
+			}
+			path := tc.runtime
+			if tc.flag == "--model-path" {
+				path = tc.model
+			}
+			if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), tc.flag) {
+				t.Fatalf("wanted file and correction flag, got %v", err)
+			}
+		})
+	}
+}
+
+func TestAgentFileCheckRejectsExplicitEmptyModel(t *testing.T) {
+	o := Options{Config: config.Default(), Role: config.RoleWorker, Assets: config.AssetFields{ModelPath: true}}
+	if _, consent, err := checkAgentFiles(context.Background(), o); err == nil || consent {
+		t.Fatal("empty explicit path offered download")
 	}
 }

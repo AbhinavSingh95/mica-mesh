@@ -12,7 +12,9 @@ service ControllerService {
   rpc RunInference(InferenceRequest) returns (stream InferenceEvent);
 }
 service WorkerService {
-  rpc Generate(InferenceRequest) returns (stream InferenceEvent);
+  // Major 2 requires this distinct method. A major 1 Agent at a reused
+  // endpoint must reject dispatch before its runtime can see the request.
+  rpc Dispatch(DispatchRequest) returns (stream InferenceEvent);
   rpc Health(HealthRequest) returns (HealthResponse);
 }
 
@@ -112,6 +114,11 @@ message InferenceRequest {
   string prompt = 3;
   int32 max_output_tokens = 4;
 }
+message DispatchRequest {
+  // Process UUID from the Controller reservation. The Agent checks it before admission.
+  string expected_worker_id = 1;
+  InferenceRequest request = 2;
+}
 // A successful stream has Started, TextDelta*, Completed, then final gRPC OK.
 // Failures omit Completed and end non-OK. Completed alone does not prove success.
 // Receivers reject absent/unknown payloads and malformed ordering. Emit is
@@ -129,7 +136,7 @@ message Started {
   string worker_hostname = 3;
   string model_id = 4;
 }
-// Valid UTF-8, at most 4 KiB; boundaries need not correspond to model tokens.
+// Non-empty valid UTF-8, at most 4 KiB. Boundaries need not correspond to model tokens.
 message TextDelta { string text = 1; }
 message Completed {
   // Only "stop" and "length" are supported in v1.

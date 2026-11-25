@@ -472,3 +472,34 @@ func TestWorkspaceBrandingIsQuietAndResponsive(t *testing.T) {
 		t.Fatalf("compact workspace lost controls or kept decorative rows:\n%s", ansi.Strip(v.Content))
 	}
 }
+
+func TestAgentsShowEffectiveStateReasonAndNextAction(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		state                 meshv1.WorkerState
+		runtime               meshv1.RuntimeState
+		reason, label, action string
+	}{
+		{"reverse probe", meshv1.WorkerState_WORKER_STATE_UNHEALTHY, meshv1.RuntimeState_RUNTIME_STATE_READY, "Health probe failed. Check inbound TCP on the Agent Mac.", "Unhealthy", "inbound TCP"},
+		{"wrong identity", meshv1.WorkerState_WORKER_STATE_UNHEALTHY, meshv1.RuntimeState_RUNTIME_STATE_READY, "Health probe identity mismatch. Check the Agent ID.", "Unhealthy", "Agent ID"},
+		{"loading", meshv1.WorkerState_WORKER_STATE_STARTING, meshv1.RuntimeState_RUNTIME_STATE_STARTING, "", "Starting", "model"},
+		{"reserved", meshv1.WorkerState_WORKER_STATE_BUSY, meshv1.RuntimeState_RUNTIME_STATE_READY, "", "Busy", "request"},
+		{"expired", meshv1.WorkerState_WORKER_STATE_UNAVAILABLE, meshv1.RuntimeState_RUNTIME_STATE_READY, "", "Expired", "reconnect"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := readyScreen()
+			w := m.state.status.Workers[0]
+			w.Endpoint = "192.0.2.3:50052"
+			w.State, w.Report.RuntimeState, w.LastError = tc.state, tc.runtime, tc.reason
+			text := ansi.Strip(m.agentsView())
+			if strings.Contains(text, "inbound TCP") != (tc.name == "reverse probe") {
+				t.Errorf("wrong inbound TCP guidance: %s", text)
+			}
+			for _, want := range []string{w.Endpoint, tc.reason, tc.label, tc.action} {
+				if !strings.Contains(text, want) {
+					t.Errorf("Agent details omit %q: %s", want, text)
+				}
+			}
+		})
+	}
+}

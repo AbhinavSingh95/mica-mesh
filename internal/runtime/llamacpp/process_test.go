@@ -357,6 +357,26 @@ func TestPathsWithSpaces(t *testing.T) {
 		t.Fatalf("capabilities = %+v", c)
 	}
 }
+func TestRuntimeRejectsRedirects(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("runtime client followed a redirect")
+	}))
+	defer destination.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, destination.URL, http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+	rt := New()
+	rt.baseURL = origin.URL
+	response, err := rt.requestHTTP(bound(t), http.MethodPost, "/completion", []byte("{}"))
+	if response != nil {
+		response.Body.Close()
+	}
+	if !errors.Is(err, mesh.ErrUnavailable) {
+		t.Fatalf("redirect returned %v", err)
+	}
+}
+
 func TestNoisyStderrCannotBlockStart(t *testing.T) {
 	f := setup(t)
 	t.Setenv("MICA_TEST_NOISE", "1")
@@ -368,8 +388,8 @@ func TestNoisyStderrCannotBlockStart(t *testing.T) {
 	}
 	assertExited(t, l.PID)
 	h, _ := r.Health(bound(t))
-	if len(h.LastError) > 66000 {
-		t.Fatalf("diagnostics retained %d bytes", len(h.LastError))
+	if strings.Contains(h.LastError, strings.Repeat("x", 32)) {
+		t.Fatal("runtime stderr appeared in the crash diagnostic")
 	}
 }
 func TestStopAfterPartialStart(t *testing.T) {

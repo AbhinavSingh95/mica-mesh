@@ -11,6 +11,9 @@ from unittest.mock import patch
 from tools.release.package_macos import assemble
 
 
+SOURCE_REVISION = '0123456789abcdef0123456789abcdef01234567'
+
+
 class PackageTests(unittest.TestCase):
 
     def setUp(self):
@@ -49,7 +52,7 @@ class PackageTests(unittest.TestCase):
             'architecture': 'arm64',
             'runtime_version': '0.5.0',
             'source_commit': '7fe450e19305b828c199d602c23a8337aaa1f03b',
-            'build_os': 'fixture',
+            'build_os': '27.0.1',
             'deployment_target': '26.4'
         }
         (self.runtime / 'build-record.json').write_text(json.dumps(self.record))
@@ -83,10 +86,10 @@ class PackageTests(unittest.TestCase):
                 p in [('cli', self.cli), ('helper', self.helper)]
             },
             'notices_sha256': self.digest(self.bundle / 'notices.txt'),
-            'source_identity': 'fixture-source',
+            'source_identity': SOURCE_REVISION,
             'components': [
                 {'path': 'Go', 'version': 'go1.26.8'},
-                {'path': 'Mica Mesh', 'version': 'fixture-source'}
+                {'path': 'Mica Mesh', 'version': SOURCE_REVISION}
             ]
         }))
 
@@ -127,6 +130,11 @@ class PackageTests(unittest.TestCase):
         payload = self.output / 'scripts/release'
         self.assertTrue((payload / 'release.json').is_file(), 'assembly must create a complete release')
         manifest = json.loads((payload / 'release.json').read_text())
+        self.assertEqual(manifest['schema'], 2)
+        self.assertEqual(manifest['runtime_build_os'], '27.0.1')
+        self.assertEqual(manifest['runtime_deployment_target'], '26.4')
+        self.assertEqual(manifest['source_revision'], SOURCE_REVISION)
+        self.assertNotIn('tested_os', manifest)
         self.assertEqual(len(manifest['files']), 4)
         self.assertEqual(
             (payload / 'licenses/third-party.txt').read_bytes(),

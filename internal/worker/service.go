@@ -37,6 +37,7 @@ type Service struct {
 	hardware      *meshv1.HardwareInfo
 	rt            mesh.Runtime
 	report        *meshv1.WorkerReport
+	localDetail   string // Runtime diagnostics for the operator on this Agent.
 	revision      uint64
 	lifecycle     lifecycle
 	activeCancel  context.CancelFunc
@@ -50,11 +51,22 @@ func New(id string, cfg mesh.Config, hardware *meshv1.HardwareInfo, rt mesh.Runt
 	return &Service{id: id, cfg: cfg, hardware: proto.Clone(hardware).(*meshv1.HardwareInfo), rt: rt, report: &meshv1.WorkerReport{RuntimeState: meshv1.RuntimeState_RUNTIME_STATE_STARTING}}
 }
 
-// Report returns a detached snapshot without making network calls.
+// Report returns a detached snapshot suitable for mesh peers.
 func (s *Service) Report() *meshv1.WorkerReport {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return proto.Clone(s.report).(*meshv1.WorkerReport)
+}
+
+// LocalReport adds the runtime detail that is private to this Agent.
+func (s *Service) LocalReport() *meshv1.WorkerReport {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	report := proto.Clone(s.report).(*meshv1.WorkerReport)
+	if s.localDetail != "" {
+		report.LastError = diagnostic(strings.TrimSpace(report.LastError + " " + s.localDetail))
+	}
+	return report
 }
 
 // Health returns the process identity and current local ownership/readiness.
@@ -65,14 +77,19 @@ func (s *Service) Health(ctx context.Context, _ *meshv1.HealthRequest) (*meshv1.
 	return &meshv1.HealthResponse{WorkerId: s.id, Report: s.Report()}, nil
 }
 
-// Generate admits immediately or rejects overlap; callbacks preserve downstream backpressure.
-func (s *Service) Generate(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+// Dispatch verifies the reserved process before claiming local capacity.
+// Runtime callbacks preserve downstream backpressure.
+func (s *Service) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
 	ctx := out.Context()
 	cancel, ok := protocol.GenerationCancel(ctx)
 	if !ok {
 		return status.Error(codes.Internal, "generation transport lifetime is not configured")
 	}
 	defer cancel()
+	if dispatch.GetExpectedWorkerId() != s.id {
+		return status.Error(codes.Unavailable, "selected Agent process is unavailable")
+	}
+	req := dispatch.GetRequest()
 	if err := protocol.ValidateRequest(req, s.cfg.Model.ID); err != nil {
 		return err
 	}
@@ -116,21 +133,23 @@ func (s *Service) Generate(req *meshv1.InferenceRequest, out grpc.ServerStreamin
 		}
 		switch e.Kind {
 		case mesh.EventStarted:
-			if started || e.Text != "" || e.FinishReason != "" || e.InputTokens != nil || e.OutputTokens != nil {
+			identity := &meshv1.Started{RequestId: req.RequestId, WorkerId: s.id, WorkerHostname: s.hardware.Hostname, ModelId: req.ModelId}
+			if started || !protocol.ValidStartedWorker(identity) || e.Text != "" || e.FinishReason != "" || e.InputTokens != nil || e.OutputTokens != nil {
 				return mesh.ErrMalformedResponse
 			}
 			started = true
-			return out.Send(&meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: req.RequestId, WorkerId: s.id, WorkerHostname: s.hardware.Hostname, ModelId: req.ModelId}}})
+			return out.Send(&meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_Started{Started: identity}})
 		case mesh.EventTextDelta:
-			if !started || !utf8.ValidString(e.Text) || len(e.Text) > 4096 || e.FinishReason != "" || e.InputTokens != nil || e.OutputTokens != nil {
+			if !started || !protocol.ValidTextDelta(e.Text) || e.FinishReason != "" || e.InputTokens != nil || e.OutputTokens != nil {
 				return mesh.ErrMalformedResponse
 			}
 			return out.Send(&meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_TextDelta{TextDelta: &meshv1.TextDelta{Text: e.Text}}})
 		case mesh.EventCompleted:
-			if !started || e.Text != "" || (e.FinishReason != "stop" && e.FinishReason != "length") || (e.InputTokens != nil && *e.InputTokens < 0) || (e.OutputTokens != nil && *e.OutputTokens < 0) {
+			complete := &meshv1.Completed{FinishReason: e.FinishReason, InputTokens: e.InputTokens, OutputTokens: e.OutputTokens}
+			if !started || e.Text != "" || !protocol.ValidCompleted(complete) {
 				return mesh.ErrMalformedResponse
 			}
-			terminal = &meshv1.Completed{FinishReason: e.FinishReason, InputTokens: e.InputTokens, OutputTokens: e.OutputTokens}
+			terminal = complete
 			return nil
 		default:
 			return mesh.ErrMalformedResponse
@@ -147,7 +166,7 @@ func (s *Service) Generate(req *meshv1.InferenceRequest, out grpc.ServerStreamin
 	s.mu.Unlock()
 	s.refreshHealth(context.WithoutCancel(ctx))
 	if errors.Is(err, mesh.ErrUnavailable) || errors.Is(err, mesh.ErrMalformedResponse) {
-		s.setState(meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY, "runtime generation failed")
+		s.setState(meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY, "Runtime generation failed. Check the Agent status.", "")
 	}
 	if ctx.Err() != nil {
 		return status.FromContextError(ctx.Err()).Err()
@@ -177,14 +196,15 @@ func runtimeStatus(err error) error {
 		return status.Error(codes.Internal, "runtime generation failed")
 	}
 }
-func (s *Service) setState(state meshv1.RuntimeState, lastError string) {
+func (s *Service) setState(state meshv1.RuntimeState, publicError, localDetail string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.lifecycle == lifecycleStopping {
 		return
 	}
 	s.report.RuntimeState = state
-	s.report.LastError = diagnostic(lastError)
+	s.report.LastError = publicError
+	s.localDetail = diagnostic(localDetail)
 	s.revision++
 }
 func (s *Service) refreshHealth(ctx context.Context) (mesh.Health, error) {
@@ -208,9 +228,11 @@ func (s *Service) refreshHealth(ctx context.Context) (mesh.Health, error) {
 		s.revision++
 		return health, err
 	}
+	s.localDetail = diagnostic(health.LastError)
+	s.report.LastError = ""
 	if err != nil {
 		s.report.RuntimeState = meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY
-		s.report.LastError = "runtime health check failed"
+		s.report.LastError = "Runtime health check failed. Check the Agent status."
 	} else {
 		switch health.State {
 		case mesh.StateReady:
@@ -221,8 +243,8 @@ func (s *Service) refreshHealth(ctx context.Context) (mesh.Health, error) {
 			s.report.RuntimeState = meshv1.RuntimeState_RUNTIME_STATE_STARTING
 		default:
 			s.report.RuntimeState = meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY
+			s.report.LastError = "Runtime is unhealthy. Check the Agent status."
 		}
-		s.report.LastError = diagnostic(health.LastError)
 	}
 	s.revision++
 	return health, err
@@ -237,8 +259,7 @@ func (s *Service) updateActivityLocked() {
 	}
 }
 
-// Runtime stderr can be non-UTF-8 and larger than a control RPC. Keep reports
-// serializable and leave room for identity/hardware within the 64KiB message cap.
+// Keep local diagnostics bounded and fit for display.
 func diagnostic(text string) string {
 	text = strings.ToValidUTF8(text, "�")
 	const maxBytes = 4096

@@ -196,15 +196,7 @@ func resolveWorkerConfig(ctx context.Context, c command) (config.Config, error) 
 		c.assets.ModelPath && !filepath.IsAbs(c.cfg.ModelPath) {
 		return c.cfg, c.validate(c.cfg, c.roles)
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		return c.cfg, &setup.ErrNotPrepared{Cause: fmt.Errorf("find installed executable: %w", err)}
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return c.cfg, &setup.ErrNotPrepared{Cause: fmt.Errorf("find managed data home: %w", err)}
-	}
-	layout, err := managedLayout(executable, home)
+	layout, err := (setup.Layout{}).Resolve()
 	if err != nil {
 		return c.cfg, &setup.ErrNotPrepared{Cause: err}
 	}
@@ -213,18 +205,6 @@ func resolveWorkerConfig(ctx context.Context, c command) (config.Config, error) 
 		return cfg, err
 	}
 	return cfg, c.validate(cfg, c.roles)
-}
-
-// managedLayout resolves the installed CLI link before selecting its bundle.
-func managedLayout(executable, home string) (setup.Layout, error) {
-	resolved, err := filepath.EvalSymlinks(executable)
-	if err != nil {
-		return setup.Layout{}, fmt.Errorf("resolve installed CLI path: %w; reinstall the native package", err)
-	}
-	return setup.Layout{
-		ReleaseRoot: filepath.Dir(filepath.Dir(resolved)),
-		DataRoot:    filepath.Join(home, "Library", "Application Support", "Mica Mesh"),
-	}, nil
 }
 
 func resolveController(address string) func(context.Context) (string, error) {

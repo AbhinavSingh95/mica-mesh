@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -33,25 +32,13 @@ func requireTerminal(stdin io.Reader) error {
 	return nil
 }
 
-func installedLayout() (setup.Layout, error) {
-	executable, err := os.Executable()
-	if err != nil {
-		return setup.Layout{}, err
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return setup.Layout{}, err
-	}
-	return managedLayout(executable, home)
-}
-
 func runSetup(ctx context.Context, yes bool, stdin io.Reader, stderr io.Writer) error {
 	if !yes {
 		if err := requireTerminal(stdin); err != nil {
 			return err
 		}
 	}
-	layout, err := installedLayout()
+	layout, err := (setup.Layout{}).Resolve()
 	if err != nil {
 		return err
 	}

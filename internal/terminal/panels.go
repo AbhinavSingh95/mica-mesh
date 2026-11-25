@@ -93,17 +93,32 @@ func (m *screen) statusView() string {
 	return out
 }
 
-func (m *screen) workerLabel(w *meshv1.WorkerInfo) string {
-	if !capacityFresh(m.state.statusAt, m.state.now) {
-		return "Unavailable"
+func (m *screen) workerStatus(w *meshv1.WorkerInfo) (label, action string) {
+	if m.state.statusError || !capacityFresh(m.state.statusAt, m.state.now) {
+		return "Unavailable", "Wait for a current Controller status."
 	}
-	if eligible(w, m.state.cfg.Model) {
-		return "Ready"
+	switch w.State {
+	case meshv1.WorkerState_WORKER_STATE_READY:
+		if eligible(w, m.state.cfg.Model) {
+			return "Ready", ""
+		}
+	case meshv1.WorkerState_WORKER_STATE_BUSY:
+		return "Busy", "Wait for the current request and its cleanup to finish."
+	case meshv1.WorkerState_WORKER_STATE_STARTING:
+		if w.GetReport().GetRuntimeState() == meshv1.RuntimeState_RUNTIME_STATE_STARTING {
+			return "Starting", "Wait for the model to load on the Agent Mac."
+		}
+		return "Starting", "Wait for the Controller to confirm Agent health."
+	case meshv1.WorkerState_WORKER_STATE_UNHEALTHY:
+		if w.LastError != "" && w.LastError != w.GetReport().GetLastError() {
+			// The Controller includes the recovery action for its own probe result.
+			return "Unhealthy", ""
+		}
+		return "Unhealthy", "Open /doctor on the Agent Mac to check the runtime."
+	case meshv1.WorkerState_WORKER_STATE_UNAVAILABLE:
+		return "Expired", "Check the Agent process and its Controller address so it can reconnect."
 	}
-	if w.State == meshv1.WorkerState_WORKER_STATE_BUSY {
-		return "Busy"
-	}
-	return "Unavailable"
+	return "Unavailable", "Check the Agent model and status on the Agent Mac."
 }
 
 func (m *screen) agentCounts() string {
@@ -113,7 +128,8 @@ func (m *screen) agentCounts() string {
 			if w == nil {
 				continue
 			}
-			switch m.workerLabel(w) {
+			label, _ := m.workerStatus(w)
+			switch label {
 			case "Ready":
 				ready++
 			case "Busy":
@@ -133,10 +149,14 @@ func (m *screen) agentsView() string {
 		if w == nil {
 			continue
 		}
-		out += "\n\n" + m.styles.accent.Bold(true).Render(agentName(w.WorkerId)) + "  " + m.statusLabel(m.workerLabel(w))
+		label, action := m.workerStatus(w)
+		out += "\n\n" + m.styles.accent.Bold(true).Render(agentName(w.WorkerId)) + "  " + m.statusLabel(label)
 		out += "\nHost  " + cleanText(w.GetHardware().GetHostname()) + "\nAgent listen  " + cleanText(w.Endpoint) + "\nAgent ID  " + cleanText(w.WorkerId)
-		if detail := w.GetReport().GetLastError(); detail != "" {
+		if detail := w.LastError; detail != "" {
 			out += "\n" + m.styles.failure.Render(cleanText(detail))
+		}
+		if action != "" {
+			out += "\n" + action
 		}
 	}
 	return out

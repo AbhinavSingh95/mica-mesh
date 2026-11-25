@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"regexp"
 	"runtime"
 	"strings"
 
@@ -23,14 +24,17 @@ import (
 // Release describes the immutable native release payload. Model identity and
 // download addresses belong to compiled defaults, never this manifest.
 type Release struct {
-	Schema         int           `json:"schema"`
-	Version        string        `json:"version"`
-	Architecture   string        `json:"architecture"`
-	RuntimeVersion string        `json:"runtime_version"`
-	RuntimeCommit  string        `json:"runtime_commit"`
-	Backend        string        `json:"backend"`
-	TestedOS       []string      `json:"tested_os"`
-	Files          []ReleaseFile `json:"files"`
+	Schema                  int           `json:"schema"`
+	Version                 string        `json:"version"`
+	Architecture            string        `json:"architecture"`
+	RuntimeVersion          string        `json:"runtime_version"`
+	RuntimeCommit           string        `json:"runtime_commit"`
+	Backend                 string        `json:"backend"`
+	TestedOS                []string      `json:"tested_os,omitempty"` // Legacy schema 1.
+	SourceRevision          string        `json:"source_revision,omitempty"`
+	RuntimeBuildOS          string        `json:"runtime_build_os,omitempty"`
+	RuntimeDeploymentTarget string        `json:"runtime_deployment_target,omitempty"`
+	Files                   []ReleaseFile `json:"files"`
 }
 
 // ReleaseFile records one regular payload file, relative to ReleaseRoot.
@@ -72,13 +76,13 @@ func LoadRelease(ctx context.Context, root string) (release Release, err error) 
 	if len(data) > maxManifestBytes {
 		return Release{}, errors.New("release manifest exceeds 64 KiB; reinstall the native package")
 	}
-	if err := strictJSON(data); err != nil {
-		return Release{}, fmt.Errorf("decode release manifest: %w; reinstall the native package", err)
-	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&release); err != nil {
 		return Release{}, fmt.Errorf("decode release manifest: %w", err)
+	}
+	if err := strictJSON(data, release.Schema); err != nil {
+		return Release{}, fmt.Errorf("decode release manifest: %w; reinstall the native package", err)
 	}
 	if err := validateRelease(release); err != nil {
 		return Release{}, fmt.Errorf("invalid release: %w; reinstall the native package", err)
@@ -101,9 +105,28 @@ func LoadRelease(ctx context.Context, root string) (release Release, err error) 
 	return release, nil
 }
 
+var macOSVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+(\.[0-9]+)?$`)
+
 func validateRelease(r Release) error {
-	if r.Schema != 1 {
-		return errors.New("schema must be 1")
+	switch r.Schema {
+	case 1:
+		if len(r.TestedOS) == 0 {
+			return errors.New("legacy tested OS versions are required")
+		}
+		for _, version := range r.TestedOS {
+			if strings.TrimSpace(version) == "" {
+				return errors.New("tested OS version must not be empty")
+			}
+		}
+	case 2:
+		if hash, err := hex.DecodeString(r.SourceRevision); err != nil || len(hash) != 20 {
+			return errors.New("a full Git source revision is required")
+		}
+		if !macOSVersion.MatchString(r.RuntimeBuildOS) || !macOSVersion.MatchString(r.RuntimeDeploymentTarget) {
+			return errors.New("runtime build OS and deployment target must be macOS versions")
+		}
+	default:
+		return fmt.Errorf("unsupported release schema %d", r.Schema)
 	}
 	if r.Version == "" || r.Version == "." || r.Version == ".." || strings.ContainsAny(r.Version, "/\\") {
 		return errors.New("product version must be a directory name")
@@ -122,14 +145,6 @@ func validateRelease(r Release) error {
 	}
 	if r.Backend != backend || r.RuntimeVersion != "0.5.0" || r.RuntimeCommit != runtimeCommit {
 		return errors.New("runtime identity or native backend differs from the pinned build")
-	}
-	if len(r.TestedOS) == 0 {
-		return errors.New("tested OS versions are required")
-	}
-	for _, version := range r.TestedOS {
-		if strings.TrimSpace(version) == "" {
-			return errors.New("tested OS version must not be empty")
-		}
 	}
 	// The pinned build is static and embeds Metal. Its only runtime file is the
 	// server. The aggregate notice includes the enabled third-party components.
@@ -166,10 +181,17 @@ func validPath(name string) bool {
 	return name != "" && name != "." && !strings.ContainsAny(name, "\\\x00") && !path.IsAbs(name) && path.Clean(name) == name && name != ".." && !strings.HasPrefix(name, "../")
 }
 
-// Token validation rejects duplicate/null values and case variants before the
-// typed decoder, which otherwise accepts case-insensitive JSON field names.
-func strictJSON(data []byte) error {
-	fields := map[string]bool{"schema": true, "version": true, "architecture": true, "runtime_version": true, "runtime_commit": true, "backend": true, "tested_os": true, "files": true, "path": true, "size_bytes": true, "sha256": true, "purpose": true}
+// Token validation rejects duplicate/null values and case variants that the
+// typed decoder accepts. The field set belongs to the decoded schema.
+func strictJSON(data []byte, schema int) error {
+	fields := map[string]bool{"schema": true, "version": true, "architecture": true, "runtime_version": true, "runtime_commit": true, "backend": true, "files": true, "path": true, "size_bytes": true, "sha256": true, "purpose": true}
+	if schema == 1 {
+		fields["tested_os"] = true
+	} else {
+		fields["source_revision"] = true
+		fields["runtime_build_os"] = true
+		fields["runtime_deployment_target"] = true
+	}
 	return strictJSONFields(data, fields)
 }
 

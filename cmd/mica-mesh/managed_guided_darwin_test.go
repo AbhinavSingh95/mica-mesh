@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -264,5 +266,86 @@ func TestStockGuidedAgentSavedProfileAcrossStoppedSessions(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "models")); !os.IsNotExist(err) {
 		t.Fatalf("inspection created model storage: %v", err)
+	}
+}
+
+func TestStockGuidedDoctorBeforeSetup(t *testing.T) {
+	for _, state := range []string{"fresh", "prepared", "damaged package"} {
+		t.Run(state, func(t *testing.T) {
+			binary, home, root := consentBundle(t)
+			layout := setup.Layout{DataRoot: filepath.Join(home, "Library", "Application Support", "Mica Mesh"), ReleaseRoot: root}
+			switch state {
+			case "prepared":
+				writeDoctorInstallation(t, layout)
+			case "damaged package":
+				if err := os.Remove(filepath.Join(root, "release.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			proxy := newHeldSetupProxy(t)
+			p := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
+			p.await("Ctrl-C Exit")
+			p.send("/doctor\r")
+			p.await("Role  Stopped")
+			p.await("data folder · passed")
+			switch state {
+			case "fresh":
+				p.await("managed files · failed")
+				p.await("Use /setup")
+				if strings.Contains(p.view(), "reinstall") {
+					t.Error("missing preparation was reported as package damage")
+				}
+			case "prepared":
+				p.await("managed files · passed")
+				p.await("model file · passed")
+			case "damaged package":
+				p.await("Install the native package")
+			}
+			p.finish(nil, "/quit\r")
+			if state != "prepared" {
+				entries, err := os.ReadDir(home)
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("diagnosis changed home: %v %v", entries, err)
+				}
+			}
+		})
+	}
+}
+
+// A stopped diagnosis reads the installation receipt and checks the model size.
+// A sparse file exercises the installed CLI without a download or a runtime.
+func writeDoctorInstallation(t *testing.T, layout setup.Layout) {
+	t.Helper()
+	release, err := setup.LoadRelease(context.Background(), layout.ReleaseRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := setup.ModelDownload(layout)
+	if err := os.MkdirAll(filepath.Dir(model.Path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Create(model.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(file.Truncate(model.SizeBytes), file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	record := map[string]any{
+		"schema": 1, "version": release.Version, "architecture": release.Architecture,
+		"backend": release.Backend, "runtime_version": release.RuntimeVersion,
+		"runtime_commit": release.RuntimeCommit, "files": release.Files, "verified_at": time.Now().UTC(),
+		"model": map[string]any{"id": model.ID, "size_bytes": model.SizeBytes, "sha256": filepath.Base(filepath.Dir(model.Path)), "context_tokens": 2048},
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(layout.DataRoot, "installations", release.Version+"-"+release.Architecture+".json")
+	if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, data, 0600); err != nil {
+		t.Fatal(err)
 	}
 }

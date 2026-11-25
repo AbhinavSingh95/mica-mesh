@@ -32,6 +32,7 @@ py_test(
     name = "notice_test",
     size = "small",
     srcs = [
+        "capture_notice_inputs.py",
         "package_macos.py",
         "prepare_notices.py",
         "prepare_runtime.py",

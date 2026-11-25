@@ -298,7 +298,7 @@ func TestInvalidRegistrationResponseRetries(t *testing.T) {
 type diagnosticRuntime struct{ *fakeruntime.Runtime }
 
 func (r *diagnosticRuntime) Health(context.Context) (mesh.Health, error) {
-	return mesh.Health{State: mesh.StateUnhealthy, LastError: strings.Repeat("x", 65536) + "\xff"}, nil
+	return mesh.Health{State: mesh.StateUnhealthy, LastError: "private-runtime-detail " + strings.Repeat("x", 65536) + "\xff"}, nil
 }
 func TestRuntimeDiagnosticsFitMembershipRPC(t *testing.T) {
 	r := &diagnosticRuntime{Runtime: fakeruntime.New()}
@@ -309,6 +309,15 @@ func TestRuntimeDiagnosticsFitMembershipRPC(t *testing.T) {
 	reg := registration(t, c)
 	if reg.Report.RuntimeState != meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY || len(reg.Report.LastError) > 4096 || !utf8.ValidString(reg.Report.LastError) {
 		t.Fatal("unhealthy runtime diagnostics broke membership boundary")
+	}
+	health, err := s.Health(context.Background(), &meshv1.HealthRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, report := range []*meshv1.WorkerReport{reg.Report, health.Report} {
+		if report.LastError == "" || strings.Contains(report.LastError, "private-runtime-detail") {
+			t.Fatal("expected a public runtime failure without private details")
+		}
 	}
 }
 

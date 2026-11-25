@@ -230,6 +230,33 @@ func TestSuccessfulStreamIdentity(t *testing.T) {
 	}
 }
 
+func TestWorkerRejectsMalformedStreamFields(t *testing.T) {
+	for _, tc := range []struct{ name, host, text string }{
+		{"empty hostname", "", "answer"},
+		{"oversized hostname", strings.Repeat("x", 1025), "answer"},
+		{"invalid UTF-8 hostname", "\xff", "answer"},
+		{"empty delta", "host", ""},
+		{"oversized delta", "host", strings.Repeat("x", 4097)},
+		{"invalid UTF-8 delta", "host", "\xff"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := fakeruntime.New()
+			rt.Events = []mesh.Event{{Kind: mesh.EventStarted}, {Kind: mesh.EventTextDelta, Text: tc.text}, {Kind: mesh.EventCompleted, FinishReason: "stop"}}
+			s := ready(t, rt)
+			s.hardware.Hostname = tc.host
+			out := &stream{ctx: context.Background()}
+			if code := status.Code(generate(t, s, request(), out)); code != codes.Internal {
+				t.Fatalf("generation code=%v, want Internal", code)
+			}
+			for _, event := range out.events {
+				if event.GetStarted() == nil || tc.host != "host" {
+					t.Fatalf("forwarded malformed payload or later event: %v", event)
+				}
+			}
+		})
+	}
+}
+
 // invokeServer obtains the actual transport context, but retains a controllable
 // synchronous sender for event validation tests. Transport stalls are tested separately.
 type invokeServer struct {
@@ -240,9 +267,10 @@ type invokeServer struct {
 	result chan error
 }
 
-func (i *invokeServer) Generate(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+func (i *invokeServer) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
 	i.out.ctx = out.Context()
-	err := i.s.Generate(i.req, i.out)
+	dispatch.Request = i.req
+	err := i.s.Dispatch(dispatch, i.out)
 	i.result <- err
 	return err
 }
@@ -264,7 +292,7 @@ func generate(t *testing.T, s *Service, req *meshv1.InferenceRequest, out *strea
 		return err
 	}
 	defer conn.Close()
-	client, err := meshv1.NewWorkerServiceClient(conn).Generate(clientctx, request())
+	client, err := meshv1.NewWorkerServiceClient(conn).Dispatch(clientctx, &meshv1.DispatchRequest{ExpectedWorkerId: workerID})
 	if err != nil {
 		return err
 	}

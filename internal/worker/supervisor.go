@@ -36,13 +36,13 @@ func (s *Service) runRuntime(ctx context.Context, timing supervisorTiming) (err 
 		s.lifecycle = lifecycleStarting
 		s.revision++
 		s.mu.Unlock()
-		s.setState(meshv1.RuntimeState_RUNTIME_STATE_STARTING, "")
+		s.setState(meshv1.RuntimeState_RUNTIME_STATE_STARTING, "", "")
 		attempt, cancel := context.WithTimeout(ctx, 120*time.Second)
 		failure := s.rt.Start(attempt, s.cfg)
 		cancel()
-		failureDetail := "runtime unavailable"
+		var failureDetail string
 		if failure != nil {
-			failureDetail = diagnostic(failure.Error())
+			failureDetail = failure.Error()
 		}
 		if failure == nil {
 			s.mu.Lock()
@@ -54,17 +54,12 @@ func (s *Service) runRuntime(ctx context.Context, timing supervisorTiming) (err 
 				health, probeErr := s.refreshHealth(ctx)
 				if probeErr != nil {
 					failure = probeErr
-					failureDetail = "runtime health check failed"
-					if health.LastError != "" {
-						failureDetail = diagnostic(health.LastError)
-					}
+					failureDetail = probeErr.Error()
 					break
 				}
 				if health.State != mesh.StateReady {
 					failure = mesh.ErrUnavailable
-					if health.LastError != "" {
-						failureDetail = diagnostic(health.LastError)
-					}
+					failureDetail = health.LastError
 					break
 				}
 				if timing.now().Sub(healthySince) >= 60*time.Second {
@@ -82,18 +77,18 @@ func (s *Service) runRuntime(ctx context.Context, timing supervisorTiming) (err 
 		s.lifecycle = lifecycleRecovering
 		s.revision++
 		s.mu.Unlock()
-		s.setState(meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY, "runtime failed; recovery pending: "+failureDetail)
+		s.setState(meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY, "Runtime failed. Wait for Agent recovery.", failureDetail)
 		if stopErr := s.stopRuntime(); stopErr != nil {
-			s.setState(meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY, "runtime cleanup failed; restart worker")
+			s.setState(meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY, "Runtime cleanup failed. Restart the Agent.", stopErr.Error())
 			_ = timing.wait(ctx, 0)
 			return errors.Join(failure, stopErr)
 		}
 		if errors.Is(failure, mesh.ErrInvalidInput) || recoveries == 3 {
-			diagnostic := "runtime recovery allowance exhausted; restart worker"
+			message := "Runtime recovery attempts exhausted. Restart the Agent."
 			if errors.Is(failure, mesh.ErrInvalidInput) {
-				diagnostic = "runtime configuration or artifact invalid; correct configuration and restart worker"
+				message = "Runtime configuration or files are invalid. Check /doctor on the Agent."
 			}
-			s.setState(meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY, diagnostic+": "+failureDetail)
+			s.setState(meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY, message, failureDetail)
 			_ = timing.wait(ctx, 0)
 			return nil
 		}

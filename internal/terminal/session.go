@@ -459,7 +459,7 @@ func (s *session) completeOperation(r operationResult) {
 		go func() { out <- p.wait() }()
 		if s.options.Role == config.RoleController {
 			var err error
-			s.client, err = s.effects.connect(r.process.endpoint)
+			s.client, err = s.effects.connect(r.process.dialAddress)
 			if err != nil {
 				s.fail(err)
 				return
@@ -809,7 +809,12 @@ func (s *session) handle(ctx context.Context, a action) error {
 			for _, c := range r.Checks {
 				fmt.Fprintf(&b, "%s · %s\n%s\n%s\n", c.Name, c.State, c.Detail, c.Action)
 			}
-			if err != nil {
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				b.WriteString("Diagnosis timed out. Use /doctor to retry.")
+			case errors.Is(err, context.Canceled):
+				b.WriteString("Diagnosis canceled. Use /doctor to retry.")
+			case err != nil:
 				b.WriteString(err.Error())
 			}
 			out <- operationResult{kind: picking, diagnosis: b.String()}

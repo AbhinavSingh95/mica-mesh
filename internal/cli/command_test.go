@@ -437,32 +437,6 @@ func TestWorkerMissingManagedFilesIsNotPrepared(t *testing.T) {
 	}
 }
 
-func TestManagedLayoutFollowsExecutableLink(t *testing.T) {
-	root := t.TempDir()
-	executable := filepath.Join(root, "bundle", "bin", "mica-mesh")
-	if err := os.MkdirAll(filepath.Dir(executable), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(executable, []byte("fixture"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(root, "mica-mesh")
-	if err := os.Symlink(executable, link); err != nil {
-		t.Fatal(err)
-	}
-	layout, err := managedLayout(link, root)
-	wantRoot, wantErr := filepath.EvalSymlinks(filepath.Join(root, "bundle"))
-	if wantErr != nil {
-		t.Fatal(wantErr)
-	}
-	if err != nil || layout.ReleaseRoot != wantRoot || layout.DataRoot != filepath.Join(root, "Library", "Application Support", "Mica Mesh") {
-		t.Fatalf("layout = %+v, %v", layout, err)
-	}
-	if _, err := managedLayout(filepath.Join(root, "missing"), root); err == nil {
-		t.Fatal("accepted missing executable")
-	}
-}
-
 func TestRoleCommandsMapToOneRole(t *testing.T) {
 	for name, want := range map[string]config.Role{"controller": config.RoleController, "agent": config.RoleWorker} {
 		c, err := parse([]string{name, "--config", fileConfig(t, `{}`), "--plain"})

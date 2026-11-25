@@ -142,13 +142,15 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 		launch(func() error { return serve(ctx, g, cl) })
 		launch(func() error { return controllerSvc.Run(ctx) })
 		p.controllerAddress = controllerEndpoint(cl.Addr())
+		p.advertisedControllerAddress = p.controllerAddress
 		target = p.controllerAddress
 		slog.Info("controller listening", "controller_id", controllerID, "controller_address", cl.Addr().String())
 		if options.Network == LAN {
+			p.advertisedControllerAddress = net.JoinHostPort(advertisement.IPv4, fmt.Sprint(advertisement.Port))
 			var advertiseErr error
 			stopAdvertisement, advertiseErr = discover.advertise(ctx, advertisement)
 			if advertiseErr != nil {
-				slog.Warn("controller discovery unavailable; use --controller-address", "controller_address", net.JoinHostPort(advertisement.IPv4, fmt.Sprint(advertisement.Port)), "error", advertiseErr)
+				slog.Warn("controller discovery unavailable; use --controller-address", "controller_address", p.advertisedControllerAddress, "error", advertiseErr)
 			}
 		}
 	}

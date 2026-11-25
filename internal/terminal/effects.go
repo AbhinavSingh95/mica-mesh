@@ -22,9 +22,9 @@ import (
 // roleHandle holds only the owned effects the session uses. Production adapts
 // app.Process; tests can hold startup and shutdown without launching a runtime.
 type roleHandle struct {
-	endpoint    string
-	snapshot    func() (app.AgentStatus, bool)
-	wait, close func() error
+	endpoint, dialAddress string
+	snapshot              func() (app.AgentStatus, bool)
+	wait, close           func() error
 }
 type controllerConnection struct {
 	generate func(context.Context, *meshv1.InferenceRequest, func(*meshv1.InferenceEvent) error) error
@@ -53,7 +53,7 @@ func productionEffects() sessionEffects {
 			if err != nil {
 				return nil, err
 			}
-			return &roleHandle{endpoint: p.ControllerAddress(), snapshot: p.AgentStatus, wait: p.Wait, close: p.Close}, nil
+			return &roleHandle{endpoint: p.AdvertisedControllerAddress(), dialAddress: p.ControllerAddress(), snapshot: p.AgentStatus, wait: p.Wait, close: p.Close}, nil
 		},
 		connect: func(address string) (*controllerConnection, error) {
 			c, err := client.New(address)
@@ -74,26 +74,16 @@ func validateRole(o Options) error {
 
 // Resolve roots at the Agent boundary, so a missing bundle cannot block Controller.
 func checkAgentFiles(ctx context.Context, o Options) (Options, bool, error) {
+	if err := checkManualAssets(o); err != nil {
+		return o, false, err
+	}
 	if o.Assets.RuntimeBinary && o.Assets.ModelPath {
 		return o, false, validateRole(o)
 	}
-	if o.Layout.ReleaseRoot == "" {
-		executable, err := os.Executable()
-		if err != nil {
-			return o, false, err
-		}
-		executable, err = filepath.EvalSymlinks(executable)
-		if err != nil {
-			return o, false, err
-		}
-		o.Layout.ReleaseRoot = filepath.Dir(filepath.Dir(executable))
-	}
-	if o.Layout.DataRoot == "" {
-		root, err := profileDataRoot(o)
-		if err != nil {
-			return o, false, err
-		}
-		o.Layout.DataRoot = root
+	var err error
+	o.Layout, err = o.Layout.Resolve()
+	if err != nil {
+		return o, false, err
 	}
 	cfg, err := setup.ResolveManaged(ctx, o.Config, o.Assets, o.Layout)
 	if err == nil {
@@ -112,6 +102,19 @@ func checkAgentFiles(ctx context.Context, o Options) (Options, bool, error) {
 	o.Release = &release
 	return o, true, nil
 }
+func checkManualAssets(o Options) error {
+	if o.Assets.RuntimeBinary {
+		if err := setup.CheckAsset(o.Config.RuntimeBinary, true); err != nil {
+			return fmt.Errorf("check runtime %q: %w. Set --runtime-binary to an executable llama-server file", o.Config.RuntimeBinary, err)
+		}
+	}
+	if o.Assets.ModelPath {
+		if err := setup.CheckAsset(o.Config.ModelPath, false); err != nil {
+			return fmt.Errorf("check model %q: %w. Set --model-path to a readable GGUF file", o.Config.ModelPath, err)
+		}
+	}
+	return nil
+}
 func prepareAgentFiles(ctx context.Context, o Options, progress func(setup.Progress) error) (config.Config, error) {
 	if o.Release == nil {
 		return o.Config, errors.New("Agent package is missing; install the native package and retry")
@@ -125,21 +128,15 @@ func prepareAgentFiles(ctx context.Context, o Options, progress func(setup.Progr
 		return cfg, err
 	}
 	o.Config = cfg
+	// An operator-owned file can change during a managed download.
+	if err := checkManualAssets(o); err != nil {
+		return cfg, err
+	}
 	return cfg, validateRole(o)
 }
 
-func profileDataRoot(o Options) (string, error) {
-	if o.Layout.DataRoot != "" {
-		return o.Layout.DataRoot, nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, "Library", "Application Support", "Mica Mesh"), nil
-}
 func loadAgentProfile(ctx context.Context, o Options) (setup.HardwareProfile, string, error) {
-	root, err := profileDataRoot(o)
+	root, err := o.Layout.ManagedDataRoot()
 	if err != nil {
 		return setup.HardwareProfile{}, "", err
 	}
@@ -147,7 +144,7 @@ func loadAgentProfile(ctx context.Context, o Options) (setup.HardwareProfile, st
 	return p, filepath.Join(root, setup.HardwareProfileFilename), err
 }
 func collectAgentProfile(ctx context.Context, o Options) (setup.HardwareProfile, string, error) {
-	root, err := profileDataRoot(o)
+	root, err := o.Layout.ManagedDataRoot()
 	if err != nil {
 		return setup.HardwareProfile{}, "", err
 	}

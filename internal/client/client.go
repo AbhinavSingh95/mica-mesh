@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"unicode/utf8"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
@@ -78,17 +77,16 @@ func (c *Client) Generate(ctx context.Context, req *meshv1.InferenceRequest, emi
 		switch p := event.Payload.(type) {
 		case *meshv1.InferenceEvent_Started:
 			s := p.Started
-			if started || s == nil || s.RequestId != req.RequestId || s.ModelId != req.ModelId || uuid.Validate(s.WorkerId) != nil || s.WorkerHostname == "" || !utf8.ValidString(s.WorkerHostname) || len(s.WorkerHostname) > 1024 {
+			if started || !protocol.ValidStartedWorker(s) || s.RequestId != req.RequestId || s.ModelId != req.ModelId {
 				return errors.New("malformed Started event")
 			}
 			started = true
 		case *meshv1.InferenceEvent_TextDelta:
-			if !started || p.TextDelta == nil || p.TextDelta.Text == "" || len(p.TextDelta.Text) > 4096 || !utf8.ValidString(p.TextDelta.Text) {
+			if !started || !protocol.ValidTextDelta(p.TextDelta.GetText()) {
 				return errors.New("malformed TextDelta event")
 			}
 		case *meshv1.InferenceEvent_Completed:
-			v := p.Completed
-			if !started || v == nil || (v.FinishReason != "stop" && v.FinishReason != "length") || (v.InputTokens != nil && *v.InputTokens < 0) || (v.OutputTokens != nil && *v.OutputTokens < 0) {
+			if !started || !protocol.ValidCompleted(p.Completed) {
 				return errors.New("malformed Completed event")
 			}
 			completed = true

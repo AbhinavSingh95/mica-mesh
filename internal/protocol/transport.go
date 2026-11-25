@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/tap"
 )
@@ -31,7 +32,7 @@ func GenerationServerOption() grpc.ServerOption { return generationServerOption(
 func generationServerOption(maxLifetime time.Duration) grpc.ServerOption {
 	return grpc.InTapHandle(func(ctx context.Context, info *tap.Info) (context.Context, error) {
 		switch info.FullMethodName {
-		case "/mica.mesh.v1.WorkerService/Generate", "/mica.mesh.v1.ControllerService/RunInference":
+		case meshv1.WorkerService_Dispatch_FullMethodName, meshv1.ControllerService_RunInference_FullMethodName:
 			capped, cancel := context.WithTimeout(ctx, maxLifetime)
 			return context.WithValue(capped, generationCancelKey{}, cancel), nil
 		default:

@@ -6,7 +6,6 @@ import (
 	"io"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
@@ -154,7 +153,8 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 		return proxyError(ctx, err)
 	}
 	defer s.releaseConnection(connection)
-	upstream, err := meshv1.NewWorkerServiceClient(connection.conn).Generate(ctx, req,
+	dispatch := &meshv1.DispatchRequest{ExpectedWorkerId: reservation.WorkerID, Request: req}
+	upstream, err := meshv1.NewWorkerServiceClient(connection.conn).Dispatch(ctx, dispatch,
 		grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes))
 	if err != nil {
 		return proxyError(ctx, err)
@@ -190,18 +190,18 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 		switch payload := event.Payload.(type) {
 		case *meshv1.InferenceEvent_Started:
 			e := payload.Started
-			if started || e == nil || e.RequestId != req.RequestId || e.WorkerId != reservation.WorkerID || e.ModelId != req.ModelId {
+			if started || !protocol.ValidStartedWorker(e) || e.RequestId != req.RequestId || e.WorkerId != reservation.WorkerID || e.ModelId != req.ModelId {
 				return status.Error(codes.Internal, "invalid worker stream identity or order")
 			}
 			started = true
 		case *meshv1.InferenceEvent_TextDelta:
 			e := payload.TextDelta
-			if !started || e == nil || !utf8.ValidString(e.Text) || len(e.Text) > 4096 {
+			if !started || !protocol.ValidTextDelta(e.GetText()) {
 				return status.Error(codes.Internal, "invalid worker text delta")
 			}
 		case *meshv1.InferenceEvent_Completed:
 			e := payload.Completed
-			if !started || e == nil || (e.FinishReason != "stop" && e.FinishReason != "length") || (e.InputTokens != nil && *e.InputTokens < 0) || (e.OutputTokens != nil && *e.OutputTokens < 0) {
+			if !started || !protocol.ValidCompleted(e) {
 				return status.Error(codes.Internal, "invalid worker completion")
 			}
 			// Retain only supported terminal metadata, not an entire wire message
@@ -236,6 +236,8 @@ func proxyError(ctx context.Context, err error) error {
 		return status.Error(codes.NotFound, "worker does not support the requested model")
 	case codes.ResourceExhausted:
 		return status.Error(codes.ResourceExhausted, "worker generation resource limit exceeded")
+	case codes.Unimplemented:
+		return status.Error(codes.Unavailable, "Agent does not support dispatch. Use matching releases on Controller and Agent.")
 	case codes.Unavailable:
 		return status.Error(codes.Unavailable, "worker unavailable")
 	case codes.Canceled:

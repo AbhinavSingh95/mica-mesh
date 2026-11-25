@@ -72,8 +72,9 @@ func (w *rpcWorker) Health(ctx context.Context, _ *meshv1.HealthRequest) (*meshv
 	}
 	return &meshv1.HealthResponse{WorkerId: serviceID(1), Report: idleReport()}, nil
 }
-func (w *rpcWorker) Generate(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+func (w *rpcWorker) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
 	w.calls.Add(1)
+	req := dispatch.Request
 	if w.generate != nil {
 		return w.generate(req, out)
 	}
@@ -115,7 +116,7 @@ func fixture(t *testing.T, w *rpcWorker) (*Service, *meshv1.RegisterWorkerReques
 		}
 	})
 	conn, _ := serverConn(t, func(s *grpc.Server) { meshv1.RegisterControllerServiceServer(s, svc) })
-	registration := &meshv1.RegisterWorkerRequest{WorkerId: serviceID(1), Endpoint: endpoint, ProtocolMajor: 1, Hardware: &meshv1.HardwareInfo{Hostname: "worker"}, Model: &meshv1.ModelDescriptor{Id: m.ID, Sha256: m.SHA256, ContextTokens: 4096}, Capacity: 1, Report: idleReport()}
+	registration := &meshv1.RegisterWorkerRequest{WorkerId: serviceID(1), Endpoint: endpoint, ProtocolMajor: protocol.Major, Hardware: &meshv1.HardwareInfo{Hostname: "worker"}, Model: &meshv1.ModelDescriptor{Id: m.ID, Sha256: m.SHA256, ContextTokens: 4096}, Capacity: 1, Report: idleReport()}
 	return svc, registration, meshv1.NewControllerServiceClient(conn)
 }
 func registerReady(t *testing.T, s *Service, r *meshv1.RegisterWorkerRequest) {
@@ -303,6 +304,33 @@ func TestNoRedispatchAfterGenerate(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatchToMajorOneEndpoint(t *testing.T) {
+	var legacyCalls atomic.Int32
+	_, endpoint := serverConn(t, func(g *grpc.Server) {
+		// Expose Health and the original, unbound Generate method at this address.
+		// Health can succeed, but this endpoint cannot verify a dispatch target.
+		legacy := meshv1.WorkerService_ServiceDesc
+		legacy.Streams = []grpc.StreamDesc{{StreamName: "Generate", ServerStreams: true, Handler: func(any, grpc.ServerStream) error {
+			legacyCalls.Add(1)
+			return nil
+		}}}
+		g.RegisterService(&legacy, &rpcWorker{})
+	})
+	s, r, c := fixture(t, &rpcWorker{})
+	r.Endpoint = endpoint
+	registerReady(t, s, r)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	events, err := receive(t, callInference(t, c, ctx))
+	wantCode(t, err, codes.Unavailable)
+	if !strings.Contains(err.Error(), "matching releases") {
+		t.Errorf("missing recovery action for an incompatible Agent: %v", err)
+	}
+	if legacyCalls.Load() != 0 || len(events) != 0 {
+		t.Fatalf("legacy generation calls=%d, events=%v", legacyCalls.Load(), events)
+	}
+}
 func TestCompletedRequiresUpstreamFinalOK(t *testing.T) {
 	w := &rpcWorker{generate: func(r *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
 		out.Send(started(r))
@@ -454,6 +482,10 @@ func TestStaleProbeDuringConcurrentRequest(t *testing.T) {
 
 func TestProxyRejectsMalformedWorkerStreams(t *testing.T) {
 	negative := int64(-1)
+	emptyHost, longHost, invalidHost := started(inference()), started(inference()), started(inference())
+	emptyHost.GetStarted().WorkerHostname = ""
+	longHost.GetStarted().WorkerHostname = strings.Repeat("x", 1025)
+	invalidHost.GetStarted().WorkerHostname = "\xff"
 	cases := []struct {
 		name   string
 		events []*meshv1.InferenceEvent
@@ -461,11 +493,16 @@ func TestProxyRejectsMalformedWorkerStreams(t *testing.T) {
 		{"delta before Started", []*meshv1.InferenceEvent{delta("text")}},
 		{"completion before Started", []*meshv1.InferenceEvent{completed()}},
 		{"duplicate Started", []*meshv1.InferenceEvent{started(inference()), started(inference())}},
-		{"wrong worker identity", []*meshv1.InferenceEvent{{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: inference().RequestId, WorkerId: serviceID(2), ModelId: inference().ModelId}}}}},
-		{"wrong request identity", []*meshv1.InferenceEvent{{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: serviceID(102), WorkerId: serviceID(1), ModelId: inference().ModelId}}}}},
-		{"wrong model", []*meshv1.InferenceEvent{{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: inference().RequestId, WorkerId: serviceID(1), ModelId: "other"}}}}},
+		{"empty hostname", []*meshv1.InferenceEvent{emptyHost, completed()}},
+		{"oversized hostname", []*meshv1.InferenceEvent{longHost, completed()}},
+		{"invalid UTF-8 hostname", []*meshv1.InferenceEvent{invalidHost, completed()}},
+		{"empty delta", []*meshv1.InferenceEvent{started(inference()), delta(""), completed()}},
+		{"invalid UTF-8 delta", []*meshv1.InferenceEvent{started(inference()), delta("\xff"), completed()}},
+		{"wrong worker identity", []*meshv1.InferenceEvent{{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: inference().RequestId, WorkerId: serviceID(2), WorkerHostname: "worker", ModelId: inference().ModelId}}}}},
+		{"wrong request identity", []*meshv1.InferenceEvent{{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: serviceID(102), WorkerId: serviceID(1), WorkerHostname: "worker", ModelId: inference().ModelId}}}}},
+		{"wrong model", []*meshv1.InferenceEvent{{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: inference().RequestId, WorkerId: serviceID(1), WorkerHostname: "worker", ModelId: "other"}}}}},
 		{"absent payload", []*meshv1.InferenceEvent{{}}},
-		{"oversized delta", []*meshv1.InferenceEvent{started(inference()), delta(strings.Repeat("x", 4097))}},
+		{"oversized delta", []*meshv1.InferenceEvent{started(inference()), delta(strings.Repeat("x", 4097)), completed()}},
 		{"unknown finish reason", []*meshv1.InferenceEvent{started(inference()), {Payload: &meshv1.InferenceEvent_Completed{Completed: &meshv1.Completed{FinishReason: "other"}}}}},
 		{"negative usage", []*meshv1.InferenceEvent{started(inference()), {Payload: &meshv1.InferenceEvent_Completed{Completed: &meshv1.Completed{FinishReason: "stop", InputTokens: &negative}}}}},
 		{"duplicate completion", []*meshv1.InferenceEvent{started(inference()), completed(), completed()}},
@@ -1026,7 +1063,7 @@ func TestReverseProbeRecoversFromStalledHandshake(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	registration := &meshv1.RegisterWorkerRequest{WorkerId: serviceID(1), Endpoint: gate.Addr().String(), ProtocolMajor: 1,
+	registration := &meshv1.RegisterWorkerRequest{WorkerId: serviceID(1), Endpoint: gate.Addr().String(), ProtocolMajor: protocol.Major,
 		Hardware: &meshv1.HardwareInfo{Hostname: "worker"}, Model: &meshv1.ModelDescriptor{Id: model.ID, Sha256: model.SHA256, ContextTokens: 4096}, Capacity: 1, Report: idleReport()}
 	registerReady(t, s, registration)
 	connection, err := s.acquireConnection(registration.WorkerId, registration.Endpoint)

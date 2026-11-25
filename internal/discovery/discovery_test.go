@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
+	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"net"
 	"strings"
@@ -16,7 +17,7 @@ const firstID = "9bfad16a-4010-4e03-9c63-8fa05a83b398"
 const secondID = "93ed1402-a4ae-4ac5-ab9c-5781b4a142ff"
 
 func candidate() ControllerInfo {
-	return ControllerInfo{InstanceID: firstID, Hostname: "mac.local.", IPv4: "192.0.2.1", Port: 4321, ProtocolMajor: 1}
+	return ControllerInfo{InstanceID: firstID, Hostname: "mac.local.", IPv4: "192.0.2.1", Port: 4321, ProtocolMajor: protocol.Major}
 }
 func entries(items ...ControllerInfo) browseFunc {
 	return func(ctx context.Context, emit func(ControllerInfo)) error {
@@ -56,7 +57,7 @@ func TestIncompatibleVersionIgnored(t *testing.T) {
 	c := candidate()
 	d := c
 	d.InstanceID = secondID
-	d.ProtocolMajor = 2
+	d.ProtocolMajor = 1 // Legacy Controllers cannot bind dispatch to a process.
 	got, err := resolve(context.Background(), "", entries(c, d))
 	if err != nil || got != "192.0.2.1:4321" {
 		t.Fatalf("address=%q error=%v", got, err)
@@ -225,7 +226,7 @@ func TestDiscoveryStillRequiresReverseWorkerConnectivity(t *testing.T) {
 	defer svc.Close()
 	// Membership is accepted before the probe owner starts. Successful discovery
 	// must not substitute for the controller's later, independent Health proof.
-	_, err = svc.RegisterWorker(context.Background(), &meshv1.RegisterWorkerRequest{WorkerId: secondID, Endpoint: "192.0.2.2:50052", ProtocolMajor: 1, Hardware: &meshv1.HardwareInfo{Hostname: "worker"}, Model: &meshv1.ModelDescriptor{Id: model.ID, Sha256: model.SHA256, ContextTokens: uint32(model.ContextTokens)}, Capacity: 1, Report: &meshv1.WorkerReport{RuntimeState: meshv1.RuntimeState_RUNTIME_STATE_READY}})
+	_, err = svc.RegisterWorker(context.Background(), &meshv1.RegisterWorkerRequest{WorkerId: secondID, Endpoint: "192.0.2.2:50052", ProtocolMajor: protocol.Major, Hardware: &meshv1.HardwareInfo{Hostname: "worker"}, Model: &meshv1.ModelDescriptor{Id: model.ID, Sha256: model.SHA256, ContextTokens: uint32(model.ContextTokens)}, Capacity: 1, Report: &meshv1.WorkerReport{RuntimeState: meshv1.RuntimeState_RUNTIME_STATE_READY}})
 	if err != nil {
 		t.Fatal(err)
 	}

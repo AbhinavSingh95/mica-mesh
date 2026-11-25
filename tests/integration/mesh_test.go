@@ -394,6 +394,62 @@ func failed(t *testing.T, s grpc.ServerStreamingClient[meshv1.InferenceEvent]) c
 	}
 }
 
+// Count RPCs separately from runtime entry so a transport failure cannot pass
+// the stale endpoint test without reaching the replacement Agent.
+type countedWorker struct {
+	*worker.Service
+	calls atomic.Int32
+}
+
+func (w *countedWorker) Dispatch(req *meshv1.DispatchRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+	w.calls.Add(1)
+	return w.Service.Dispatch(req, out)
+}
+
+func TestStaleDispatchAtReusedEndpoint(t *testing.T) {
+	f := newFixture(t)
+	c := f.controller("", nil)
+	old := f.worker(newRuntime())
+	f.runtimeReady(old)
+	f.register(c, old)
+	f.ready(c, 1)
+	f.stopWorker(old)
+
+	next := f.worker(newRuntime())
+	f.runtimeReady(next)
+	f.stopRPC(next.rpc)
+	receiver := &countedWorker{Service: next.svc}
+	next.rpc = f.server(old.rpc.address, func(g *grpc.Server) { meshv1.RegisterWorkerServiceServer(g, receiver) })
+
+	stale := f.infer(c, f.ctx, request())
+	if _, err := stale.Recv(); status.Code(err) != codes.Unavailable {
+		t.Errorf("stale dispatch returned %v, want Unavailable before Started", err)
+	}
+	if receiver.calls.Load() != 1 || next.rt.attempts() != 0 {
+		t.Fatalf("stale dispatch reached Agent %d times and runtime %d times", receiver.calls.Load(), next.rt.attempts())
+	}
+	f.register(c, next)
+	f.eventually(func() bool {
+		for _, row := range f.rows(c) {
+			if row.WorkerId == next.id && row.State == meshv1.WorkerState_WORKER_STATE_READY {
+				return true
+			}
+		}
+		return false
+	}, "replacement Agent did not pass its reverse probe")
+
+	req := request()
+	fresh := f.infer(c, f.ctx, req)
+	if got := started(t, fresh, req); got != next.id {
+		t.Fatalf("fresh request started on %q, want %q", got, next.id)
+	}
+	partial(t, fresh)
+	finish(t, fresh)
+	if receiver.calls.Load() != 2 || next.rt.attempts() != 1 {
+		t.Fatalf("total Agent calls=%d, runtime calls=%d", receiver.calls.Load(), next.rt.attempts())
+	}
+}
+
 func TestTwoWorkersAndThirdRequestRejected(t *testing.T) {
 	f := newFixture(t)
 	c := f.controller("", nil)
@@ -805,8 +861,8 @@ type observedWorker struct {
 	done            chan error
 }
 
-func (w *observedWorker) Generate(r *meshv1.InferenceRequest, s grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
-	err := w.Service.Generate(r, &observedSend{ServerStreamingServer: s, entered: w.entered, exited: w.exited})
+func (w *observedWorker) Dispatch(r *meshv1.DispatchRequest, s grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+	err := w.Service.Dispatch(r, &observedSend{ServerStreamingServer: s, entered: w.entered, exited: w.exited})
 	w.done <- err
 	return err
 }

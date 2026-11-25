@@ -40,20 +40,25 @@ type AgentStatus struct {
 // admission/transports, joins every owner and reaps the runtime before completion.
 // Identity and service pointers are immutable once Start returns.
 type Process struct {
-	cancel            context.CancelFunc
-	done              chan struct{}
-	err               error // Written once before done closes; readers first wait for done.
-	controllerAddress string
-	worker            *worker.Service
-	workerID          string
-	hostname          string
-	mu                sync.Mutex
-	endpoint          string
-	membership        worker.MembershipStatus
+	cancel                      context.CancelFunc
+	done                        chan struct{}
+	err                         error // Written once before done closes; readers first wait for done.
+	controllerAddress           string
+	advertisedControllerAddress string
+	worker                      *worker.Service
+	workerID                    string
+	hostname                    string
+	mu                          sync.Mutex
+	endpoint                    string
+	membership                  worker.MembershipStatus
 }
 
-// ControllerAddress returns the actual endpoint, or empty for an Agent-only role.
+// ControllerAddress is the endpoint for this process's own client.
 func (p *Process) ControllerAddress() string { return p.controllerAddress }
+
+// AdvertisedControllerAddress is the endpoint an Agent can dial. It remains
+// available when Bonjour fails and is empty for an Agent-only process.
+func (p *Process) AdvertisedControllerAddress() string { return p.advertisedControllerAddress }
 
 // AgentStatus returns false when this process has no Agent. No network work or
 // worker lock is held while the membership snapshot is protected.
@@ -64,7 +69,7 @@ func (p *Process) AgentStatus() (AgentStatus, bool) {
 	p.mu.Lock()
 	s := AgentStatus{WorkerID: p.workerID, Hostname: p.hostname, Endpoint: p.endpoint, Membership: p.membership}
 	p.mu.Unlock()
-	s.Report = p.worker.Report()
+	s.Report = p.worker.LocalReport()
 	return s, true
 }
 func (p *Process) observeMembership(s worker.MembershipStatus) {

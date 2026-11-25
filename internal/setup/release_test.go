@@ -102,6 +102,51 @@ func TestReleaseValid(t *testing.T) {
 		t.Fatalf("release = %+v, err = %v", got, err)
 	}
 }
+
+func TestReleaseBuildFacts(t *testing.T) {
+	root, legacy := releaseFixture(t)
+	original, err := os.ReadFile(filepath.Join(root, "release.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(original, &fields); err != nil {
+		t.Fatal(err)
+	}
+	delete(fields, "tested_os")
+	fields["schema"] = 2
+	fields["source_revision"] = strings.Repeat("a", 40)
+	fields["runtime_build_os"] = "27.0.1"
+	fields["runtime_deployment_target"] = "26.4"
+	save := func() {
+		t.Helper()
+		data, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "release.json"), data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	if _, err := LoadRelease(context.Background(), root); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"source_revision", "runtime_build_os", "runtime_deployment_target"} {
+		value := fields[key]
+		delete(fields, key)
+		save()
+		rejectRelease(t, root)
+		fields[key] = value
+	}
+	fields["tested_os"] = []string{}
+	save()
+	rejectRelease(t, root)
+	fields["schema"] = 1
+	fields["tested_os"] = legacy.TestedOS
+	save()
+	rejectRelease(t, root)
+}
 func TestReleaseRejectsEscapingPath(t *testing.T) {
 	for _, path := range []string{"../outside", "/outside", "runtime/../outside", "runtime//file", "./file", "runtime/./file", "runtime\\file"} {
 		t.Run(path, func(t *testing.T) {
@@ -236,7 +281,7 @@ func TestReleaseArchitectureMismatch(t *testing.T) {
 }
 func TestReleaseChecksIdentity(t *testing.T) {
 	for _, edit := range []func(*Release){
-		func(r *Release) { r.RuntimeVersion = "0.5.1" }, func(r *Release) { r.RuntimeCommit = strings.Repeat("0", 40) }, func(r *Release) { r.Backend = "other" }, func(r *Release) { r.Schema = 2 }, func(r *Release) { r.Version = "../outside" }, func(r *Release) { r.TestedOS = nil },
+		func(r *Release) { r.RuntimeVersion = "0.5.1" }, func(r *Release) { r.RuntimeCommit = strings.Repeat("0", 40) }, func(r *Release) { r.Backend = "other" }, func(r *Release) { r.Schema = 3 }, func(r *Release) { r.Version = "../outside" }, func(r *Release) { r.TestedOS = nil },
 		func(r *Release) { r.Files[1].SHA256 = strings.Repeat("0", 64) }, func(r *Release) { r.Files[1].SizeBytes++ }, func(r *Release) { r.Files[1].Purpose = "license" },
 	} {
 		root, r := releaseFixture(t)

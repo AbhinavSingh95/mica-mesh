@@ -154,7 +154,7 @@ func TestRequestCancelKeepsBothRolesRunning(t *testing.T) {
 	e.connect = productionEffects().connect
 	e.start = func(ctx context.Context, c config.Config, r config.Role, o app.Options) (*roleHandle, error) {
 		child, stop := context.WithCancel(ctx)
-		return &roleHandle{endpoint: address, wait: func() error { <-child.Done(); return nil }, close: func() error { stop(); return nil }}, nil
+		return &roleHandle{endpoint: address, dialAddress: address, wait: func() error { <-child.Done(); return nil }, close: func() error { stop(); return nil }}, nil
 	}
 	base := time.Now()
 	var clock atomic.Int64

@@ -11,7 +11,7 @@ import (
 )
 
 // Major is the only supported protocol major, advertised and checked during registration.
-const Major uint32 = 1
+const Major uint32 = 2
 
 // ValidateRequest checks the untemplated wire request. The configured model is
 // caller-owned; unsupported IDs return NotFound, malformed input InvalidArgument.
@@ -33,4 +33,22 @@ func ValidateRequest(req *meshv1.InferenceRequest, modelID string) error {
 		return status.Error(codes.NotFound, "model is not supported")
 	}
 	return nil
+}
+
+// ValidStartedWorker checks the process ID and hostname in a Started event.
+// Each receiver matches the event to its request and any reserved worker.
+func ValidStartedWorker(s *meshv1.Started) bool {
+	return s != nil && uuid.Validate(s.WorkerId) == nil && s.WorkerHostname != "" &&
+		len(s.WorkerHostname) <= 1024 && utf8.ValidString(s.WorkerHostname)
+}
+
+// ValidTextDelta checks the payload of one event. An empty answer has no deltas.
+func ValidTextDelta(text string) bool {
+	return text != "" && len(text) <= 4096 && utf8.ValidString(text)
+}
+
+// ValidCompleted checks the supported finish reason and optional token counts.
+func ValidCompleted(c *meshv1.Completed) bool {
+	return c != nil && (c.FinishReason == "stop" || c.FinishReason == "length") &&
+		c.GetInputTokens() >= 0 && c.GetOutputTokens() >= 0
 }

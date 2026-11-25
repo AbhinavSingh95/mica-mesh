@@ -269,7 +269,11 @@ func requiredBlocks(bytes int64, blockSize uint64) uint64 {
 	return blocks
 }
 func sameRelease(a, b Release) bool {
-	return a.Schema == b.Schema && a.Version == b.Version && a.Architecture == b.Architecture && a.RuntimeVersion == b.RuntimeVersion && a.RuntimeCommit == b.RuntimeCommit && a.Backend == b.Backend && slices.Equal(a.TestedOS, b.TestedOS) && slices.Equal(a.Files, b.Files)
+	return a.Schema == b.Schema && a.Version == b.Version && a.Architecture == b.Architecture &&
+		a.RuntimeVersion == b.RuntimeVersion && a.RuntimeCommit == b.RuntimeCommit && a.Backend == b.Backend &&
+		a.SourceRevision == b.SourceRevision && a.RuntimeBuildOS == b.RuntimeBuildOS &&
+		a.RuntimeDeploymentTarget == b.RuntimeDeploymentTarget && slices.Equal(a.TestedOS, b.TestedOS) &&
+		slices.Equal(a.Files, b.Files)
 }
 
 // Resolve each directory through an owned descriptor. No path component can

@@ -146,7 +146,7 @@ func TestSeparateLocalRolesNeverUseDiscovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if role == config.RoleController && p.ControllerAddress() != l.Addr().String() {
+		if role == config.RoleController && (p.ControllerAddress() != l.Addr().String() || p.AdvertisedControllerAddress() != l.Addr().String()) {
 			t.Errorf("bound controller=%q", p.ControllerAddress())
 		}
 		if role == config.RoleWorker {
@@ -612,5 +612,33 @@ func TestProcessFatalAcceptPreservesFirstCloseFailure(t *testing.T) {
 				t.Error("Wait and Close observed different final results")
 			}
 		})
+	}
+}
+
+func TestControllerAdvertisesBoundPortWithoutBonjour(t *testing.T) {
+	listener, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lanIP := "192.0.2.17"
+	discover := testDiscovery()
+	discover.localIPv4 = func(string, net.IP) (string, error) { return lanIP, nil }
+	discover.advertise = func(context.Context, discovery.ControllerInfo) (func(), error) {
+		return nil, errors.New("multicast unavailable")
+	}
+	p, err := startWithDiscovery(context.Background(), config.Default(), config.RoleController, nil, listener, nil, Options{Network: LAN}, discover)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.ControllerAddress(); got != net.JoinHostPort("127.0.0.1", port) {
+		t.Errorf("local client dials %q", got)
+	}
+	if got := p.AdvertisedControllerAddress(); got != net.JoinHostPort(lanIP, port) {
+		t.Errorf("advertised endpoint = %q", got)
 	}
 }

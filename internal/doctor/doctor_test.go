@@ -204,13 +204,14 @@ func TestDoctorProbeAlwaysReaps(t *testing.T) {
 			if !cancelStart && err != nil {
 				t.Fatal(err)
 			}
-			if cancelStart && !errors.Is(err, context.Canceled) {
-				found := false
-				for _, c := range report.Checks {
-					found = found || c.State == Failed
+			if cancelStart {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("canceled diagnosis returned %v", err)
 				}
-				if !found {
-					t.Fatalf("canceled probe passed: %+v %v", report, err)
+				for _, c := range report.Checks {
+					if c.State == Failed {
+						t.Fatalf("canceled diagnosis recommended a repair: %+v", c)
+					}
 				}
 			}
 		})

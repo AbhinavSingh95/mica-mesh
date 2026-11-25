@@ -74,7 +74,7 @@ func consentBundle(t *testing.T) (string, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release := setup.Release{Schema: 1, Version: "0.1.0", Architecture: arch, Backend: backend, RuntimeVersion: "0.5.0", RuntimeCommit: "7fe450e19305b828c199d602c23a8337aaa1f03b", TestedOS: []string{"test fixture"}}
+	release := setup.Release{Schema: 2, Version: "0.1.0", Architecture: arch, Backend: backend, RuntimeVersion: "0.5.0", RuntimeCommit: "7fe450e19305b828c199d602c23a8337aaa1f03b", SourceRevision: "0123456789abcdef0123456789abcdef01234567", RuntimeBuildOS: "27.0.1", RuntimeDeploymentTarget: "26.4"}
 	for _, entry := range []struct {
 		path, purpose string
 		data          []byte

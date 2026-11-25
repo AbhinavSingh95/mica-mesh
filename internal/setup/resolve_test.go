@@ -169,12 +169,39 @@ func TestManagedResolutionRejectsUnpreparedFiles(t *testing.T) {
 			}
 			_, err = ResolveManaged(ctx, cfg, config.AssetFields{}, m.layout)
 			var unavailable *ErrNotPrepared
-			if !errors.As(err, &unavailable) {
+			if failure == "canceled" {
+				if !errors.Is(err, context.Canceled) || errors.As(err, &unavailable) {
+					t.Fatalf("canceled check reported as a file failure: %v", err)
+				}
+			} else if !errors.As(err, &unavailable) {
 				t.Fatalf("unprepared error = %v", err)
 			}
-			if failure == "canceled" && !errors.Is(err, context.Canceled) {
-				t.Fatalf("lost cancellation: %v", err)
-			}
 		})
+	}
+}
+
+func TestInstalledReleaseRootFollowsExecutableLink(t *testing.T) {
+	root := t.TempDir()
+	executable := filepath.Join(root, "bundle", "bin", "mica-mesh")
+	if err := os.MkdirAll(filepath.Dir(executable), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(executable, []byte("fixture"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "mica-mesh")
+	if err := os.Symlink(executable, link); err != nil {
+		t.Fatal(err)
+	}
+	releaseRoot, err := installedReleaseRoot(link)
+	wantRoot, wantErr := filepath.EvalSymlinks(filepath.Join(root, "bundle"))
+	if wantErr != nil {
+		t.Fatal(wantErr)
+	}
+	if err != nil || releaseRoot != wantRoot {
+		t.Fatalf("release root = %q, %v", releaseRoot, err)
+	}
+	if _, err := installedReleaseRoot(filepath.Join(root, "missing")); err == nil {
+		t.Fatal("accepted missing executable")
 	}
 }

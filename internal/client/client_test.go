@@ -94,7 +94,7 @@ func budget(t *testing.T) context.Context {
 
 func TestEventOrderRequiresFinalOK(t *testing.T) {
 	// Omitting any validator or treating Completed as final success must fail a case.
-	for _, name := range []string{"valid", "empty-answer", "length", "missing-start", "early-complete", "empty", "unknown", "duplicate-start", "duplicate-complete", "late-text", "missing-complete", "empty-text", "oversized-text", "wrong-request", "wrong-model", "bad-worker", "empty-host", "oversized-host", "bad-reason", "negative-input", "negative-output", "completed-with-error"} {
+	for _, name := range []string{"valid", "empty-answer", "length", "missing-start", "early-complete", "empty", "unknown", "duplicate-start", "duplicate-complete", "late-text", "missing-complete", "empty-text", "oversized-text", "invalid-utf8-text", "wrong-request", "wrong-model", "bad-worker", "empty-host", "oversized-host", "invalid-utf8-host", "bad-reason", "negative-input", "negative-output", "completed-with-error"} {
 		t.Run(name, func(t *testing.T) {
 			req := request()
 			first, last := started(req), completed()
@@ -125,6 +125,8 @@ func TestEventOrderRequiresFinalOK(t *testing.T) {
 				events[1] = delta("")
 			case "oversized-text":
 				events[1] = delta(strings.Repeat("x", 4097))
+			case "invalid-utf8-text":
+				events[1] = delta("\xff")
 			case "wrong-request":
 				first.GetStarted().RequestId = uuid.NewString()
 			case "wrong-model":
@@ -135,6 +137,8 @@ func TestEventOrderRequiresFinalOK(t *testing.T) {
 				first.GetStarted().WorkerHostname = ""
 			case "oversized-host":
 				first.GetStarted().WorkerHostname = strings.Repeat("x", 1025)
+			case "invalid-utf8-host":
+				first.GetStarted().WorkerHostname = "\xff"
 			case "bad-reason":
 				last.GetCompleted().FinishReason = "other"
 			case "negative-input":
