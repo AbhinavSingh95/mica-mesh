@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,8 +25,11 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Path is the only route the server answers.
-const Path = "/v1/chat/completions"
+// Path is the Chat Completions route. ModelsPath lists the one served model.
+const (
+	Path       = "/v1/chat/completions"
+	ModelsPath = "/v1/models"
+)
 
 const (
 	maxBodyBytes     = 128 * 1024
@@ -39,7 +44,7 @@ const (
 // caller serves it, shuts it down, and then closes c.
 func NewServer(base context.Context, c *client.Client, modelID string) *http.Server {
 	return &http.Server{
-		Handler:           &handler{client: c, model: modelID},
+		Handler:           &handler{client: c, model: modelID, created: time.Now().Unix()},
 		BaseContext:       func(net.Listener) context.Context { return base },
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -50,22 +55,49 @@ func NewServer(base context.Context, c *client.Client, modelID string) *http.Ser
 }
 
 type handler struct {
-	client *client.Client
-	model  string
+	client  *client.Client
+	model   string
+	created int64 // Unix time the server started; reported as the model's creation time.
 }
 
+// chatRequest holds the accepted fields. Any other field is rejected by name,
+// so an application never assumes that an option took effect.
 type chatRequest struct {
-	Model    string `json:"model"`
-	Messages []struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
-	} `json:"messages"`
-	MaxCompletionTokens *int `json:"max_completion_tokens"`
-	Stream              bool `json:"stream"`
+	Model               string                       `json:"model"`
+	Messages            []map[string]json.RawMessage `json:"messages"`
+	MaxCompletionTokens *int                         `json:"max_completion_tokens"`
+	MaxTokens           *int                         `json:"max_tokens"` // Older name of max_completion_tokens.
+	Stream              bool                         `json:"stream"`
+	StreamOptions       map[string]json.RawMessage   `json:"stream_options"`
+	Temperature         *float64                     `json:"temperature"`
+	TopP                *float64                     `json:"top_p"`
+	Stop                json.RawMessage              `json:"stop"` // A string or an array of strings.
+	Seed                *int64                       `json:"seed"`
+	User                string                       `json:"user"` // Accepted for compatibility; not used.
+	N                   *int                         `json:"n"`
+	ResponseFormat      map[string]json.RawMessage   `json:"response_format"`
 }
 
+var requestFields = fieldSet(
+	"model", "messages", "max_completion_tokens", "max_tokens", "stream", "stream_options",
+	"temperature", "top_p", "stop", "seed", "user", "n", "response_format",
+)
+
+// A message name is accepted and not used.
+var messageFields = fieldSet("role", "content", "name")
+
+func fieldSet(names ...string) map[string]bool {
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		set[name] = true
+	}
+	return set
+}
+
+// developer is the newer OpenAI name for system instructions.
 var roles = map[string]meshv1.ChatRole{
 	"system":    meshv1.ChatRole_CHAT_ROLE_SYSTEM,
+	"developer": meshv1.ChatRole_CHAT_ROLE_SYSTEM,
 	"user":      meshv1.ChatRole_CHAT_ROLE_USER,
 	"assistant": meshv1.ChatRole_CHAT_ROLE_ASSISTANT,
 }
@@ -83,19 +115,31 @@ func invalid(message string) *apiError {
 	return &apiError{http.StatusBadRequest, "invalid_request_error", "invalid_request", message}
 }
 
+func unsupported(field string) *apiError {
+	return &apiError{http.StatusBadRequest, "invalid_request_error", "unsupported_parameter", fmt.Sprintf("The field %q is not supported.", field)}
+}
+
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != Path {
-		writeError(w, &apiError{http.StatusNotFound, "invalid_request_error", "not_found", "Use POST " + Path + "."})
+	switch {
+	case r.URL.Path == ModelsPath || strings.HasPrefix(r.URL.Path, ModelsPath+"/"):
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			writeError(w, &apiError{http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "Use GET " + ModelsPath + "."})
+			return
+		}
+		h.models(w, strings.TrimPrefix(r.URL.Path, ModelsPath))
 		return
-	}
-	if r.Method != http.MethodPost {
+	case r.URL.Path != Path:
+		writeError(w, &apiError{http.StatusNotFound, "invalid_request_error", "not_found", "Use POST " + Path + " or GET " + ModelsPath + "."})
+		return
+	case r.Method != http.MethodPost:
 		w.Header().Set("Allow", http.MethodPost)
 		writeError(w, &apiError{http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "Use POST " + Path + "."})
 		return
 	}
 	id := uuid.NewString()
 	w.Header().Set("X-Request-Id", id)
-	in, req, apiErr := decode(w, r, id)
+	in, req, includeUsage, apiErr := decode(w, r, id)
 	if apiErr != nil {
 		writeError(w, apiErr)
 		return
@@ -104,7 +148,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	out := response{ID: "chatcmpl-" + id, Created: time.Now().Unix(), Model: in.Model}
 	if in.Stream {
-		h.stream(ctx, w, req, out)
+		h.stream(ctx, w, req, out, includeUsage)
 		return
 	}
 	var answer strings.Builder
@@ -129,15 +173,36 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Object = "chat.completion"
 	out.Choices = []choice{{Message: &message{Role: "assistant", Content: answer.String()}, FinishReason: &completed.FinishReason}}
-	if completed.InputTokens != nil && completed.OutputTokens != nil {
-		out.Usage = &usage{*completed.InputTokens, *completed.OutputTokens, *completed.InputTokens + *completed.OutputTokens}
-	}
+	out.Usage = usageOf(completed)
 	writeJSON(w, http.StatusOK, out)
 }
 
+// models answers GET /v1/models and GET /v1/models/{id} for the served model.
+func (h *handler) models(w http.ResponseWriter, rest string) {
+	type model struct {
+		ID      string `json:"id"`
+		Object  string `json:"object"`
+		Created int64  `json:"created"`
+		OwnedBy string `json:"owned_by"`
+	}
+	served := model{ID: h.model, Object: "model", Created: h.created, OwnedBy: "mica-mesh"}
+	switch rest {
+	case "":
+		writeJSON(w, http.StatusOK, struct {
+			Object string  `json:"object"`
+			Data   []model `json:"data"`
+		}{"list", []model{served}})
+	case "/" + h.model:
+		writeJSON(w, http.StatusOK, served)
+	default:
+		writeError(w, &apiError{http.StatusNotFound, "invalid_request_error", "model_not_found", fmt.Sprintf("This mesh serves only %q.", h.model)})
+	}
+}
+
 // stream sends headers at Started, so errors before admission keep their HTTP
-// status. A success terminator follows only the final mesh OK.
-func (h *handler) stream(ctx context.Context, w http.ResponseWriter, req *meshv1.InferenceRequest, out response) {
+// status. A success terminator follows only the final mesh OK. With
+// includeUsage, a chunk with no choices carries the token counts before it.
+func (h *handler) stream(ctx context.Context, w http.ResponseWriter, req *meshv1.InferenceRequest, out response, includeUsage bool) {
 	rc := http.NewResponseController(w)
 	out.Object = "chat.completion.chunk"
 	send := func(v any) error {
@@ -152,7 +217,7 @@ func (h *handler) stream(ctx context.Context, w http.ResponseWriter, req *meshv1
 		return out
 	}
 	started := false
-	var finish string
+	var completed *meshv1.Completed
 	err := h.client.Generate(ctx, req, func(e *meshv1.InferenceEvent) error {
 		switch p := e.Payload.(type) {
 		case *meshv1.InferenceEvent_Started:
@@ -164,12 +229,17 @@ func (h *handler) stream(ctx context.Context, w http.ResponseWriter, req *meshv1
 		case *meshv1.InferenceEvent_TextDelta:
 			return send(chunk(delta{Content: p.TextDelta.Text}, nil))
 		case *meshv1.InferenceEvent_Completed:
-			finish = p.Completed.FinishReason
+			completed = p.Completed
 		}
 		return nil
 	})
 	if err == nil {
-		if send(chunk(delta{}, &finish)) == nil {
+		err := send(chunk(delta{}, &completed.FinishReason))
+		if u := usageOf(completed); err == nil && includeUsage && u != nil {
+			out.Choices, out.Usage = []choice{}, u
+			err = send(out)
+		}
+		if err == nil {
 			_, _ = io.WriteString(w, "data: [DONE]\n\n")
 			_ = rc.Flush()
 		}
@@ -193,45 +263,175 @@ func (h *handler) stream(ctx context.Context, w http.ResponseWriter, req *meshv1
 var errAnswerTooLarge = errors.New("answer exceeds the JSON response bound")
 
 // decode reads one bounded JSON object and builds the mesh request. It checks
-// the HTTP form and the token range that int32 must hold; the mesh validates
-// the messages and the model.
-func decode(w http.ResponseWriter, r *http.Request, id string) (chatRequest, *meshv1.InferenceRequest, *apiError) {
-	var in chatRequest
+// the HTTP form, the field names and types, and the conversions to the mesh
+// request. The mesh validates the messages, the ranges and the model.
+func decode(w http.ResponseWriter, r *http.Request, id string) (in chatRequest, req *meshv1.InferenceRequest, includeUsage bool, apiErr *apiError) {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
-		return in, nil, &apiError{http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "The request body must be at most 128 KiB."}
+		return in, nil, false, &apiError{http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "The request body must be at most 128 KiB."}
 	}
 	if err != nil {
-		return in, nil, invalid("Could not read the request body. Send it again.")
+		return in, nil, false, invalid("Could not read the request body. Send it again.")
 	}
 	// encoding/json replaces invalid UTF-8; reject it so text reaches the model unchanged.
 	if !utf8.Valid(data) {
-		return in, nil, invalid("The request body must be UTF-8 JSON.")
+		return in, nil, false, invalid("The request body must be UTF-8 JSON.")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&in); err != nil {
-		return in, nil, invalid("The request body is not valid: " + err.Error())
+	var fields map[string]json.RawMessage
+	if err := decoder.Decode(&fields); err != nil || fields == nil {
+		return in, nil, false, invalid("The request body must be one JSON object.")
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return in, nil, invalid("The request body must contain one JSON object.")
+		return in, nil, false, invalid("The request body must contain one JSON object.")
 	}
-	limit := defaultMaxTokens
-	if in.MaxCompletionTokens != nil {
+	if apiErr := checkFields(fields, requestFields, ""); apiErr != nil {
+		return in, nil, false, apiErr
+	}
+	if err := json.Unmarshal(data, &in); err != nil {
+		if typeErr := (*json.UnmarshalTypeError)(nil); errors.As(err, &typeErr) && typeErr.Field != "" {
+			return in, nil, false, invalid(fmt.Sprintf("The field %q has the wrong type.", typeErr.Field))
+		}
+		return in, nil, false, invalid("The request body is not valid JSON.")
+	}
+	limit, apiErr := outputLimit(in)
+	if apiErr != nil {
+		return in, nil, false, apiErr
+	}
+	if in.N != nil && *in.N != 1 {
+		return in, nil, false, invalid("n must be 1. Send one request for each answer.")
+	}
+	if in.ResponseFormat != nil {
+		if apiErr := checkFields(in.ResponseFormat, fieldSet("type"), "response_format."); apiErr != nil {
+			return in, nil, false, apiErr
+		}
+		var kind string
+		if json.Unmarshal(in.ResponseFormat["type"], &kind) != nil || kind != "text" {
+			return in, nil, false, invalid(`Only response_format {"type": "text"} is supported.`)
+		}
+	}
+	if in.StreamOptions != nil {
+		if !in.Stream {
+			return in, nil, false, invalid("stream_options requires stream: true.")
+		}
+		if apiErr := checkFields(in.StreamOptions, fieldSet("include_usage"), "stream_options."); apiErr != nil {
+			return in, nil, false, apiErr
+		}
+		if raw, ok := in.StreamOptions["include_usage"]; ok && json.Unmarshal(raw, &includeUsage) != nil {
+			return in, nil, false, invalid(`The field "stream_options.include_usage" has the wrong type.`)
+		}
+	}
+	req = &meshv1.InferenceRequest{RequestId: id, ModelId: in.Model, MaxOutputTokens: int32(limit), Temperature: in.Temperature, TopP: in.TopP}
+	if in.Seed != nil {
+		if *in.Seed < 0 || *in.Seed > math.MaxUint32 {
+			return in, nil, false, invalid("seed must be between 0 and 4294967295.")
+		}
+		seed := uint32(*in.Seed)
+		req.Seed = &seed
+	}
+	if req.Stop, apiErr = stopSequences(in.Stop); apiErr != nil {
+		return in, nil, false, apiErr
+	}
+	for _, m := range in.Messages {
+		message, apiErr := chatMessage(m)
+		if apiErr != nil {
+			return in, nil, false, apiErr
+		}
+		req.Messages = append(req.Messages, message)
+	}
+	return in, req, includeUsage, nil
+}
+
+// checkFields names the first field that is not allowed, in a stable order.
+func checkFields(fields map[string]json.RawMessage, allowed map[string]bool, prefix string) *apiError {
+	var names []string
+	for name := range fields {
+		if !allowed[name] {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	slices.Sort(names)
+	return unsupported(prefix + names[0])
+}
+
+// outputLimit applies the default and accepts either name for the limit. It
+// checks the range that int32 must hold; the mesh checks it again.
+func outputLimit(in chatRequest) (int, *apiError) {
+	name, limit := "max_completion_tokens", defaultMaxTokens
+	switch {
+	case in.MaxCompletionTokens != nil && in.MaxTokens != nil && *in.MaxCompletionTokens != *in.MaxTokens:
+		return 0, invalid("Send max_completion_tokens or max_tokens, not two different values.")
+	case in.MaxCompletionTokens != nil:
 		limit = *in.MaxCompletionTokens
+	case in.MaxTokens != nil:
+		name, limit = "max_tokens", *in.MaxTokens
 	}
 	if limit < 1 || limit > 512 {
-		return in, nil, invalid("max_completion_tokens must be between 1 and 512.")
+		return 0, invalid(name + " must be between 1 and 512.")
 	}
-	req := &meshv1.InferenceRequest{RequestId: id, ModelId: in.Model, MaxOutputTokens: int32(limit)}
-	for _, m := range in.Messages {
-		role, ok := roles[m.Role]
-		if !ok {
-			return in, nil, invalid("Message role must be system, user, or assistant.")
+	return limit, nil
+}
+
+// stopSequences accepts null, one string, or an array of strings.
+func stopSequences(raw json.RawMessage) ([]string, *apiError) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		return []string{one}, nil
+	}
+	var many []string
+	if json.Unmarshal(raw, &many) != nil {
+		return nil, invalid("stop must be a string or an array of strings.")
+	}
+	return many, nil
+}
+
+// chatMessage converts one message. Content is a string or an array of text
+// parts; the parts are joined with newlines.
+func chatMessage(fields map[string]json.RawMessage) (*meshv1.ChatMessage, *apiError) {
+	if apiErr := checkFields(fields, messageFields, "messages[]."); apiErr != nil {
+		return nil, apiErr
+	}
+	var roleName string
+	role, ok := meshv1.ChatRole(0), false
+	if json.Unmarshal(fields["role"], &roleName) == nil {
+		role, ok = roles[roleName]
+	}
+	if !ok {
+		return nil, invalid("Message role must be system, developer, user, or assistant.")
+	}
+	raw := fields["content"]
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return &meshv1.ChatMessage{Role: role, Content: text}, nil
+	}
+	var parts []map[string]json.RawMessage
+	if json.Unmarshal(raw, &parts) != nil {
+		return nil, invalid("Message content must be a string or an array of text parts.")
+	}
+	var content strings.Builder
+	for i, part := range parts {
+		var kind, value string
+		if json.Unmarshal(part["type"], &kind) != nil || kind != "text" {
+			return nil, invalid("Only text content parts are supported.")
 		}
-		req.Messages = append(req.Messages, &meshv1.ChatMessage{Role: role, Content: m.Content})
+		if apiErr := checkFields(part, fieldSet("type", "text"), "messages[].content[]."); apiErr != nil {
+			return nil, apiErr
+		}
+		if json.Unmarshal(part["text"], &value) != nil {
+			return nil, invalid("A text content part needs a text string.")
+		}
+		if i > 0 {
+			content.WriteByte('\n')
+		}
+		content.WriteString(value)
 	}
-	return in, req, nil
+	return &meshv1.ChatMessage{Role: role, Content: content.String()}, nil
 }
 
 // classify maps a failed generation to its HTTP error. It returns nil when
@@ -292,6 +492,14 @@ type usage struct {
 	PromptTokens     int64 `json:"prompt_tokens"`
 	CompletionTokens int64 `json:"completion_tokens"`
 	TotalTokens      int64 `json:"total_tokens"`
+}
+
+// usageOf returns nil when the runtime did not report both counts.
+func usageOf(c *meshv1.Completed) *usage {
+	if c.InputTokens == nil || c.OutputTokens == nil {
+		return nil
+	}
+	return &usage{*c.InputTokens, *c.OutputTokens, *c.InputTokens + *c.OutputTokens}
 }
 
 func writeError(w http.ResponseWriter, e *apiError) {

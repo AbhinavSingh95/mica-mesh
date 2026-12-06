@@ -92,6 +92,7 @@ type sessionSnapshot struct {
 	cfg                        config.Config
 	endpoint, version, notice  string
 	apiBaseURL                 string
+	discoveryProblem           string
 	diagnosis                  string
 	status                     *meshv1.GetClusterStatusResponse
 	statusAt, now              time.Time
@@ -140,7 +141,13 @@ type screen struct {
 	pendingSubmission        uint64
 	previousRequest          string
 	clearedRequest           string
+	exitArmed                bool // A first Ctrl-C asked to exit a running role.
+	exitArmedAt              time.Time
+	waitNotice               string // The refused-Enter hint, dropped once Enter can send.
 }
+
+// exitConfirmWindow bounds the second Ctrl-C that exits a running role.
+const exitConfirmWindow = 3 * time.Second
 
 func newScreen(o Options) *screen {
 	phase := picking
@@ -203,6 +210,24 @@ func (m *screen) canSubmit() bool {
 	}
 	return false
 }
+
+// canEdit allows drafting the next prompt while sending waits for an Agent or
+// for the current request. A submitted prompt stays frozen until it is accepted.
+func (m *screen) canEdit() bool {
+	return m.state.role == config.RoleController && m.state.phase == running && m.state.request.id != "pending"
+}
+
+// submitWait says why Enter cannot send the draft now.
+func (m *screen) submitWait() string {
+	switch {
+	case m.requestBusy() && m.state.request.cleanup == cleanupChecking:
+		return "Wait for the Agent to confirm cleanup, then press Enter."
+	case m.requestBusy():
+		return "Wait for the answer to finish, or press Ctrl-C to cancel it."
+	default:
+		return "Wait for a ready Agent, then press Enter."
+	}
+}
 func (m *screen) send(a action) bool {
 	select {
 	case m.controls.actions <- a:
@@ -245,6 +270,9 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pendingSubmission == 0 {
 			m.consume()
 		}
+		if m.notice != "" && m.notice == m.waitNotice && m.canSubmit() {
+			m.notice = ""
+		}
 		m.updateSelection(previous)
 		if previous.role != m.state.role {
 			m.openPanel(homePanel)
@@ -264,14 +292,15 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		key := v.String()
 		if key == "ctrl+c" {
-			m.interrupt()
+			m.ctrlC()
 			break
 		}
+		m.exitArmed = false
 		if m.menu {
 			m.menuKey(v)
 			break
 		}
-		if key == "/" && !m.editing && (m.panelKind != homePanel || m.state.role != config.RoleController || m.prompt.Value() == "" || m.requestBusy()) {
+		if key == "/" && !m.editing && (m.panelKind != homePanel || !m.canEdit() || m.prompt.Value() == "") {
 			m.menu = true
 			m.menuSelection = 0
 			m.command.Reset()
@@ -432,14 +461,16 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
-		if m.state.role == config.RoleController && m.canSubmit() {
+		if m.canEdit() {
 			if key == "enter" {
 				prompt := m.prompt.Value()
-				if strings.TrimSpace(prompt) == "" {
+				switch {
+				case strings.TrimSpace(prompt) == "":
 					m.notice = "Enter a prompt first."
-					break
-				}
-				if m.send(action{kind: submit, value: prompt}) {
+				case !m.canSubmit():
+					m.notice = m.submitWait()
+					m.waitNotice = m.notice
+				case m.send(action{kind: submit, value: prompt}):
 					m.pendingSubmission = m.state.submissions + 1
 					m.previousRequest = m.state.request.id
 					m.state.request = requestView{id: "pending"}
@@ -454,14 +485,14 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.notice = ""
 			}
 		} else if key == "enter" && m.state.role == config.RoleController {
-			m.notice = "Wait for a ready Agent before sending a prompt."
+			m.notice = "Wait for a ready Agent, then press Enter."
 		}
 	case tea.PasteMsg:
 		if m.menu {
 			m.updateCommand(v)
 			break
 		}
-		if m.editing || m.panelKind == homePanel && m.canSubmit() {
+		if m.editing || m.panelKind == homePanel && m.canEdit() {
 			var accepted bool
 			m.prompt, accepted = updatePrompt(m.prompt, v)
 			if !accepted {
@@ -498,6 +529,22 @@ func (m *screen) updateSelection(previous sessionSnapshot) {
 }
 func (m *screen) rejectEdit() {
 	m.notice = "Input rejected. A prompt can contain at most 16 KiB of UTF-8 text."
+}
+
+// ctrlC cancels an active request. A running role exits only on a second press
+// within exitConfirmWindow, so a late press after a short answer cannot stop the
+// Controller and its application API by accident. Other states keep one press.
+func (m *screen) ctrlC() {
+	if m.requestBusy() || m.state.phase != running || m.exitArmed && m.state.now.Sub(m.exitArmedAt) < exitConfirmWindow {
+		m.exitArmed = false
+		m.interrupt()
+		return
+	}
+	m.exitArmed, m.exitArmedAt = true, m.state.now
+	m.notice = "Press Ctrl-C again to exit. Exiting stops the Controller and the application API."
+	if m.state.role == config.RoleWorker {
+		m.notice = "Press Ctrl-C again to exit. Use /stop to stop serving and keep this workspace."
+	}
 }
 func (m *screen) interrupt() {
 	if m.requestBusy() && m.state.request.cleanup == cleanupChecking {

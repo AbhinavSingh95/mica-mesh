@@ -124,6 +124,20 @@ func (m *sessionMailbox) publish(s sessionSnapshot) {
 	m.mu.Unlock()
 	notifyModel(m.wake)
 }
+
+// discoveryProblem names why a LAN browse or advertisement failed. Callers add
+// the manual route for their role. It is empty for nil.
+func discoveryProblem(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, discovery.ErrLocalNetworkDenied):
+		return "macOS blocked local network access. Allow your terminal app in System Settings › Privacy & Security › Local Network, then restart this role."
+	default:
+		return "LAN discovery failed. /logs has details."
+	}
+}
+
 func capacityFresh(at, now time.Time) bool {
 	return !at.IsZero() && !now.Before(at) && now.Sub(at) < 3*time.Second
 }
@@ -151,6 +165,7 @@ type observations struct {
 	mu         sync.Mutex
 	progress   setup.Progress
 	candidates []discovery.Candidate
+	discovery  string // Why the last LAN browse failed; empty after success.
 	generation uint64
 	wake       chan struct{}
 }
@@ -305,6 +320,7 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 			if s.observations.generation == s.generation {
 				s.state.progress = s.observations.progress
 				s.state.candidates = append([]discovery.Candidate(nil), s.observations.candidates...)
+				s.state.discoveryProblem = s.observations.discovery
 			}
 			s.observations.mu.Unlock()
 			s.publish()
@@ -338,6 +354,7 @@ func (s *session) beginRole(parent context.Context, role config.Role) {
 	s.observations.mu.Lock()
 	s.observations.generation = s.generation
 	s.observations.candidates = nil
+	s.observations.discovery = ""
 	s.observations.progress = setup.Progress{}
 	s.observations.mu.Unlock()
 	if role == config.RoleWorker {
@@ -427,6 +444,9 @@ func (s *session) completeOperation(r operationResult) {
 		s.process = r.process
 		s.state.endpoint = r.process.endpoint
 		s.state.apiBaseURL = r.process.apiBaseURL
+		if r.process.advertiseErr != nil {
+			s.state.discoveryProblem = "Agents on other Macs cannot discover this Controller. " + discoveryProblem(r.process.advertiseErr) + " Agents can still connect by address."
+		}
 		s.processDone = make(chan error, 1)
 		out := s.processDone
 		p := r.process
@@ -511,8 +531,10 @@ func (s *session) cancelAgent(ctx context.Context) error {
 	s.state.endpoint = ""
 	s.state.agent = app.AgentStatus{}
 	s.state.candidates = nil
+	s.state.discoveryProblem = ""
 	s.observations.mu.Lock()
 	s.observations.candidates = nil
+	s.observations.discovery = ""
 	s.observations.mu.Unlock()
 	s.choiceMu.Lock()
 	s.choice = ""
@@ -537,16 +559,26 @@ func (s *session) startRole() {
 		s.choiceMu.Lock()
 		choice := s.choice
 		s.choiceMu.Unlock()
-		if choice != "" {
-			return choice, nil
+		if choice == "" {
+			choice = explicit
 		}
-		if explicit != "" {
-			return explicit, nil
+		if choice != "" {
+			s.observations.mu.Lock()
+			if s.observations.generation == generation {
+				s.observations.discovery = ""
+			}
+			s.observations.mu.Unlock()
+			return choice, nil
 		}
 		choices, err := e.candidates(ctx)
 		s.observations.mu.Lock()
 		if s.observations.generation == generation {
 			s.observations.candidates = append([]discovery.Candidate(nil), choices...)
+			if problem := discoveryProblem(err); problem != "" {
+				s.observations.discovery = problem + " Or enter the Controller address with /controller."
+			} else {
+				s.observations.discovery = ""
+			}
 		}
 		s.observations.mu.Unlock()
 		notifyModel(s.observations.wake)
@@ -744,7 +776,11 @@ func (s *session) handle(ctx context.Context, a action) error {
 			s.choiceMu.Unlock()
 			s.options.Config.ControllerAddress = cfg.ControllerAddress
 			s.state.cfg = s.options.Config
-			s.state.notice = "Controller selected. Connecting on the next attempt."
+			s.state.discoveryProblem = ""
+			s.state.notice = "Controller selected. Connecting now."
+			if s.process != nil && s.process.reconnect != nil { // Test handles may omit it.
+				s.process.reconnect()
+			}
 		}
 		s.publish()
 	case changePort:

@@ -130,6 +130,13 @@ message InferenceRequest {
   string model_id = 2;
   int32 max_output_tokens = 4;
   repeated ChatMessage messages = 5;
+  // Optional sampling controls. Absent fields and an empty stop list keep the
+  // runtime defaults. Ranges: temperature 0–2, top_p 0–1, at most 4 stop
+  // sequences of 1–256 bytes each.
+  optional double temperature = 6;
+  optional double top_p = 7;
+  optional uint32 seed = 8;
+  repeated string stop = 9;
 }
 message DispatchRequest {
   // Process UUID from the Controller reservation. The Agent checks it before admission.

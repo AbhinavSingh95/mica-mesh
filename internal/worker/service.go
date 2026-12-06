@@ -4,6 +4,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -42,13 +43,14 @@ type Service struct {
 	lifecycle     lifecycle
 	activeCancel  context.CancelFunc
 	activeDone    chan struct{}
-	runtimeActive bool // Includes activity whose idle/reap confirmation is still missing.
+	runtimeActive bool          // Includes activity whose idle/reap confirmation is still missing.
+	idle          chan struct{} // Holds one signal when activity ends; membership reports it at once.
 }
 
 // New creates a starting worker. Configuration has already been structurally validated.
 // Model verification and readiness remain runtime-owned. Hardware must be non-nil and is copied.
 func New(id string, cfg mesh.Config, hardware *meshv1.HardwareInfo, rt mesh.Runtime) *Service {
-	return &Service{id: id, cfg: cfg, hardware: proto.Clone(hardware).(*meshv1.HardwareInfo), rt: rt, report: &meshv1.WorkerReport{RuntimeState: meshv1.RuntimeState_RUNTIME_STATE_STARTING}}
+	return &Service{id: id, cfg: cfg, hardware: proto.Clone(hardware).(*meshv1.HardwareInfo), rt: rt, report: &meshv1.WorkerReport{RuntimeState: meshv1.RuntimeState_RUNTIME_STATE_STARTING}, idle: make(chan struct{}, 1)}
 }
 
 // Report returns a detached snapshot suitable for mesh peers.
@@ -79,7 +81,7 @@ func (s *Service) Health(ctx context.Context, _ *meshv1.HealthRequest) (*meshv1.
 
 // Dispatch verifies the reserved process before claiming local capacity.
 // Runtime callbacks preserve downstream backpressure.
-func (s *Service) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+func (s *Service) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) (result error) {
 	ctx := out.Context()
 	cancel, ok := protocol.GenerationCancel(ctx)
 	if !ok {
@@ -90,7 +92,7 @@ func (s *Service) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStre
 		return status.Error(codes.Unavailable, "selected Agent process is unavailable")
 	}
 	req := dispatch.GetRequest()
-	messages, err := protocol.ValidateRequest(req, s.cfg.Model.ID)
+	validated, err := protocol.ValidateRequest(req, s.cfg.Model.ID)
 	if err != nil {
 		return err
 	}
@@ -114,6 +116,16 @@ func (s *Service) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStre
 	s.report.ActiveRequestId = &id
 	s.revision++
 	s.mu.Unlock()
+	started := false
+	var terminal *meshv1.Completed
+	begin := time.Now()
+	defer func() {
+		attrs := []any{"request_id", id, "result", status.Code(result).String(), "duration_ms", time.Since(begin).Milliseconds()}
+		if terminal != nil && terminal.OutputTokens != nil {
+			attrs = append(attrs, "output_tokens", *terminal.OutputTokens)
+		}
+		slog.Info("request finished", attrs...)
+	}()
 	defer func() {
 		s.mu.Lock()
 		s.activeCancel = nil
@@ -123,9 +135,7 @@ func (s *Service) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStre
 		close(done)
 		s.mu.Unlock()
 	}()
-	started := false
-	var terminal *meshv1.Completed
-	err = s.rt.Generate(ctx, mesh.Request{ID: req.RequestId, ModelID: req.ModelId, Messages: messages, MaxOutputTokens: int(req.MaxOutputTokens)}, func(e mesh.Event) error {
+	err = s.rt.Generate(ctx, validated, func(e mesh.Event) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -253,9 +263,18 @@ func (s *Service) refreshHealth(ctx context.Context) (mesh.Health, error) {
 
 // Handler ownership and runtime activity independently retain the local slot.
 // Call with mu held; discard the request identity only when both are idle.
+// The end of activity signals membership, so the Controller can admit the next
+// request without waiting for the next periodic heartbeat.
 func (s *Service) updateActivityLocked() {
-	s.report.Active = s.activeDone != nil || s.runtimeActive
-	if !s.report.Active {
+	active := s.activeDone != nil || s.runtimeActive
+	if s.report.Active && !active {
+		select {
+		case s.idle <- struct{}{}:
+		default:
+		}
+	}
+	s.report.Active = active
+	if !active {
 		s.report.ActiveRequestId = nil
 	}
 }

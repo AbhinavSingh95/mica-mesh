@@ -68,6 +68,37 @@ func TestGenerateEventOrder(t *testing.T) {
 	}
 	ready(t, r)
 }
+
+// Application sampling reaches llama.cpp unchanged; absent controls stay absent.
+func TestSamplingReachesCompletion(t *testing.T) {
+	temperature, topP, seed := 0.2, 0.9, uint32(42)
+	for _, tc := range []struct {
+		sampling mesh.Sampling
+		want     string
+	}{
+		{mesh.Sampling{}, `{"n_predict":512,"prompt":"formatted conversation","stream":true,"temperature":0.7}`},
+		{mesh.Sampling{Temperature: &temperature, TopP: &topP, Seed: &seed, Stop: []string{"END"}}, `{"n_predict":512,"prompt":"formatted conversation","seed":42,"stop":["END"],"stream":true,"temperature":0.2,"top_p":0.9}`},
+	} {
+		f := setup(t)
+		f.templateHandler = func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"prompt":"formatted conversation"}`) }
+		f.generateHandler = func(w http.ResponseWriter, req *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if got, _ := json.Marshal(body); string(got) != tc.want {
+				t.Errorf("completion body = %s, want %s", got, tc.want)
+			}
+			frame(w, `{"content":"ok","stop":true,"stop_type":"word"}`)
+		}
+		r := running(t, f)
+		req := request()
+		req.Sampling = tc.sampling
+		if _, err := collect(r, bound(t), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 func TestContextBudgetIncludesTemplateAndOutput(t *testing.T) {
 	for _, n := range []int{1536, 1537} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {

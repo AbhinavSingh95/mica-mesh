@@ -8,6 +8,7 @@ import (
 	"net"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
@@ -18,6 +19,19 @@ import (
 const ServiceName = "_mica-mesh._tcp.local."
 const browseBudget = 3 * time.Second
 const maxEntries = 256
+
+// ErrLocalNetworkDenied means macOS refused a multicast send from this process.
+// Until Local Network access is allowed, a send fails with EHOSTUNREACH on an
+// unconnected socket and with EPIPE on a connected one (observed on macOS 27).
+var ErrLocalNetworkDenied = errors.New("macOS denied local network access; allow your terminal app in System Settings > Privacy & Security > Local Network")
+
+// classifyMulticast marks a multicast failure that Local Network privacy explains.
+func classifyMulticast(err error) error {
+	if errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.EPIPE) {
+		return fmt.Errorf("%w: %w", ErrLocalNetworkDenied, err)
+	}
+	return err
+}
 
 // ControllerInfo identifies one controller process and its actual listening port.
 type ControllerInfo struct {
@@ -190,7 +204,7 @@ func candidates(ctx context.Context, browse browseFunc) ([]Candidate, error) {
 		return nil, errors.New("too many discovery advertisements; select --controller-address HOST:PORT")
 	}
 	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		return nil, fmt.Errorf("browse controllers: %w; use --controller-address HOST:PORT", err)
+		return nil, fmt.Errorf("browse controllers: %w; use --controller-address HOST:PORT", classifyMulticast(err))
 	}
 
 	result := make([]Candidate, 0, len(candidates))

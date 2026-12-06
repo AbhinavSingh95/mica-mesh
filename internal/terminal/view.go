@@ -282,7 +282,7 @@ func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea
 			cursor.Y++
 		}
 	}
-	if !m.canSubmit() {
+	if !m.canEdit() {
 		cursor = nil
 	}
 	input += "\n" + m.controlsView(footer)
@@ -344,6 +344,9 @@ func (m *screen) controllerView(budget int) (string, *tea.Cursor) {
 		}
 		body := m.section("Waiting for an Agent") + "\n" + where + "\n" + m.styles.accent.Render(m.peerCommand()) +
 			"\nUse /setup, then /start. Leave both terminals open."
+		if m.state.discoveryProblem != "" {
+			body += "\n\n" + m.styles.failure.Render(cleanText(m.state.discoveryProblem))
+		}
 		return m.panel(body, "PgUp/PgDn Details · / Commands · Ctrl-C Exit", budget), nil
 	}
 	header, input, cursor, room := m.controllerLayout(budget)
@@ -526,6 +529,15 @@ func (m *screen) agentView(budget int) string {
 	}
 	if m.state.agent.Report != nil && m.state.agent.Report.LastError != "" {
 		out += "\n" + m.styles.failure.Render(cleanText(m.state.agent.Report.LastError)) + "\n/stop, then /port to change the runtime port. /doctor shows details."
+	}
+	if m.state.phase == running && !m.state.agent.Membership.Registered {
+		problem := m.state.agent.Membership.Problem
+		if problem == "" {
+			problem = m.state.discoveryProblem
+		}
+		if problem != "" {
+			out += "\n" + m.styles.failure.Render(cleanText(problem))
+		}
 	}
 	if m.state.notice != "" {
 		out += "\n" + m.styles.waiting.Render(cleanText(m.state.notice))

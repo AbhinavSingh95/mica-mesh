@@ -65,7 +65,7 @@ func (m *screen) helpView() string {
 	for _, c := range m.commands() {
 		text += "\n/" + c.name + "  " + c.description
 	}
-	text += "\n\nKeyboard controls\nEnter  Send or select\nCtrl-J  New line\nCtrl-C  Cancel request; exit when idle\nPgUp/PgDn  Scroll history or details\nF1  Help · F2  Doctor · F3  Roles\nF4  Controller address · F5  Retry · F6  Runtime port"
+	text += "\n\nKeyboard controls\nEnter  Send or select\nCtrl-J  New line\nCtrl-C  Cancel request; press twice to exit\nPgUp/PgDn  Scroll history or details\nF1  Help · F2  Doctor · F3  Roles\nF4  Controller address · F5  Retry · F6  Runtime port"
 	return text
 }
 
@@ -90,6 +90,9 @@ func (m *screen) statusView() string {
 		}
 		out += "\n" + m.agentCounts() + "\n\n" + m.detailGroup("Connections", connections) + "\n\n" + m.detailGroup("Model", [][2]string{{"Model", m.state.cfg.Model}})
 		out += "\nUse /agents for membership and capacity details."
+	}
+	if m.state.discoveryProblem != "" {
+		out += "\n\n" + m.styles.failure.Render(cleanText(m.state.discoveryProblem))
 	}
 	if m.state.notice != "" {
 		out += "\n\n" + cleanText(m.state.notice)

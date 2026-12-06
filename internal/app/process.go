@@ -46,10 +46,12 @@ type Process struct {
 	err                         error // Written once before done closes; readers first wait for done.
 	controllerAddress           string
 	advertisedControllerAddress string
+	advertiseErr                error // Why Agents cannot discover this Controller; nil when advertised.
 	apiBaseURL                  string
 	worker                      *worker.Service
 	workerID                    string
 	hostname                    string
+	reconnect                   chan struct{} // Holds one request to end the Agent's retry delay.
 	mu                          sync.Mutex
 	endpoint                    string
 	membership                  worker.MembershipStatus
@@ -65,6 +67,10 @@ func (p *Process) APIBaseURL() string { return p.apiBaseURL }
 // AdvertisedControllerAddress is the endpoint an Agent can dial. It remains
 // available when Bonjour fails and is empty for an Agent-only process.
 func (p *Process) AdvertisedControllerAddress() string { return p.advertisedControllerAddress }
+
+// AdvertiseError reports why LAN discovery could not advertise this Controller.
+// Agents can still join by address. It is nil when advertised or not in LAN mode.
+func (p *Process) AdvertiseError() error { return p.advertiseErr }
 
 // AgentStatus returns false when this process has no Agent. No network work or
 // worker lock is held while the membership snapshot is protected.
@@ -84,6 +90,15 @@ func (p *Process) observeMembership(s worker.MembershipStatus) {
 	p.mu.Unlock()
 }
 func (p *Process) setEndpoint(endpoint string) { p.mu.Lock(); p.endpoint = endpoint; p.mu.Unlock() }
+
+// Reconnect asks an Agent that is not joined to try again now, for example
+// after the operator selects a Controller. It never blocks.
+func (p *Process) Reconnect() {
+	select {
+	case p.reconnect <- struct{}{}:
+	default:
+	}
+}
 
 // Wait joins completion. Concurrent Wait and Close callers see the same result.
 func (p *Process) Wait() error { <-p.done; return p.err }

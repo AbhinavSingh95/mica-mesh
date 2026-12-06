@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	mesh "github.com/AbhinavSingh95/mica-mesh/internal/runtime"
@@ -38,6 +39,7 @@ func (s *Service) runRuntime(ctx context.Context, timing supervisorTiming) (err 
 		s.mu.Unlock()
 		s.setState(meshv1.RuntimeState_RUNTIME_STATE_STARTING, "", "")
 		attempt, cancel := context.WithTimeout(ctx, 120*time.Second)
+		started := timing.now()
 		failure := s.rt.Start(attempt, s.cfg)
 		cancel()
 		var failureDetail string
@@ -45,6 +47,7 @@ func (s *Service) runRuntime(ctx context.Context, timing supervisorTiming) (err 
 			failureDetail = failure.Error()
 		}
 		if failure == nil {
+			slog.Info("runtime ready", "worker_id", s.id, "model", s.cfg.Model.ID, "runtime_port", s.cfg.Port, "startup_ms", timing.now().Sub(started).Milliseconds())
 			s.mu.Lock()
 			s.lifecycle = lifecycleRunning
 			s.revision++
@@ -77,6 +80,7 @@ func (s *Service) runRuntime(ctx context.Context, timing supervisorTiming) (err 
 		s.lifecycle = lifecycleRecovering
 		s.revision++
 		s.mu.Unlock()
+		slog.Warn("runtime failed", "worker_id", s.id, "error", failureDetail, "recoveries", recoveries)
 		s.setState(meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY, "Runtime failed. Wait for Agent recovery.", failureDetail)
 		if stopErr := s.stopRuntime(); stopErr != nil {
 			s.setState(meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY, "Runtime cleanup failed. Restart the Agent.", stopErr.Error())
@@ -88,6 +92,7 @@ func (s *Service) runRuntime(ctx context.Context, timing supervisorTiming) (err 
 			if errors.Is(failure, mesh.ErrInvalidInput) {
 				message = "Runtime configuration or files are invalid. Check /doctor on the Agent."
 			}
+			slog.Error("runtime stopped; restart the Agent", "worker_id", s.id, "reason", message)
 			s.setState(meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY, message, failureDetail)
 			_ = timing.wait(ctx, 0)
 			return nil

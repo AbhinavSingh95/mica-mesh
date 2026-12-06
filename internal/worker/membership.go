@@ -19,14 +19,18 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// MembershipStatus reports confirmed registration independently of runtime readiness.
+// MembershipStatus reports confirmed registration independently of runtime
+// readiness. Problem gives the cause and next step of the last failed attempt;
+// it is empty after a successful registration.
 type MembershipStatus struct {
 	ControllerAddress string
 	Registered        bool
+	Problem           string
 }
 
 type membershipTiming struct {
-	wait   func(context.Context, time.Duration) error
+	// wait returns early when wake receives. A nil wake never receives.
+	wait   func(ctx context.Context, d time.Duration, wake <-chan struct{}) error
 	jitter func(time.Duration) time.Duration
 }
 
@@ -34,19 +38,19 @@ type membershipTiming struct {
 // reusable controller connection, closes it on address change/shutdown, and keeps
 // retrying until ctx is canceled. Controller failure never changes runtime ownership.
 // observe may be nil. It runs synchronously on transitions and must return
-// promptly without network work or waiting for UI input. Cleanup failures are
+// promptly without network work or waiting for UI input. A receive on reconnect
+// ends the current retry delay; reconnect may be nil. Cleanup failures are
 // returned on exit; retryable membership failures do not end runtime supervision.
-func RunMembership(ctx context.Context, svc *Service, endpoint string, resolve func(context.Context) (string, error), observe func(MembershipStatus)) error {
-	return runMembership(ctx, svc, endpoint, resolve, observe, membershipTiming{wait: wait, jitter: func(d time.Duration) time.Duration { return membershipJitter(d, rand.Int64N) }})
+func RunMembership(ctx context.Context, svc *Service, endpoint string, resolve func(context.Context) (string, error), observe func(MembershipStatus), reconnect <-chan struct{}) error {
+	return runMembership(ctx, svc, endpoint, resolve, observe, reconnect, membershipTiming{wait: waitOrWake, jitter: func(d time.Duration) time.Duration { return membershipJitter(d, rand.Int64N) }})
 }
-func runMembership(ctx context.Context, svc *Service, endpoint string, resolve func(context.Context) (string, error), observe func(MembershipStatus), timing membershipTiming) (result error) {
+func runMembership(ctx context.Context, svc *Service, endpoint string, resolve func(context.Context) (string, error), observe func(MembershipStatus), reconnect <-chan struct{}, timing membershipTiming) (result error) {
 	snapshot := MembershipStatus{}
-	publish := func(target string, registered bool) {
-		next := snapshot
+	publish := func(target string, registered bool, problem string) {
+		next := MembershipStatus{ControllerAddress: snapshot.ControllerAddress, Registered: registered, Problem: problem}
 		if target != "" {
 			next.ControllerAddress = target
 		}
-		next.Registered = registered
 		if next != snapshot {
 			snapshot = next
 			if observe != nil {
@@ -54,7 +58,7 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 			}
 		}
 	}
-	defer func() { publish("", false) }()
+	defer func() { publish("", false, "") }()
 	var cleanupErr error
 	// The adapter verifies its version during Start, independently of membership.
 	// Refresh only changed metadata through idempotent registration, preserving
@@ -80,7 +84,7 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 		lookup, cancel := context.WithTimeout(ctx, 4*time.Second)
 		target, err := resolve(lookup)
 		cancel()
-		publish(target, false)
+		publish(target, false, snapshot.Problem)
 		if err == nil {
 			if host, _, splitErr := net.SplitHostPort(target); splitErr != nil || host == "" {
 				err = fmt.Errorf("controller resolver returned invalid address %q", target)
@@ -97,6 +101,7 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 			transportBackoff := backoff.DefaultConfig
 			transportBackoff.MaxDelay = time.Second
 			conn, err = grpc.NewClient("passthrough:///"+target,
+				grpc.WithNoProxy(), // Mesh peers connect directly; proxy settings are for downloads.
 				grpc.WithTransportCredentials(insecure.NewCredentials()),
 				grpc.WithConnectParams(grpc.ConnectParams{Backoff: transportBackoff, MinConnectTimeout: 2 * time.Second}),
 				grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(64*1024), grpc.MaxCallSendMsgSize(64*1024)))
@@ -114,19 +119,24 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 				response, registerErr := client.RegisterWorker(rpc, &meshv1.RegisterWorkerRequest{WorkerId: svc.id, Endpoint: endpoint, ProtocolMajor: protocol.Major, Hardware: svc.hardware, RuntimeVersion: version, Model: &meshv1.ModelDescriptor{Id: svc.cfg.Model.ID, Sha256: svc.cfg.Model.SHA256, ContextTokens: uint32(svc.cfg.Model.ContextTokens)}, Capacity: 1, Report: svc.Report()}, grpc.WaitForReady(true))
 				cancel()
 				if registerErr != nil {
-					publish("", false)
+					publish("", false, snapshot.Problem)
 					err = registerErr
 					break
 				}
 				if response == nil || uuid.Validate(response.ControllerId) != nil || response.HeartbeatIntervalSeconds != 2 || response.MembershipExpirySeconds != 10 {
-					publish("", false)
+					publish("", false, snapshot.Problem)
 					err = fmt.Errorf("controller returned incompatible identity or membership settings")
 					break
 				}
-				publish(target, true)
+				if !snapshot.Registered {
+					slog.Info("joined Controller", "worker_id", svc.id, "controller", target, "controller_id", response.ControllerId, "endpoint", endpoint)
+				}
+				publish(target, true, "")
 				delay = time.Second
 				for ctx.Err() == nil {
-					if timing.wait(ctx, 2*time.Second) != nil {
+					// The end of a request also sends a heartbeat, so the
+					// Controller can confirm the free slot at once.
+					if timing.wait(ctx, 2*time.Second, svc.idle) != nil {
 						return nil
 					}
 					if runtimeVersion() != version {
@@ -137,7 +147,7 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 					_, err = client.Heartbeat(rpc, &meshv1.HeartbeatRequest{WorkerId: svc.id, Report: svc.Report()})
 					cancel()
 					if err != nil {
-						publish("", false)
+						publish("", false, snapshot.Problem)
 						break
 					}
 				}
@@ -150,8 +160,9 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 		if ctx.Err() != nil {
 			return nil
 		}
+		publish("", false, membershipProblem(target, err))
 		slog.Warn("worker membership retry", "worker_id", svc.id, "controller", target, "error", err, "retry_limit", delay)
-		if timing.wait(ctx, timing.jitter(delay)) != nil {
+		if timing.wait(ctx, timing.jitter(delay), reconnect) != nil {
 			return nil
 		}
 		delay *= 2
@@ -160,6 +171,40 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 		}
 	}
 	return nil
+}
+
+// membershipProblem names a cause and a next step for the operator. Controller
+// rejections carry the Controller's own reason. A transport failure cannot tell a
+// stopped Controller from a blocked route, so its text names both. Without a
+// target, the resolver owns the explanation.
+func membershipProblem(target string, err error) string {
+	if target == "" {
+		return ""
+	}
+	switch status.Code(err) {
+	case codes.FailedPrecondition, codes.InvalidArgument:
+		return "The Controller rejected this Agent: " + status.Convert(err).Message()
+	case codes.Unavailable, codes.DeadlineExceeded:
+		problem := "Cannot reach the Controller at " + target + ". Check that it runs at this address."
+		// Local Network privacy does not apply to loopback.
+		if host, _, splitErr := net.SplitHostPort(target); splitErr == nil && !net.ParseIP(host).IsLoopback() {
+			problem += " On macOS, also allow Local Network access for your terminal app in System Settings › Privacy & Security."
+		}
+		return problem
+	}
+	return "Cannot join the Controller at " + target + ": " + err.Error()
+}
+
+// waitOrWake returns ctx.Err() after d, after a wake, or at cancellation.
+func waitOrWake(ctx context.Context, d time.Duration, wake <-chan struct{}) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-wake:
+	case <-ctx.Done():
+	}
+	return ctx.Err()
 }
 
 // Randomness is private and controllable so both retry bounds can be verified.

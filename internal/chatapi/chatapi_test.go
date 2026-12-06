@@ -272,15 +272,25 @@ func TestInputErrors(t *testing.T) {
 	}{
 		"method":         {http.MethodGet, Path, "", 405},
 		"path":           {http.MethodPost, "/v1/completions", "{}", 404},
-		"unknown field":  {http.MethodPost, Path, `{"model":"test-model",` + message + `,"temperature":0}`, 400},
+		"unknown field":  {http.MethodPost, Path, `{"model":"test-model",` + message + `,"tools":[]}`, 400},
 		"extra value":    {http.MethodPost, Path, `{"model":"test-model",` + message + `} {}`, 400},
 		"not an object":  {http.MethodPost, Path, `[]`, 400},
 		"invalid UTF-8":  {http.MethodPost, Path, "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"\xff\"}]}", 400},
 		"content type":   {http.MethodPost, Path, `{"model":"test-model","messages":[{"role":"user","content":["Hi"]}]}`, 400},
-		"role":           {http.MethodPost, Path, `{"model":"test-model","messages":[{"role":"developer","content":"Hi"}]}`, 400},
+		"role":           {http.MethodPost, Path, `{"model":"test-model","messages":[{"role":"tool","content":"Hi"}]}`, 400},
 		"no messages":    {http.MethodPost, Path, `{"model":"test-model","messages":[]}`, 400},
 		"last assistant": {http.MethodPost, Path, `{"model":"test-model","messages":[{"role":"assistant","content":"Hi"}]}`, 400},
 		"tokens":         {http.MethodPost, Path, `{"model":"test-model",` + message + `,"max_completion_tokens":4294967297}`, 400},
+		"image part":     {http.MethodPost, Path, `{"model":"test-model","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]}`, 400},
+		"message field":  {http.MethodPost, Path, `{"model":"test-model","messages":[{"role":"user","content":"Hi","tool_calls":[]}]}`, 400},
+		"n":              {http.MethodPost, Path, `{"model":"test-model",` + message + `,"n":2}`, 400},
+		"json format":    {http.MethodPost, Path, `{"model":"test-model",` + message + `,"response_format":{"type":"json_object"}}`, 400},
+		"usage no steam": {http.MethodPost, Path, `{"model":"test-model",` + message + `,"stream_options":{"include_usage":true}}`, 400},
+		"seed":           {http.MethodPost, Path, `{"model":"test-model",` + message + `,"seed":-1}`, 400},
+		"two limits":     {http.MethodPost, Path, `{"model":"test-model",` + message + `,"max_tokens":8,"max_completion_tokens":9}`, 400},
+		"stop type":      {http.MethodPost, Path, `{"model":"test-model",` + message + `,"stop":7}`, 400},
+		"temperature":    {http.MethodPost, Path, `{"model":"test-model",` + message + `,"temperature":2.5}`, 400},
+		"field type":     {http.MethodPost, Path, `{"model":"test-model",` + message + `,"top_p":"high"}`, 400},
 		"too large":      {http.MethodPost, Path, `{"model":"test-model",` + message + `,"x":"` + strings.Repeat("x", maxBodyBytes) + `"}`, 413},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -348,5 +358,115 @@ func TestCancellationReachesController(t *testing.T) {
 				t.Fatal("mesh request was not canceled")
 			}
 		})
+	}
+}
+
+// Requests from the OpenAI SDK and common frameworks carry more than model and
+// messages. Supported controls reach the mesh; compatibility fields are accepted.
+func TestCommonOpenAIRequestShape(t *testing.T) {
+	requests := make(chan *meshv1.InferenceRequest, 1)
+	url, _ := serve(t, &controller{generate: func(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+		requests <- req
+		return answer(req, out)
+	}})
+	r := post(t, url, `{"model":"test-model","messages":[{"role":"developer","content":"Be brief."},{"role":"user","name":"ada","content":[{"type":"text","text":"Hello"},{"type":"text","text":"there"}]}],`+
+		`"temperature":0.2,"top_p":0.9,"stop":"END","seed":42,"user":"app-user","n":1,"max_tokens":16,"response_format":{"type":"text"}}`)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d", r.StatusCode)
+	}
+	got := <-requests
+	if got.GetTemperature() != 0.2 || got.GetTopP() != 0.9 || got.GetSeed() != 42 || len(got.Stop) != 1 || got.Stop[0] != "END" || got.MaxOutputTokens != 16 {
+		t.Fatalf("sampling = %v", got)
+	}
+	if len(got.Messages) != 2 || got.Messages[0].Role != meshv1.ChatRole_CHAT_ROLE_SYSTEM || got.Messages[1].Content != "Hello\nthere" {
+		t.Fatalf("messages = %v", got.Messages)
+	}
+	r = post(t, url, `{"model":"test-model","messages":[{"role":"user","content":"Hi"}],"stop":["a","b"],"temperature":null,"seed":null}`)
+	if got := <-requests; r.StatusCode != http.StatusOK || len(got.Stop) != 2 || got.Temperature != nil || got.Seed != nil {
+		t.Fatalf("status=%d request=%v", r.StatusCode, got)
+	}
+}
+
+// Rejections name the field rather than exposing the JSON decoder.
+func TestUnsupportedFieldIsNamed(t *testing.T) {
+	url, _ := serve(t, &controller{generate: answer})
+	r := post(t, url, `{"model":"test-model","messages":[{"role":"user","content":"Hi"}],"tools":[],"logprobs":true}`)
+	var body struct {
+		Error struct{ Code, Message string }
+	}
+	decodeBody(t, r, &body)
+	if r.StatusCode != 400 || body.Error.Code != "unsupported_parameter" || body.Error.Message != `The field "logprobs" is not supported.` {
+		t.Fatalf("status=%d error=%+v", r.StatusCode, body.Error)
+	}
+}
+
+func TestStreamIncludeUsage(t *testing.T) {
+	url, _ := serve(t, &controller{generate: answer})
+	r := post(t, url, conversation+`,"stream":true,"stream_options":{"include_usage":true}}`)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := strings.SplitAfter(string(data), "\n\n")
+	if r.StatusCode != http.StatusOK || len(frames) != 7 || frames[5] != "data: [DONE]\n\n" {
+		t.Fatalf("status=%d frames=%q", r.StatusCode, frames)
+	}
+	var usageChunk struct {
+		Object  string
+		Choices []any
+		Usage   struct {
+			PromptTokens     int64 `json:"prompt_tokens"`
+			CompletionTokens int64 `json:"completion_tokens"`
+			TotalTokens      int64 `json:"total_tokens"`
+		}
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(frames[4], "data: ")), &usageChunk); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(frames[4], `"choices":[]`) || usageChunk.Object != "chat.completion.chunk" || usageChunk.Usage.TotalTokens != 11 || usageChunk.Usage.PromptTokens != 10 {
+		t.Fatalf("usage frame = %q", frames[4])
+	}
+}
+
+// Many tools list models to check a base URL before the first request.
+func TestModels(t *testing.T) {
+	c := &controller{generate: answer}
+	url, _ := serve(t, c)
+	base := strings.TrimSuffix(url, Path)
+	get := func(path string) (*http.Response, string) {
+		r, err := http.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, string(data)
+	}
+	r, body := get(ModelsPath)
+	var list struct {
+		Object string
+		Data   []struct {
+			ID, Object string
+			Created    int64
+			OwnedBy    string `json:"owned_by"`
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &list); err != nil || r.StatusCode != 200 || list.Object != "list" || len(list.Data) != 1 || list.Data[0].ID != model || list.Data[0].Object != "model" || list.Data[0].Created == 0 {
+		t.Fatalf("status=%d body=%s", r.StatusCode, body)
+	}
+	if r, body := get(ModelsPath + "/" + model); r.StatusCode != 200 || !strings.Contains(body, `"id":"test-model"`) {
+		t.Fatalf("model: status=%d body=%s", r.StatusCode, body)
+	}
+	if r, body := get(ModelsPath + "/other"); r.StatusCode != 404 || !strings.Contains(body, "model_not_found") {
+		t.Fatalf("other: status=%d body=%s", r.StatusCode, body)
+	}
+	if r := post(t, base+ModelsPath, "{}"); r.StatusCode != 405 || r.Header.Get("Allow") != http.MethodGet {
+		t.Fatalf("POST models: status=%d", r.StatusCode)
+	}
+	if c.calls.Load() != 0 {
+		t.Fatal("listing models reached the Controller")
 	}
 }

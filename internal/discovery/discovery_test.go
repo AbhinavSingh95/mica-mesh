@@ -8,7 +8,9 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"net"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -339,5 +341,21 @@ func TestNamedInterfaceAddresses(t *testing.T) {
 	got[0].Name = "changed"
 	if next := interfaceAddresses(input); next[0].Name != "en0" {
 		t.Fatal("snapshot aliases input")
+	}
+}
+
+// macOS Local Network privacy fails a multicast send with EHOSTUNREACH. The
+// error must keep its cause and gain the named recovery.
+func TestBlockedMulticastNamesLocalNetwork(t *testing.T) {
+	for _, errno := range []syscall.Errno{syscall.EHOSTUNREACH, syscall.EPIPE} {
+		blocked := &net.OpError{Op: "write", Net: "udp", Err: os.NewSyscallError("sendmsg", errno)}
+		_, err := candidates(context.Background(), func(context.Context, func(ControllerInfo)) error { return blocked })
+		if !errors.Is(err, ErrLocalNetworkDenied) || !errors.Is(err, errno) || !strings.Contains(err.Error(), "Local Network") {
+			t.Fatalf("blocked browse error=%v", err)
+		}
+	}
+	other := &net.OpError{Op: "write", Net: "udp", Err: os.NewSyscallError("sendmsg", syscall.ENOBUFS)}
+	if _, err := candidates(context.Background(), func(context.Context, func(ControllerInfo)) error { return other }); errors.Is(err, ErrLocalNetworkDenied) {
+		t.Fatalf("unrelated failure named Local Network: %v", err)
 	}
 }

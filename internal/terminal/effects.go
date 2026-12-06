@@ -24,7 +24,9 @@ import (
 type roleHandle struct {
 	endpoint, dialAddress string
 	apiBaseURL            string // Empty for Agent.
+	advertiseErr          error  // Why Agents cannot discover this Controller.
 	snapshot              func() (app.AgentStatus, bool)
+	reconnect             func() // Ends an Agent's retry delay; nil when not supported.
 	wait, close           func() error
 }
 type controllerConnection struct {
@@ -54,7 +56,7 @@ func productionEffects() sessionEffects {
 			if err != nil {
 				return nil, err
 			}
-			return &roleHandle{endpoint: p.AdvertisedControllerAddress(), dialAddress: p.ControllerAddress(), apiBaseURL: p.APIBaseURL(), snapshot: p.AgentStatus, wait: p.Wait, close: p.Close}, nil
+			return &roleHandle{endpoint: p.AdvertisedControllerAddress(), dialAddress: p.ControllerAddress(), apiBaseURL: p.APIBaseURL(), advertiseErr: p.AdvertiseError(), snapshot: p.AgentStatus, reconnect: p.Reconnect, wait: p.Wait, close: p.Close}, nil
 		},
 		connect: func(address string) (*controllerConnection, error) {
 			c, err := client.New(address)

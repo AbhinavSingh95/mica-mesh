@@ -29,7 +29,8 @@ curl http://127.0.0.1:8081/v1/chat/completions \
   -d '{"model":"qwen2.5-0.5b-instruct-q4_k_m","messages":[{"role":"user","content":"Name a fruit."}]}'
 ```
 
-- Fields: `model` (the Controller model ID), `messages` (roles `system`, `user`, `assistant`; text content; the last message from `user`), `max_completion_tokens` (1–512, default 128), and `stream`. Other fields return 400.
+- Fields: `model` (the Controller model ID), `messages` (roles `system`, `developer`, `user`, `assistant`; text content or text parts; the last message from `user`), `max_completion_tokens` or `max_tokens` (1–512, default 128), `stream`, `stream_options.include_usage`, `temperature`, `top_p`, `stop`, `seed`, `n` (1 only), `response_format` (text only), and `user`. Any other field returns 400 and names the field.
+- `GET /v1/models` lists the served model.
 - When every Agent is busy, the API returns 429 at once. The mesh has no queue. Retry later.
 - There is no authentication. The API listens on loopback by default. Use `--http-listen HOST:PORT` only on a trusted LAN.
 - Compatibility is tested with `curl` and automated tests. External client SDKs are not tested yet.

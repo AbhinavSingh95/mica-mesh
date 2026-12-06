@@ -49,6 +49,42 @@ type Request struct {
 	ID, ModelID     string
 	Messages        []Message
 	MaxOutputTokens int
+	Sampling        Sampling
+}
+
+// Sampling holds the application's optional generation controls. A nil field or
+// an empty Stop keeps the runtime default.
+type Sampling struct {
+	Temperature *float64
+	TopP        *float64
+	Seed        *uint32
+	Stop        []string
+}
+
+// Stop sequence limits follow the OpenAI API.
+const (
+	MaxStopSequences = 4
+	MaxStopBytes     = 256
+)
+
+// ValidateSampling checks the ranges the runtime accepts. The error text is
+// safe to show to the caller; callers add classification.
+func ValidateSampling(s Sampling) error {
+	if s.Temperature != nil && !(*s.Temperature >= 0 && *s.Temperature <= 2) {
+		return errors.New("temperature must be between 0 and 2")
+	}
+	if s.TopP != nil && !(*s.TopP >= 0 && *s.TopP <= 1) {
+		return errors.New("top_p must be between 0 and 1")
+	}
+	if len(s.Stop) > MaxStopSequences {
+		return fmt.Errorf("stop must contain at most %d sequences", MaxStopSequences)
+	}
+	for _, stop := range s.Stop {
+		if stop == "" || len(stop) > MaxStopBytes || !utf8.ValidString(stop) {
+			return fmt.Errorf("each stop sequence must be 1 to %d bytes of UTF-8 text", MaxStopBytes)
+		}
+	}
+	return nil
 }
 
 // ValidateMessages checks the application-supplied conversation. The pinned

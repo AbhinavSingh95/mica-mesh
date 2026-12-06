@@ -465,3 +465,64 @@ func TestAgentCannotSetupStartOrChangePortWhileServing(t *testing.T) {
 		}
 	}
 }
+
+// A Ctrl-C pressed just after a short answer must not stop the Controller and
+// its application API. A running role exits only on a second, prompt press.
+func TestRunningRoleExitsOnSecondCtrlC(t *testing.T) {
+	ctrlC := tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+	for _, role := range []config.Role{config.RoleController, config.RoleWorker} {
+		m := readyScreen()
+		m.state.role = role
+		m.Update(ctrlC)
+		if len(m.controls.interrupt) != 0 || !strings.Contains(m.notice, "Press Ctrl-C again to exit.") {
+			t.Fatalf("role %v: first Ctrl-C exited or gave no warning: %q", role, m.notice)
+		}
+		typeKeys(m, "x")
+		m.Update(ctrlC)
+		if len(m.controls.interrupt) != 0 {
+			t.Fatalf("role %v: another key did not disarm exit", role)
+		}
+		m.state.now = m.state.now.Add(exitConfirmWindow)
+		m.Update(ctrlC)
+		if len(m.controls.interrupt) != 0 {
+			t.Fatalf("role %v: a late second press exited", role)
+		}
+		m.Update(ctrlC)
+		if len(m.controls.interrupt) != 1 {
+			t.Fatalf("role %v: second Ctrl-C did not exit", role)
+		}
+	}
+	m := readyScreen()
+	m.Update(interruptMsg{}) // SIGINT from another process exits at once.
+	if len(m.controls.interrupt) != 1 {
+		t.Fatal("SIGINT needed confirmation")
+	}
+}
+
+// Typing must not be lost while sending waits for an Agent or an answer.
+func TestControllerDraftSurvivesWhileSendingWaits(t *testing.T) {
+	m := readyScreen()
+	m.state.status = nil // No current Agent capacity.
+	typeKeys(m, "next ")
+	m.Update(tea.PasteMsg{Content: "prompt"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.prompt.Value() != "next prompt" || len(m.controls.actions) != 0 || m.notice != "Wait for a ready Agent, then press Enter." {
+		t.Fatalf("draft=%q actions=%d notice=%q", m.prompt.Value(), len(m.controls.actions), m.notice)
+	}
+	m = readyScreen()
+	m.state.request = requestView{id: "active", started: time.Now()}
+	typeKeys(m, "a/b")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.prompt.Value() != "a/b" || m.menu || len(m.controls.actions) != 0 || !strings.Contains(m.notice, "Ctrl-C to cancel") {
+		t.Fatalf("busy draft=%q menu=%v notice=%q", m.prompt.Value(), m.menu, m.notice)
+	}
+	// The hint ends with the answer; the draft stays for the next Enter.
+	m.mailbox = newMailbox()
+	next := m.state
+	next.request.joined = true
+	m.mailbox.publish(next)
+	m.Update(observationMsg{})
+	if m.notice != "" || m.prompt.Value() != "a/b" {
+		t.Fatalf("finished draft=%q notice=%q", m.prompt.Value(), m.notice)
+	}
+}

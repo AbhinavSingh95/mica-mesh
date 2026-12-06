@@ -18,10 +18,11 @@ import (
 )
 
 const (
-	generationBudget = 300 * time.Second
-	idleBudget       = 2 * time.Second
-	idlePollInterval = 25 * time.Millisecond
-	maxDeltaBytes    = 4096
+	defaultTemperature = 0.7 // Used when the application sends no temperature.
+	generationBudget   = 300 * time.Second
+	idleBudget         = 2 * time.Second
+	idlePollInterval   = 25 * time.Millisecond
+	maxDeltaBytes      = 4096
 )
 
 var _ mesh.Runtime = (*Runtime)(nil)
@@ -74,6 +75,9 @@ func (r *Runtime) Generate(ctx context.Context, req mesh.Request, emit func(mesh
 	if err = mesh.ValidateMessages(req.Messages); err != nil {
 		return fmt.Errorf("invalid messages: %w: %w", err, mesh.ErrInvalidInput)
 	}
+	if err = mesh.ValidateSampling(req.Sampling); err != nil {
+		return fmt.Errorf("invalid sampling: %w: %w", err, mesh.ErrInvalidInput)
+	}
 	if req.MaxOutputTokens < 1 || req.MaxOutputTokens > 512 || req.ModelID != model.ID {
 		return fmt.Errorf("invalid output limit or model: %w", mesh.ErrInvalidInput)
 	}
@@ -116,12 +120,20 @@ func (r *Runtime) Generate(ctx context.Context, req mesh.Request, emit func(mesh
 	if err = ctx.Err(); err != nil {
 		return err
 	}
+	temperature := defaultTemperature
+	if req.Sampling.Temperature != nil {
+		temperature = *req.Sampling.Temperature
+	}
+	// Absent controls stay absent, so llama.cpp applies its own defaults.
 	body, _ = json.Marshal(struct {
-		Prompt      string  `json:"prompt"`
-		NPredict    int     `json:"n_predict"`
-		Temperature float64 `json:"temperature"`
-		Stream      bool    `json:"stream"`
-	}{*template.Prompt, req.MaxOutputTokens, 0.7, true})
+		Prompt      string   `json:"prompt"`
+		NPredict    int      `json:"n_predict"`
+		Temperature float64  `json:"temperature"`
+		TopP        *float64 `json:"top_p,omitempty"`
+		Seed        *uint32  `json:"seed,omitempty"`
+		Stop        []string `json:"stop,omitempty"`
+		Stream      bool     `json:"stream"`
+	}{*template.Prompt, req.MaxOutputTokens, temperature, req.Sampling.TopP, req.Sampling.Seed, req.Sampling.Stop, true})
 	// Any attempt to dispatch is ambiguous on error. Cancel and close the HTTP
 	// operation before polling with a separate cleanup lifetime.
 	streamCtx, cancelStream := context.WithCancel(ctx)

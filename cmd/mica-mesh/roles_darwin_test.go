@@ -121,7 +121,7 @@ func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 					t.Fatalf("plain %s output=%q diagnostic=%q error=%v", output, stdout.String(), stderr.String(), err)
 				}
 			}
-			controller.finish(nil, "\x03")
+			controller.finish(nil, "\x03\x03") // A running role exits on a second Ctrl-C.
 			if err := unix.Kill(int(pid), 0); err != nil {
 				t.Fatalf("Controller exit killed Agent runtime: %v", err)
 			}
@@ -141,7 +141,7 @@ func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 			controller.await("0 ready")
 			controller.resize(25, 7)
 			controller.await("Resize")
-			controller.finish(nil, "\x03")
+			controller.finish(nil, "\x03\x03") // A running role exits on a second Ctrl-C.
 		})
 	}
 }
@@ -226,8 +226,8 @@ func TestGuidedDiagnosisDoesNotFailOwnedPorts(t *testing.T) {
 			if f.launches.Load() != 1 || int(f.pid.Load()) != pid {
 				t.Fatal("diagnosis restarted the owned runtime")
 			}
-			controller.finish(nil, "\x03")
-			agent.finish(nil, "\x03")
+			controller.finish(nil, "\x03\x03") // A running role exits on a second Ctrl-C.
+			agent.finish(nil, "\x03\x03")
 			f.pid.Store(0)
 		})
 	}

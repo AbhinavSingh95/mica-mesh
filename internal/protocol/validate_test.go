@@ -77,13 +77,47 @@ func TestValidateRequestMessages(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if len(got) != len(tc.messages) {
-				t.Fatalf("messages = %+v", got)
+			if len(got.Messages) != len(tc.messages) || got.ID != req.RequestId || got.MaxOutputTokens != 16 {
+				t.Fatalf("request = %+v", got)
 			}
-			for i, m := range got {
+			for i, m := range got.Messages {
 				if m.Content != tc.messages[i].Content || string(m.Role) != strings.TrimPrefix(strings.ToLower(tc.messages[i].Role.String()), "chat_role_") {
 					t.Fatalf("message %d = %+v, want %v", i, m, tc.messages[i])
 				}
+			}
+		})
+	}
+}
+
+func TestValidateRequestSampling(t *testing.T) {
+	number := func(v float64) *float64 { return &v }
+	seed := uint32(7)
+	long := strings.Repeat("s", 257)
+	for _, tc := range []struct {
+		name string
+		edit func(*meshv1.InferenceRequest)
+		code codes.Code
+	}{
+		{"defaults", func(*meshv1.InferenceRequest) {}, codes.OK},
+		{"all set", func(r *meshv1.InferenceRequest) {
+			r.Temperature, r.TopP, r.Seed, r.Stop = number(0), number(1), &seed, []string{"a", "b", "c", "\n\n"}
+		}, codes.OK},
+		{"hot", func(r *meshv1.InferenceRequest) { r.Temperature = number(2.01) }, codes.InvalidArgument},
+		{"negative top_p", func(r *meshv1.InferenceRequest) { r.TopP = number(-0.1) }, codes.InvalidArgument},
+		{"five stops", func(r *meshv1.InferenceRequest) { r.Stop = []string{"a", "b", "c", "d", "e"} }, codes.InvalidArgument},
+		{"empty stop", func(r *meshv1.InferenceRequest) { r.Stop = []string{""} }, codes.InvalidArgument},
+		{"long stop", func(r *meshv1.InferenceRequest) { r.Stop = []string{long} }, codes.InvalidArgument},
+		{"invalid stop", func(r *meshv1.InferenceRequest) { r.Stop = []string{"\xff"} }, codes.InvalidArgument},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &meshv1.InferenceRequest{RequestId: "d47ebc8b-a613-47bb-a891-4135f9e8ac35", ModelId: "demo", Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "u"}}, MaxOutputTokens: 16}
+			tc.edit(req)
+			got, err := protocol.ValidateRequest(req, "demo")
+			if status.Code(err) != tc.code {
+				t.Fatalf("status = %v, want %v", err, tc.code)
+			}
+			if err == nil && (got.Sampling.Temperature != req.Temperature || got.Sampling.TopP != req.TopP || got.Sampling.Seed != req.Seed || len(got.Sampling.Stop) != len(req.Stop)) {
+				t.Fatalf("sampling = %+v", got.Sampling)
 			}
 		})
 	}

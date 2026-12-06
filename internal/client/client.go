@@ -40,6 +40,7 @@ type Client struct {
 // or probe the Controller; connection errors are reported by the first call.
 func New(address string) (*Client, error) {
 	conn, err := grpc.NewClient("passthrough:///"+address,
+		grpc.WithNoProxy(), // Mesh peers connect directly; proxy settings are for downloads.
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes)))
 	if err != nil {

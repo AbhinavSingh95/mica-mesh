@@ -21,38 +21,42 @@ var roles = map[meshv1.ChatRole]runtime.Role{
 	meshv1.ChatRole_CHAT_ROLE_ASSISTANT: runtime.RoleAssistant,
 }
 
-// ValidateRequest checks the untemplated wire request and returns its messages
-// for the runtime. The configured model is caller-owned; unsupported IDs return
+// ValidateRequest checks the untemplated wire request and returns it for the
+// runtime. The configured model is caller-owned; unsupported IDs return
 // NotFound, malformed input InvalidArgument. Runtime template/token validation
 // happens after worker admission.
-func ValidateRequest(req *meshv1.InferenceRequest, modelID string) ([]runtime.Message, error) {
+func ValidateRequest(req *meshv1.InferenceRequest, modelID string) (runtime.Request, error) {
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
+		return runtime.Request{}, status.Error(codes.InvalidArgument, "request is required")
 	}
 	if err := uuid.Validate(req.RequestId); err != nil {
-		return nil, status.Error(codes.InvalidArgument, "request_id must be a UUID")
+		return runtime.Request{}, status.Error(codes.InvalidArgument, "request_id must be a UUID")
 	}
 	if len(req.Messages) > runtime.MaxMessages {
-		return nil, status.Errorf(codes.InvalidArgument, "messages must contain 1 to %d items", runtime.MaxMessages)
+		return runtime.Request{}, status.Errorf(codes.InvalidArgument, "messages must contain 1 to %d items", runtime.MaxMessages)
 	}
 	messages := make([]runtime.Message, len(req.Messages))
 	for i, m := range req.Messages {
 		role, ok := roles[m.GetRole()]
 		if !ok {
-			return nil, status.Error(codes.InvalidArgument, "message role must be system, user, or assistant")
+			return runtime.Request{}, status.Error(codes.InvalidArgument, "message role must be system, user, or assistant")
 		}
 		messages[i] = runtime.Message{Role: role, Content: m.GetContent()}
 	}
 	if err := runtime.ValidateMessages(messages); err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return runtime.Request{}, status.Error(codes.InvalidArgument, err.Error())
 	}
 	if req.MaxOutputTokens < 1 || req.MaxOutputTokens > 512 {
-		return nil, status.Error(codes.InvalidArgument, "max_output_tokens must be between 1 and 512")
+		return runtime.Request{}, status.Error(codes.InvalidArgument, "max_output_tokens must be between 1 and 512")
+	}
+	sampling := runtime.Sampling{Temperature: req.Temperature, TopP: req.TopP, Seed: req.Seed, Stop: req.Stop}
+	if err := runtime.ValidateSampling(sampling); err != nil {
+		return runtime.Request{}, status.Error(codes.InvalidArgument, err.Error())
 	}
 	if req.ModelId != modelID {
-		return nil, status.Error(codes.NotFound, "model is not supported")
+		return runtime.Request{}, status.Error(codes.NotFound, "model is not supported")
 	}
-	return messages, nil
+	return runtime.Request{ID: req.RequestId, ModelID: req.ModelId, Messages: messages, MaxOutputTokens: int(req.MaxOutputTokens), Sampling: sampling}, nil
 }
 
 // ValidStartedWorker checks the process ID and hostname in a Started event.

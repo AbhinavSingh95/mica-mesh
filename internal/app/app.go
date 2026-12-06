@@ -141,7 +141,7 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	p = &Process{cancel: cancel, done: make(chan struct{})}
+	p = &Process{cancel: cancel, done: make(chan struct{}), reconnect: make(chan struct{}, 1)}
 	results := make(chan error, 6)
 	owners := 0
 	launch := func(fn func() error) { owners++; go func() { results <- fn() }() }
@@ -174,10 +174,9 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 		}
 		if options.Network == LAN {
 			p.advertisedControllerAddress = net.JoinHostPort(advertisement.IPv4, fmt.Sprint(advertisement.Port))
-			var advertiseErr error
-			stopAdvertisement, advertiseErr = discover.advertise(ctx, advertisement)
-			if advertiseErr != nil {
-				slog.Warn("controller discovery unavailable; use --controller-address", "controller_address", p.advertisedControllerAddress, "error", advertiseErr)
+			stopAdvertisement, p.advertiseErr = discover.advertise(ctx, advertisement)
+			if p.advertiseErr != nil {
+				slog.Warn("controller discovery unavailable; use --controller-address", "controller_address", p.advertisedControllerAddress, "error", p.advertiseErr)
 			}
 		}
 	}
@@ -200,16 +199,16 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 		}
 		launch(func() error {
 			if options.Network == Local {
-				return worker.RunMembership(ctx, svc, wl.Addr().String(), func(context.Context) (string, error) { return target, nil }, p.observeMembership)
+				return worker.RunMembership(ctx, svc, wl.Addr().String(), func(context.Context) (string, error) { return target, nil }, p.observeMembership, p.reconnect)
 			}
-			return joinWorker(ctx, svc, cfg.AdvertiseAddress, target, wl.Addr(), roles&config.RoleController != 0, resolve, p.observeMembership, p.setEndpoint)
+			return joinWorker(ctx, svc, cfg.AdvertiseAddress, target, wl.Addr(), roles&config.RoleController != 0, resolve, p.observeMembership, p.setEndpoint, p.reconnect)
 		})
 		slog.Info("Agent listening", "worker_id", id, "worker_address", wl.Addr().String())
 	}
 	go p.finish(ctx, results, owners, servers, []net.Listener{cl, wl, hl}, controllerSvc, stopAdvertisement, stopAPI)
 	return p, nil
 }
-func joinWorker(ctx context.Context, svc *worker.Service, override, explicit string, listen net.Addr, local bool, resolve func(context.Context, string) (string, error), observe func(worker.MembershipStatus), endpointReady func(string)) error {
+func joinWorker(ctx context.Context, svc *worker.Service, override, explicit string, listen net.Addr, local bool, resolve func(context.Context, string) (string, error), observe func(worker.MembershipStatus), endpointReady func(string), reconnect <-chan struct{}) error {
 	delay := time.Second
 	for ctx.Err() == nil {
 		lookup, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -220,7 +219,11 @@ func joinWorker(ctx context.Context, svc *worker.Service, override, explicit str
 		}
 		cancel()
 		if target != "" {
-			observe(worker.MembershipStatus{ControllerAddress: target})
+			status := worker.MembershipStatus{ControllerAddress: target}
+			if err != nil {
+				status.Problem = "Cannot select a route to the Controller at " + target + ": " + err.Error()
+			}
+			observe(status)
 		}
 		if err == nil {
 			endpointReady(endpoint)
@@ -242,7 +245,7 @@ func joinWorker(ctx context.Context, svc *worker.Service, override, explicit str
 					return next, errors.New("worker route changed; restart with --advertise-address matching the new route")
 				}
 				return next, nil
-			}, observe)
+			}, observe, reconnect)
 		}
 		slog.Warn("prepare worker membership", "controller", target, "error", err)
 		timer := time.NewTimer(delay)
@@ -250,6 +253,8 @@ func joinWorker(ctx context.Context, svc *worker.Service, override, explicit str
 		case <-ctx.Done():
 			timer.Stop()
 			return nil
+		case <-reconnect:
+			timer.Stop()
 		case <-timer.C:
 		}
 		if delay < 10*time.Second {

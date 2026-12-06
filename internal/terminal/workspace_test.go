@@ -3,6 +3,7 @@ package terminal
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -337,7 +338,7 @@ func TestAgentStopClearsControllerChoicesAndPendingObservations(t *testing.T) {
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == running && len(s.candidates) == 1 })
 	h.act(action{kind: chooseController, value: candidate.Address})
 	h.await(t, func(s sessionSnapshot) bool {
-		return s.notice == "Controller selected. Connecting on the next attempt."
+		return s.notice == "Controller selected. Connecting now."
 	})
 	h.act(action{kind: stopAgent})
 	stopped := h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
@@ -436,5 +437,45 @@ func TestAgentFileCheckRejectsExplicitEmptyModel(t *testing.T) {
 	o := Options{Config: config.Default(), Role: config.RoleWorker, Assets: config.AssetFields{ModelPath: true}}
 	if _, consent, err := checkAgentFiles(context.Background(), o); err == nil || consent {
 		t.Fatal("empty explicit path offered download")
+	}
+}
+
+// A blocked LAN browse appeared only in /logs. The Agent screen names the cause
+// and the manual route, and a typed address connects without waiting a retry.
+func TestBlockedDiscoveryShowsRecoveryAndAddressConnectsAtOnce(t *testing.T) {
+	e := testEffects()
+	e.candidates = func(context.Context) ([]discovery.Candidate, error) {
+		return nil, fmt.Errorf("browse controllers: %w", discovery.ErrLocalNetworkDenied)
+	}
+	reconnected := make(chan struct{}, 1)
+	start := e.start
+	e.start = func(ctx context.Context, c config.Config, r config.Role, o app.Options) (*roleHandle, error) {
+		_, _ = o.ResolveController(ctx, "") // Fails; membership would retry later.
+		h, err := start(ctx, c, r, o)
+		if h != nil {
+			h.reconnect = func() { reconnected <- struct{}{} }
+		}
+		return h, err
+	}
+	o := Options{Role: config.RoleWorker, Config: config.Default()}
+	o.Config.RuntimeBinary = "/runtime"
+	o.Config.ModelPath = "/model"
+	h := startSession(t, o, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: startAgent})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == choosingNetwork })
+	h.act(action{kind: acceptNetwork})
+	blocked := h.await(t, func(s sessionSnapshot) bool { return s.phase == running && s.discoveryProblem != "" })
+	if !strings.Contains(blocked.discoveryProblem, "Local Network") || !strings.Contains(blocked.discoveryProblem, "/controller") {
+		t.Fatalf("discovery problem=%q", blocked.discoveryProblem)
+	}
+	h.act(action{kind: changeAddress, value: "192.168.1.3:50051"})
+	h.await(t, func(s sessionSnapshot) bool {
+		return s.discoveryProblem == "" && s.notice == "Controller selected. Connecting now."
+	})
+	select {
+	case <-reconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("address selection did not end the retry delay")
 	}
 }
