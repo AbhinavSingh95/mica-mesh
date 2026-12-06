@@ -1,0 +1,352 @@
+package chatapi
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/AbhinavSingh95/mica-mesh/internal/client"
+	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
+	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
+	"github.com/google/uuid"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+const model = "test-model"
+
+// controller is a controllable Controller on the real gRPC transport.
+type controller struct {
+	meshv1.UnimplementedControllerServiceServer
+	calls    atomic.Int32
+	generate func(*meshv1.InferenceRequest, grpc.ServerStreamingServer[meshv1.InferenceEvent]) error
+}
+
+func (c *controller) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+	c.calls.Add(1)
+	return c.generate(req, out)
+}
+
+// serve starts the fake Controller and the API. It returns the API URL and a
+// function that cancels the API base context.
+func serve(t *testing.T, c *controller) (string, context.CancelFunc) {
+	t.Helper()
+	grpcListener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := grpc.NewServer(protocol.GenerationServerOption())
+	meshv1.RegisterControllerServiceServer(g, c)
+	go func() { _ = g.Serve(grpcListener) }()
+	mesh, err := client.New(grpcListener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpListener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, cancel := context.WithCancel(context.Background())
+	api := NewServer(base, mesh, model)
+	served := make(chan struct{})
+	go func() { defer close(served); _ = api.Serve(httpListener) }()
+	t.Cleanup(func() {
+		cancel()
+		_ = api.Close()
+		<-served
+		g.Stop()
+		_ = mesh.Close()
+	})
+	return "http://" + httpListener.Addr().String() + Path, cancel
+}
+
+func started(req *meshv1.InferenceRequest) *meshv1.InferenceEvent {
+	return &meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: req.RequestId, WorkerId: uuid.NewString(), WorkerHostname: "agent", ModelId: req.ModelId}}}
+}
+func text(s string) *meshv1.InferenceEvent {
+	return &meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_TextDelta{TextDelta: &meshv1.TextDelta{Text: s}}}
+}
+func completed(input, output int64) *meshv1.InferenceEvent {
+	return &meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_Completed{Completed: &meshv1.Completed{FinishReason: "stop", InputTokens: &input, OutputTokens: &output}}}
+}
+func send(out grpc.ServerStreamingServer[meshv1.InferenceEvent], events ...*meshv1.InferenceEvent) error {
+	for _, e := range events {
+		if err := out.Send(e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// answer replies "Red" to any valid request.
+func answer(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+	return send(out, started(req), text("Re"), text("d"), completed(10, 1))
+}
+
+const conversation = `{"model":"test-model","messages":[{"role":"system","content":"Answer in one word."},{"role":"user","content":"I chose red."},{"role":"assistant","content":"Understood."},{"role":"user","content":"Which color?"}],"max_completion_tokens":8`
+
+func post(t *testing.T, url, body string) *http.Response {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { response.Body.Close() })
+	return response
+}
+
+func decodeBody(t *testing.T, r *http.Response, v any) {
+	t.Helper()
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJSONCompletionCarriesMessagesInOrder(t *testing.T) {
+	requests := make(chan *meshv1.InferenceRequest, 1)
+	url, _ := serve(t, &controller{generate: func(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+		requests <- req
+		return answer(req, out)
+	}})
+	r := post(t, url, conversation+`}`)
+	got := <-requests
+	var body struct {
+		ID, Object, Model string
+		Created           int64
+		Choices           []struct {
+			Index        int
+			Message      struct{ Role, Content string }
+			FinishReason string `json:"finish_reason"`
+		}
+		Usage struct {
+			PromptTokens     int64 `json:"prompt_tokens"`
+			CompletionTokens int64 `json:"completion_tokens"`
+			TotalTokens      int64 `json:"total_tokens"`
+		}
+	}
+	decodeBody(t, r, &body)
+	id := r.Header.Get("X-Request-Id")
+	if r.StatusCode != http.StatusOK || r.Header.Get("Content-Type") != "application/json" || got.RequestId != id || body.ID != "chatcmpl-"+id {
+		t.Fatalf("status=%d type=%q id=%q request=%q body=%q", r.StatusCode, r.Header.Get("Content-Type"), id, got.RequestId, body.ID)
+	}
+	if body.Object != "chat.completion" || body.Model != model || body.Created == 0 || len(body.Choices) != 1 {
+		t.Fatalf("body = %+v", body)
+	}
+	if c := body.Choices[0]; c.Index != 0 || c.Message.Role != "assistant" || c.Message.Content != "Red" || c.FinishReason != "stop" {
+		t.Fatalf("choice = %+v", c)
+	}
+	if body.Usage.PromptTokens != 10 || body.Usage.CompletionTokens != 1 || body.Usage.TotalTokens != 11 {
+		t.Fatalf("usage = %+v", body.Usage)
+	}
+	want := []struct {
+		role    meshv1.ChatRole
+		content string
+	}{{meshv1.ChatRole_CHAT_ROLE_SYSTEM, "Answer in one word."}, {meshv1.ChatRole_CHAT_ROLE_USER, "I chose red."}, {meshv1.ChatRole_CHAT_ROLE_ASSISTANT, "Understood."}, {meshv1.ChatRole_CHAT_ROLE_USER, "Which color?"}}
+	if got.ModelId != model || got.MaxOutputTokens != 8 || len(got.Messages) != len(want) {
+		t.Fatalf("mesh request = %v", got)
+	}
+	for i, m := range got.Messages {
+		if m.Role != want[i].role || m.Content != want[i].content {
+			t.Fatalf("message %d = %v", i, m)
+		}
+	}
+}
+
+func TestDefaultsAndNullFields(t *testing.T) {
+	limits := make(chan int32, 1)
+	url, _ := serve(t, &controller{generate: func(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+		limits <- req.MaxOutputTokens
+		return answer(req, out)
+	}})
+	r := post(t, url, `{"model":"test-model","messages":[{"role":"user","content":"Hi"}],"max_completion_tokens":null,"stream":null}`)
+	if limit := <-limits; r.StatusCode != http.StatusOK || limit != defaultMaxTokens {
+		t.Fatalf("status=%d limit=%d", r.StatusCode, limit)
+	}
+}
+
+func TestStreamFrames(t *testing.T) {
+	url, _ := serve(t, &controller{generate: answer})
+	r := post(t, url, conversation+`,"stream":true}`)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := r.Header.Get("X-Request-Id")
+	frames := strings.SplitAfter(string(data), "\n\n")
+	if r.StatusCode != http.StatusOK || r.Header.Get("Content-Type") != "text/event-stream" || len(frames) != 6 || frames[5] != "" {
+		t.Fatalf("status=%d type=%q frames=%q", r.StatusCode, r.Header.Get("Content-Type"), frames)
+	}
+	var first struct{ Created int64 }
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(frames[0], "data: ")), &first); err != nil {
+		t.Fatal(err)
+	}
+	prefix := fmt.Sprintf(`data: {"id":"chatcmpl-%s","created":%d,"model":"test-model","object":"chat.completion.chunk","choices":[{"index":0,`, id, first.Created)
+	want := []string{
+		prefix + `"delta":{"role":"assistant"},"finish_reason":null}]}` + "\n\n",
+		prefix + `"delta":{"content":"Re"},"finish_reason":null}]}` + "\n\n",
+		prefix + `"delta":{"content":"d"},"finish_reason":null}]}` + "\n\n",
+		prefix + `"delta":{},"finish_reason":"stop"}]}` + "\n\n",
+		"data: [DONE]\n\n",
+	}
+	for i, w := range want {
+		if frames[i] != w {
+			t.Fatalf("frame %d = %q, want %q", i, frames[i], w)
+		}
+	}
+}
+
+func TestStreamFailureAfterDeltaHasNoDone(t *testing.T) {
+	url, _ := serve(t, &controller{generate: func(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+		if err := send(out, started(req), text("R")); err != nil {
+			return err
+		}
+		return status.Error(codes.Internal, "worker generation failed")
+	}})
+	r := post(t, url, conversation+`,"stream":true}`)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := strings.SplitAfter(string(data), "\n\n")
+	last := `data: {"error":{"type":"server_error","code":"upstream_error","message":"The Agent stream failed."}}` + "\n\n"
+	if r.StatusCode != http.StatusOK || len(frames) != 4 || frames[2] != last || strings.Contains(string(data), "[DONE]") {
+		t.Fatalf("status=%d frames=%q", r.StatusCode, frames)
+	}
+}
+
+// Errors before Started keep an HTTP status, also for streaming requests.
+func TestMeshErrorsBeforeStart(t *testing.T) {
+	for _, tc := range []struct {
+		code       codes.Code
+		httpStatus int
+		errorCode  string
+	}{
+		{codes.InvalidArgument, 400, "invalid_request"},
+		{codes.NotFound, 404, "model_not_found"},
+		{codes.ResourceExhausted, 429, "mesh_busy"},
+		{codes.Unavailable, 503, "mesh_unavailable"},
+		{codes.DeadlineExceeded, 504, "timeout"},
+		{codes.Internal, 500, "upstream_error"},
+	} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%v/%v", tc.code, stream), func(t *testing.T) {
+				url, _ := serve(t, &controller{generate: func(*meshv1.InferenceRequest, grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+					return status.Error(tc.code, "mesh detail")
+				}})
+				r := post(t, url, conversation+fmt.Sprintf(`,"stream":%v}`, stream))
+				var body struct {
+					Error struct{ Type, Code, Message string }
+				}
+				decodeBody(t, r, &body)
+				if r.StatusCode != tc.httpStatus || r.Header.Get("Content-Type") != "application/json" || body.Error.Code != tc.errorCode || body.Error.Message == "" || body.Error.Type == "" {
+					t.Fatalf("status=%d body=%+v", r.StatusCode, body)
+				}
+			})
+		}
+	}
+}
+
+// Malformed HTTP input never reaches the Controller.
+func TestInputErrors(t *testing.T) {
+	c := &controller{generate: answer}
+	url, _ := serve(t, c)
+	message := `"messages":[{"role":"user","content":"Hi"}]`
+	for name, tc := range map[string]struct {
+		method, path, body string
+		status             int
+	}{
+		"method":         {http.MethodGet, Path, "", 405},
+		"path":           {http.MethodPost, "/v1/completions", "{}", 404},
+		"unknown field":  {http.MethodPost, Path, `{"model":"test-model",` + message + `,"temperature":0}`, 400},
+		"extra value":    {http.MethodPost, Path, `{"model":"test-model",` + message + `} {}`, 400},
+		"not an object":  {http.MethodPost, Path, `[]`, 400},
+		"invalid UTF-8":  {http.MethodPost, Path, "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"\xff\"}]}", 400},
+		"content type":   {http.MethodPost, Path, `{"model":"test-model","messages":[{"role":"user","content":["Hi"]}]}`, 400},
+		"role":           {http.MethodPost, Path, `{"model":"test-model","messages":[{"role":"developer","content":"Hi"}]}`, 400},
+		"no messages":    {http.MethodPost, Path, `{"model":"test-model","messages":[]}`, 400},
+		"last assistant": {http.MethodPost, Path, `{"model":"test-model","messages":[{"role":"assistant","content":"Hi"}]}`, 400},
+		"tokens":         {http.MethodPost, Path, `{"model":"test-model",` + message + `,"max_completion_tokens":4294967297}`, 400},
+		"too large":      {http.MethodPost, Path, `{"model":"test-model",` + message + `,"x":"` + strings.Repeat("x", maxBodyBytes) + `"}`, 413},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			base := strings.TrimSuffix(url, Path)
+			req, err := http.NewRequestWithContext(ctx, tc.method, base+tc.path, strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Body.Close()
+			var body struct {
+				Error struct{ Type, Code, Message string }
+			}
+			decodeBody(t, r, &body)
+			if r.StatusCode != tc.status || body.Error.Message == "" {
+				t.Fatalf("status=%d body=%+v", r.StatusCode, body)
+			}
+		})
+	}
+	if c.calls.Load() != 0 {
+		t.Fatalf("controller calls = %d", c.calls.Load())
+	}
+}
+
+// A client disconnect and API shutdown each cancel the mesh request.
+func TestCancellationReachesController(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		t.Run(fmt.Sprint("shutdown=", shutdown), func(t *testing.T) {
+			canceled := make(chan struct{})
+			url, stop := serve(t, &controller{generate: func(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+				if err := send(out, started(req)); err != nil {
+					return err
+				}
+				<-out.Context().Done()
+				close(canceled)
+				return out.Context().Err()
+			}})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(conversation+`,"stream":true}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Body.Close()
+			if line, err := bufio.NewReader(r.Body).ReadString('\n'); err != nil || !strings.Contains(line, `"role":"assistant"`) {
+				t.Fatalf("first frame = %q, %v", line, err)
+			}
+			if shutdown {
+				stop()
+			} else {
+				cancel()
+			}
+			select {
+			case <-canceled:
+			case <-time.After(10 * time.Second):
+				t.Fatal("mesh request was not canceled")
+			}
+		})
+	}
+}

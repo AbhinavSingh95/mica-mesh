@@ -21,7 +21,6 @@ const (
 	generationBudget = 300 * time.Second
 	idleBudget       = 2 * time.Second
 	idlePollInterval = 25 * time.Millisecond
-	maxPromptBytes   = 16 * 1024
 	maxDeltaBytes    = 4096
 )
 
@@ -72,20 +71,29 @@ func (r *Runtime) Generate(ctx context.Context, req mesh.Request, emit func(mesh
 		}
 		r.mu.Unlock()
 	}()
-	if len(req.Prompt) == 0 || len(req.Prompt) > maxPromptBytes || !utf8.ValidString(req.Prompt) || req.MaxOutputTokens < 1 || req.MaxOutputTokens > 512 || req.ModelID != model.ID {
-		return fmt.Errorf("invalid prompt, output limit or model: %w", mesh.ErrInvalidInput)
+	if err = mesh.ValidateMessages(req.Messages); err != nil {
+		return fmt.Errorf("invalid messages: %w: %w", err, mesh.ErrInvalidInput)
+	}
+	if req.MaxOutputTokens < 1 || req.MaxOutputTokens > 512 || req.ModelID != model.ID {
+		return fmt.Errorf("invalid output limit or model: %w", mesh.ErrInvalidInput)
 	}
 	type message struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
+		Role    mesh.Role `json:"role"`
+		Content string    `json:"content"`
+	}
+	messages := make([]message, len(req.Messages))
+	for i, m := range req.Messages {
+		messages[i] = message{m.Role, m.Content}
 	}
 	var template struct {
 		Prompt *string `json:"prompt"`
 	}
+	// The pinned template renders the supplied order unchanged. Without a system
+	// message, the model template may insert its own default system text.
 	body, _ := json.Marshal(struct {
 		Messages            []message `json:"messages"`
 		AddGenerationPrompt bool      `json:"add_generation_prompt"`
-	}{[]message{{"system", "You are a helpful assistant."}, {"user", req.Prompt}}, true})
+	}{messages, true})
 	control, cancelControl := context.WithTimeout(ctx, controlBudget)
 	err = r.requestJSON(control, http.MethodPost, "/apply-template", body, &template)
 	cancelControl()

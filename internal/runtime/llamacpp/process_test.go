@@ -75,7 +75,7 @@ func setup(t *testing.T) *fixture {
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
 	listener.Close()
-	f := &fixture{cfg: mesh.Config{BinaryPath: binary, ModelPath: model, Backend: "cpu", Port: port, Model: mesh.Model{ID: "test-model", SHA256: hex.EncodeToString(sum[:]), ContextTokens: 2048}}, launched: make(chan launch, 1), healthCalled: make(chan struct{}, 32), warmupCalled: make(chan struct{}, 1), warmupStatus: 200, tokenCount: 10}
+	f := &fixture{cfg: mesh.Config{BinaryPath: binary, ModelPath: model, Port: port, Model: mesh.Model{ID: "test-model", SHA256: hex.EncodeToString(sum[:]), ContextTokens: 2048}}, launched: make(chan launch, 1), healthCalled: make(chan struct{}, 32), warmupCalled: make(chan struct{}, 1), warmupStatus: 200, tokenCount: 10}
 	f.checkEntered = make(chan int, 1)
 	f.checkRelease = make(chan struct{})
 	f.checkExited = make(chan struct{})
@@ -342,7 +342,7 @@ func TestPathsWithSpaces(t *testing.T) {
 	r := running(t, f)
 	ready(t, r)
 	l := receive(t, f.launched)
-	for k, v := range map[string]string{"--model": f.cfg.ModelPath, "--host": "127.0.0.1", "--parallel": "1", "--ctx-size": "2048", "--fit": "off", "--sleep-idle-seconds": "-1", "--device": "none", "--gpu-layers": "0", "--offline": "true", "--no-context-shift": "true", "--slots": "true", "--jinja": "true", "--warmup": "true", "--no-ui": "true"} {
+	for k, v := range map[string]string{"--model": f.cfg.ModelPath, "--host": "127.0.0.1", "--parallel": "1", "--ctx-size": "2048", "--fit": "off", "--sleep-idle-seconds": "-1", "--device": "MTL0", "--gpu-layers": "all", "--offline": "true", "--no-context-shift": "true", "--slots": "true", "--jinja": "true", "--warmup": "true", "--no-ui": "true"} {
 		if l.Args[k] != v {
 			t.Errorf("%s=%q; want %q", k, l.Args[k], v)
 		}
@@ -353,7 +353,7 @@ func TestPathsWithSpaces(t *testing.T) {
 		}
 	}
 	c := r.Capabilities()
-	if c.Model != f.cfg.Model || c.Capacity != 1 || c.RuntimeVersion != "0.5.0" || c.Backend != "cpu" {
+	if c.Model != f.cfg.Model || c.Capacity != 1 || c.RuntimeVersion != "0.5.0" {
 		t.Fatalf("capabilities = %+v", c)
 	}
 }
@@ -472,16 +472,6 @@ func TestRepeatedStartDoesNotOrphanChild(t *testing.T) {
 	}
 	ready(t, r)
 }
-func TestMetalSelectsExplicitDevice(t *testing.T) {
-	f := setup(t)
-	f.cfg.Backend = "metal"
-	r := running(t, f)
-	ready(t, r)
-	l := receive(t, f.launched)
-	if l.Args["--device"] != "MTL0" || l.Args["--gpu-layers"] != "all" {
-		t.Fatalf("metal configuration = %+v", l.Args)
-	}
-}
 func TestHealthReportsLiveSlotActivity(t *testing.T) {
 	f := setup(t)
 	r := running(t, f)
@@ -521,7 +511,7 @@ func TestCanceledStartDoesNotLaunch(t *testing.T) {
 func TestInvalidConfigurationNeverLaunches(t *testing.T) {
 	f := setup(t)
 	original := f.cfg
-	for name, mutate := range map[string]func(*mesh.Config){"relative binary": func(c *mesh.Config) { c.BinaryPath = "relative" }, "relative model": func(c *mesh.Config) { c.ModelPath = "relative" }, "backend": func(c *mesh.Config) { c.Backend = "auto" }, "port": func(c *mesh.Config) { c.Port = 0 }, "digest": func(c *mesh.Config) { c.Model.SHA256 = "xx" }, "context": func(c *mesh.Config) { c.Model.ContextTokens = 0 }} {
+	for name, mutate := range map[string]func(*mesh.Config){"relative binary": func(c *mesh.Config) { c.BinaryPath = "relative" }, "relative model": func(c *mesh.Config) { c.ModelPath = "relative" }, "port": func(c *mesh.Config) { c.Port = 0 }, "digest": func(c *mesh.Config) { c.Model.SHA256 = "xx" }, "context": func(c *mesh.Config) { c.Model.ContextTokens = 0 }} {
 		t.Run(name, func(t *testing.T) {
 			cfg := original
 			mutate(&cfg)
@@ -639,9 +629,6 @@ func TestStartupChecksUseStartupBudget(t *testing.T) {
 	for _, flag := range []string{"--version", "--list-devices"} {
 		t.Run(flag, func(t *testing.T) {
 			f := setup(t)
-			if flag == "--list-devices" {
-				f.cfg.Backend = "metal"
-			}
 			t.Setenv("MICA_TEST_CHECK_GATE", flag)
 			r := New()
 			ctx, cancel := context.WithCancel(bound(t))

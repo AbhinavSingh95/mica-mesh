@@ -42,11 +42,9 @@ func TestExplicitEmptyPathDoesNotUseManagedDefault(t *testing.T) {
 func TestManualPathsWorkWithoutReceipt(t *testing.T) {
 	cfg := config.Default()
 	cfg.RuntimeBinary, cfg.ModelPath = "/manual/server", "/manual/model"
-	for _, backend := range []bool{false, true} {
-		got, _, err := ResolveManaged(context.Background(), cfg, config.AssetFields{RuntimeBinary: true, ModelPath: true, Backend: backend}, Layout{})
-		if err != nil || got != cfg {
-			t.Fatalf("manual config = %+v, err = %v", got, err)
-		}
+	got, _, err := ResolveManaged(context.Background(), cfg, config.AssetFields{RuntimeBinary: true, ModelPath: true}, Layout{})
+	if err != nil || got != cfg {
+		t.Fatalf("manual config = %+v, err = %v", got, err)
 	}
 }
 
@@ -54,12 +52,11 @@ func TestManagedPathsFillOnlyOmittedSettings(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		fields config.AssetFields
-	}{{"all", config.AssetFields{}}, {"manual_runtime", config.AssetFields{RuntimeBinary: true}}, {"manual_model", config.AssetFields{ModelPath: true}}, {"explicit_backend", config.AssetFields{Backend: true}}} {
+	}{{"all", config.AssetFields{}}, {"manual_runtime", config.AssetFields{RuntimeBinary: true}}, {"manual_model", config.AssetFields{ModelPath: true}}} {
 		t.Run(test.name, func(t *testing.T) {
 			fields := test.fields
 			m, receipt := writePinnedInstallation(t)
 			cfg := config.Default()
-			cfg.Backend = m.release.Backend
 			if fields.RuntimeBinary {
 				cfg.RuntimeBinary = "/manual/server"
 			}
@@ -82,7 +79,7 @@ func TestManagedPathsFillOnlyOmittedSettings(t *testing.T) {
 			if fields.ModelPath {
 				wantModel = "/manual/model"
 			}
-			if got.RuntimeBinary != wantRuntime || got.ModelPath != wantModel || got.Backend != m.release.Backend || got.ModelDescriptor != cfg.ModelDescriptor {
+			if got.RuntimeBinary != wantRuntime || got.ModelPath != wantModel || got.ModelDescriptor != cfg.ModelDescriptor {
 				t.Fatalf("config = %+v", got)
 			}
 			after, err := os.ReadFile(receipt)
@@ -91,25 +88,6 @@ func TestManagedPathsFillOnlyOmittedSettings(t *testing.T) {
 			}
 			requireAbsent(t, filepath.Join(m.layout.DataRoot, "setup.lock"))
 		})
-	}
-}
-
-func TestExplicitBackendNeedsMatchingRuntime(t *testing.T) {
-	m, _ := writePinnedInstallation(t)
-	cfg := config.Default()
-	cfg.Backend = "cpu"
-	if m.release.Backend == "cpu" {
-		cfg.Backend = "metal"
-	}
-	_, _, err := ResolveManaged(context.Background(), cfg, config.AssetFields{Backend: true}, m.layout)
-	var unavailable *ErrNotPrepared
-	if !errors.As(err, &unavailable) {
-		t.Fatalf("unmatched runtime = %v", err)
-	}
-	cfg.RuntimeBinary = "/manual/server"
-	got, _, err := ResolveManaged(context.Background(), cfg, config.AssetFields{RuntimeBinary: true, Backend: true}, m.layout)
-	if err != nil || got.Backend != cfg.Backend || got.RuntimeBinary != cfg.RuntimeBinary || got.ModelPath == "" {
-		t.Fatalf("manual backend = %+v, %v", got, err)
 	}
 }
 

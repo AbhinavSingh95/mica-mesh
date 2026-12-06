@@ -4,13 +4,15 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
+	"unicode/utf8"
 )
 
 // Config describes one local runtime instance. Paths are absolute; Port is loopback HTTP.
 type Config struct {
-	BinaryPath, ModelPath, Backend string
-	Port                           int
-	Model                          Model
+	BinaryPath, ModelPath string
+	Port                  int
+	Model                 Model
 }
 
 // Model identifies the configured artifact and its total input/output context budget.
@@ -20,10 +22,58 @@ type Model struct {
 	ContextTokens int    `json:"context_tokens"`
 }
 
-// Request is one validated user turn. Template/context validation remains runtime-owned.
+// Role names a chat message author. The values match the model chat template.
+type Role string
+
+const (
+	RoleSystem    Role = "system"
+	RoleUser      Role = "user"
+	RoleAssistant Role = "assistant"
+)
+
+// Message is one application-supplied message. The mesh does not store it.
+type Message struct {
+	Role    Role
+	Content string
+}
+
+// Request input limits. They bound the untemplated text; the runtime checks the
+// templated token count against the model context separately.
+const (
+	MaxMessages   = 64
+	MaxInputBytes = 16 * 1024
+)
+
+// Request is one validated inference. Template/context validation remains runtime-owned.
 type Request struct {
-	ID, ModelID, Prompt string
-	MaxOutputTokens     int
+	ID, ModelID     string
+	Messages        []Message
+	MaxOutputTokens int
+}
+
+// ValidateMessages checks the application-supplied conversation. The pinned
+// chat template accepts any role order; the last message must come from the
+// user so the reply answers it. Content is non-empty UTF-8 within
+// MaxInputBytes. The error text is safe to show to the caller; callers add
+// classification.
+func ValidateMessages(messages []Message) error {
+	if len(messages) == 0 || len(messages) > MaxMessages {
+		return fmt.Errorf("messages must contain 1 to %d items", MaxMessages)
+	}
+	if messages[len(messages)-1].Role != RoleUser {
+		return errors.New("the last message must have the user role")
+	}
+	size := 0
+	for _, m := range messages {
+		size += len(m.Content)
+		if m.Content == "" || !utf8.ValidString(m.Content) {
+			return errors.New("message content must be non-empty UTF-8 text")
+		}
+	}
+	if size > MaxInputBytes {
+		return errors.New("message content must total at most 16 KiB")
+	}
+	return nil
 }
 
 // State describes runtime readiness independently of mesh membership and capacity.
@@ -44,9 +94,9 @@ type Health struct {
 
 // Capabilities describes the loaded runtime; the MVP capacity is one.
 type Capabilities struct {
-	Model                   Model
-	RuntimeVersion, Backend string
-	Capacity                int
+	Model          Model
+	RuntimeVersion string
+	Capacity       int
 }
 
 // EventKind identifies the ordered runtime stream payload.

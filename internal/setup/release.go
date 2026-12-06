@@ -15,7 +15,6 @@ import (
 	"os"
 	"path"
 	"regexp"
-	"runtime"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -98,7 +97,7 @@ func LoadRelease(ctx context.Context, root string) (release Release, err error) 
 		return Release{}, fmt.Errorf("check release inventory: %w; reinstall the native package", err)
 	}
 	for _, entry := range release.Files {
-		if err := verifyFile(ctx, fd, entry, release.Architecture); err != nil {
+		if err := verifyFile(ctx, fd, entry); err != nil {
 			return Release{}, fmt.Errorf("verify release file %q: %w; reinstall the native package", entry.Path, err)
 		}
 	}
@@ -136,14 +135,10 @@ func validateRelease(r Release) error {
 			return errors.New("invalid product version")
 		}
 	}
-	if r.Architecture != runtime.GOARCH || (r.Architecture != "arm64" && r.Architecture != "amd64") {
-		return errors.New("package architecture differs from the native process")
+	if r.Architecture != "arm64" {
+		return errors.New("package architecture is not Apple silicon")
 	}
-	backend := "cpu"
-	if r.Architecture == "arm64" {
-		backend = "metal"
-	}
-	if r.Backend != backend || r.RuntimeVersion != "0.5.0" || r.RuntimeCommit != runtimeCommit {
+	if r.Backend != "metal" || r.RuntimeVersion != "0.5.0" || r.RuntimeCommit != runtimeCommit {
 		return errors.New("runtime identity or native backend differs from the pinned build")
 	}
 	// The pinned build is static and embeds Metal. Its only runtime file is the
@@ -345,7 +340,7 @@ func checkInventory(ctx context.Context, directory *os.File, prefix string, list
 	return nil
 }
 
-func verifyFile(ctx context.Context, rootFD int, entry ReleaseFile, arch string) (err error) {
+func verifyFile(ctx context.Context, rootFD int, entry ReleaseFile) (err error) {
 	file, err := openRegular(rootFD, entry.Path)
 	if err != nil {
 		return err
@@ -362,7 +357,7 @@ func verifyFile(ctx context.Context, rootFD int, entry ReleaseFile, arch string)
 		if info.Mode()&0111 == 0 {
 			return errors.New("binary is not executable")
 		}
-		if err := verifyNative(file, info.Size(), arch, entry.Purpose == "runtime" && arch == "arm64"); err != nil {
+		if err := verifyNative(file, info.Size(), entry.Purpose == "runtime"); err != nil {
 			return err
 		}
 	}
@@ -392,7 +387,7 @@ func verifyFile(ctx context.Context, rootFD int, entry ReleaseFile, arch string)
 // Read only the load commands needed for the pinned static payload. A general
 // Mach-O parser also loads command-selected symbol tables; these are unnecessary
 // for release verification and could allocate beyond the manifest input bound.
-func verifyNative(file *os.File, size int64, arch string, metal bool) error {
+func verifyNative(file *os.File, size int64, metal bool) error {
 	var header [32]byte
 	if _, err := file.ReadAt(header[:], 0); err != nil {
 		return err
@@ -401,11 +396,7 @@ func verifyNative(file *os.File, size int64, arch string, metal bool) error {
 	if order.Uint32(header[:4]) != macho.Magic64 {
 		return errors.New("binary is not native 64-bit Mach-O")
 	}
-	cpu := uint32(macho.CpuAmd64)
-	if arch == "arm64" {
-		cpu = uint32(macho.CpuArm64)
-	}
-	if order.Uint32(header[4:8]) != cpu || order.Uint32(header[12:16]) != uint32(macho.TypeExec) {
+	if order.Uint32(header[4:8]) != uint32(macho.CpuArm64) || order.Uint32(header[12:16]) != uint32(macho.TypeExec) {
 		return errors.New("binary architecture or executable type differs from package")
 	}
 	count := order.Uint32(header[16:20])

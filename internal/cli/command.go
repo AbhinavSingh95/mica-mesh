@@ -56,10 +56,10 @@ func parse(args []string) (command, error) {
 	f.StringVar(&values.ControllerAddress, "controller-address", values.ControllerAddress, "controller HOST:PORT")
 	f.StringVar(&values.ControllerListen, "controller-listen", values.ControllerListen, "controller bind address")
 	f.StringVar(&values.WorkerListen, "worker-listen", values.WorkerListen, "worker bind address")
+	f.StringVar(&values.HTTPListen, "http-listen", values.HTTPListen, "Controller application API address")
 	f.StringVar(&values.AdvertiseAddress, "advertise-address", values.AdvertiseAddress, "local IPv4 address")
 	f.StringVar(&values.RuntimeBinary, "runtime-binary", values.RuntimeBinary, "absolute llama-server path")
 	f.StringVar(&values.ModelPath, "model-path", values.ModelPath, "absolute GGUF path")
-	f.StringVar(&values.Backend, "backend", values.Backend, "cpu or metal")
 	f.StringVar(&values.Model, "model", values.Model, "model ID")
 	f.IntVar(&values.RuntimePort, "runtime-port", values.RuntimePort, "loopback runtime port")
 	f.IntVar(&values.MaxOutputTokens, "max-output-tokens", values.MaxOutputTokens, "output limit")
@@ -139,6 +139,8 @@ func parse(args []string) (command, error) {
 			cfg.ControllerListen = values.ControllerListen
 		case "worker-listen":
 			cfg.WorkerListen = values.WorkerListen
+		case "http-listen":
+			cfg.HTTPListen = values.HTTPListen
 		case "advertise-address":
 			cfg.AdvertiseAddress = values.AdvertiseAddress
 		case "runtime-binary":
@@ -147,9 +149,6 @@ func parse(args []string) (command, error) {
 		case "model-path":
 			loaded.Assets.ModelPath = true
 			cfg.ModelPath = values.ModelPath
-		case "backend":
-			loaded.Assets.Backend = true
-			cfg.Backend = values.Backend
 		case "model":
 			cfg.Model = values.Model
 		case "runtime-port":
@@ -222,8 +221,8 @@ func runInference(ctx context.Context, cfg config.Config, prompt string, stdout,
 			finalDiagnostic(ctx, stderr, "request_id=%s time_to_first_text=%s duration=%s error=%v\n", id, firstText, time.Since(begin), err)
 		}
 	}()
-	req := &meshv1.InferenceRequest{RequestId: id, ModelId: cfg.Model, Prompt: prompt, MaxOutputTokens: int32(cfg.MaxOutputTokens)}
-	if err := protocol.ValidateRequest(req, cfg.Model); err != nil {
+	req := client.PromptRequest(id, cfg.Model, prompt, cfg.MaxOutputTokens)
+	if _, err := protocol.ValidateRequest(req, cfg.Model); err != nil {
 		return err
 	}
 	target, err := resolve(ctx)
@@ -337,7 +336,7 @@ func clusterStatusWithResolver(ctx context.Context, stdout io.Writer, resolve fu
 		default:
 			state = meshv1.WorkerState_WORKER_STATE_UNAVAILABLE
 		}
-		if _, err := fmt.Fprintf(stdout, "worker_id=%q %s endpoint=%q state=%s runtime_state=%s active=%t active_request_id=%q reserved_request_id=%q capacity=%d model_id=%q backend=%q runtime_version=%q heartbeat_age_ms=%d error=%q\n", row.GetWorkerId(), hardwareStatus(row.GetHardware()), row.GetEndpoint(), state, row.GetReport().GetRuntimeState(), row.GetReport().GetActive(), row.GetReport().GetActiveRequestId(), row.GetReservedRequestId(), row.GetCapacity(), row.GetModel().GetId(), row.GetBackend(), row.GetRuntimeVersion(), row.GetHeartbeatAgeMilliseconds(), row.GetLastError()); err != nil {
+		if _, err := fmt.Fprintf(stdout, "worker_id=%q %s endpoint=%q state=%s runtime_state=%s active=%t active_request_id=%q reserved_request_id=%q capacity=%d model_id=%q runtime_version=%q heartbeat_age_ms=%d error=%q\n", row.GetWorkerId(), hardwareStatus(row.GetHardware()), row.GetEndpoint(), state, row.GetReport().GetRuntimeState(), row.GetReport().GetActive(), row.GetReport().GetActiveRequestId(), row.GetReservedRequestId(), row.GetCapacity(), row.GetModel().GetId(), row.GetRuntimeVersion(), row.GetHeartbeatAgeMilliseconds(), row.GetLastError()); err != nil {
 			return err
 		}
 	}

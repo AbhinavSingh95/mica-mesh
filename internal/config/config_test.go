@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -78,13 +77,9 @@ func configFile(t *testing.T, contents string) string {
 // Defaults protect omitted fields in every command and keep the model identity shared.
 func TestDefaults(t *testing.T) {
 	got := config.Default()
-	backend := "cpu"
-	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
-		backend = "metal"
-	}
 	want := config.Config{
-		ControllerListen: "0.0.0.0:50051", WorkerListen: "0.0.0.0:50052",
-		RuntimePort: 8080, Backend: backend, Model: "qwen2.5-0.5b-instruct-q4_k_m",
+		ControllerListen: "0.0.0.0:50051", WorkerListen: "0.0.0.0:50052", HTTPListen: "127.0.0.1:8081",
+		RuntimePort: 8080, Model: "qwen2.5-0.5b-instruct-q4_k_m",
 		MaxOutputTokens: 128, Timeout: 300 * time.Second,
 		ModelDescriptor: meshruntime.Model{ID: "qwen2.5-0.5b-instruct-q4_k_m", SHA256: "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db", ContextTokens: 2048},
 	}
@@ -100,7 +95,7 @@ func TestDefaults(t *testing.T) {
 func TestStrictConfig(t *testing.T) {
 	syntaxCases := []string{
 		`{"unknown":1}`, `{"model_descriptor":{"unknown":1}}`, `{"timeout":300}`,
-		`{"runtime_port":"8080"}`, `{"max_output_tokens":1.5}`, `{"backend":null}`,
+		`{"runtime_port":"8080"}`, `{"max_output_tokens":1.5}`, `{"model":null}`, `{"backend":"metal"}`,
 		`{"model_descriptor":null}`, `{"model_descriptor":{"context_tokens":null}}`,
 		`{"MODEL_DESCRIPTOR":{"context_tokens":null}}`,
 		`{"model_descriptor":{"context_tokens":null},"model_descriptor":{}}`,
@@ -120,7 +115,7 @@ func TestStrictConfig(t *testing.T) {
 	for _, contents := range []string{
 		`{"model_descriptor":{"sha256":"bad"}}`, `{"model_descriptor":{"sha256":"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"}}`,
 		`{"runtime_port":0}`, `{"runtime_port":65536}`, `{"controller_listen":"0.0.0.0:0"}`,
-		`{"worker_listen":"0.0.0.0:65536"}`, `{"controller_address":"host"}`, `{"backend":"cuda"}`,
+		`{"worker_listen":"0.0.0.0:65536"}`, `{"http_listen":"127.0.0.1"}`, `{"controller_address":"host"}`,
 		`{"max_output_tokens":0}`, `{"max_output_tokens":513}`, `{"timeout":"301s"}`, `{"timeout":"0s"}`,
 		`{"advertise_address":"0.0.0.0"}`, `{"advertise_address":"::1"}`, `{"model_descriptor":{"context_tokens":0}}`,
 		`{"model_descriptor":{"id":""}}`, `{"model":""}`,
@@ -149,7 +144,7 @@ func TestStrictConfig(t *testing.T) {
 
 // Only explicitly visited CLI flags replace file values; Load preserves zero for validation.
 func TestConfigPrecedence(t *testing.T) {
-	cfg, err := config.Load(configFile(t, `{"controller_address":"mesh.local:6000","runtime_port":9000,"max_output_tokens":0,"timeout":"10s","backend":"cpu","model_descriptor":{"context_tokens":4096}}`), true)
+	cfg, err := config.Load(configFile(t, `{"controller_address":"mesh.local:6000","runtime_port":9000,"max_output_tokens":0,"timeout":"10s","model_descriptor":{"context_tokens":4096}}`), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +211,7 @@ func TestConfigSize(t *testing.T) {
 }
 
 func TestAssetFieldPresence(t *testing.T) {
-	for _, key := range []string{"runtime_binary", "RUNTIME_BINARY", "Runtime_Binary", "model_path", "MODEL_PATH", "backend", "BACKEND"} {
+	for _, key := range []string{"runtime_binary", "RUNTIME_BINARY", "Runtime_Binary", "model_path", "MODEL_PATH"} {
 		t.Run(key, func(t *testing.T) {
 			loaded, err := config.Load(configFile(t, `{"`+key+`":""}`), true)
 			if err != nil {
@@ -228,16 +223,14 @@ func TestAssetFieldPresence(t *testing.T) {
 				want.RuntimeBinary = true
 			case "model_path":
 				want.ModelPath = true
-			case "backend":
-				want.Backend = true
 			}
 			if loaded.Assets != want {
 				t.Fatalf("presence = %+v, want %+v", loaded.Assets, want)
 			}
 		})
 	}
-	loaded, err := config.Load(configFile(t, `{"runtime_binary":"/manual","runtime_binary":"","model_descriptor":{"id":"backend"}}`), true)
-	if err != nil || !loaded.Assets.RuntimeBinary || loaded.Assets.Backend || loaded.Config.RuntimeBinary != "" {
+	loaded, err := config.Load(configFile(t, `{"runtime_binary":"/manual","runtime_binary":"","model_descriptor":{"id":"model_path"}}`), true)
+	if err != nil || !loaded.Assets.RuntimeBinary || loaded.Assets.ModelPath || loaded.Config.RuntimeBinary != "" {
 		t.Fatalf("loaded = %+v, err = %v", loaded, err)
 	}
 }

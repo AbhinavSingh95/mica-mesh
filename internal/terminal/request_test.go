@@ -104,7 +104,7 @@ func TestRequestCancelKeepsBothRolesRunning(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	workerDone := make(chan error, 1)
 	id := uuid.NewString()
-	svc := worker.New(id, meshruntime.Config{Model: cfg.ModelDescriptor, Backend: "cpu"}, &meshv1.HardwareInfo{Hostname: "Test Agent"}, rt)
+	svc := worker.New(id, meshruntime.Config{Model: cfg.ModelDescriptor}, &meshv1.HardwareInfo{Hostname: "Test Agent"}, rt)
 	go func() { workerDone <- svc.RunRuntime(ctx) }()
 	var cleanupOnce, deltaOnce sync.Once
 	t.Cleanup(func() {
@@ -124,7 +124,7 @@ func TestRequestCancelKeepsBothRolesRunning(t *testing.T) {
 	workerStreamDone := make(chan struct{}, 1)
 	workerAddress, _ := serveTest(t, func(g *grpc.Server) { meshv1.RegisterWorkerServiceServer(g, svc) }, workerStreamDone)
 	reg := controller.NewRegistry(cfg.ModelDescriptor)
-	if err := reg.Register(&meshv1.RegisterWorkerRequest{WorkerId: id, Endpoint: workerAddress, ProtocolMajor: protocol.Major, Hardware: &meshv1.HardwareInfo{Hostname: "Test Agent"}, RuntimeVersion: "fake", Backend: "cpu", Model: &meshv1.ModelDescriptor{Id: cfg.Model, Sha256: cfg.ModelDescriptor.SHA256, ContextTokens: 2048}, Capacity: 1, Report: svc.Report()}, time.Now()); err != nil {
+	if err := reg.Register(&meshv1.RegisterWorkerRequest{WorkerId: id, Endpoint: workerAddress, ProtocolMajor: protocol.Major, Hardware: &meshv1.HardwareInfo{Hostname: "Test Agent"}, RuntimeVersion: "fake", Model: &meshv1.ModelDescriptor{Id: cfg.Model, Sha256: cfg.ModelDescriptor.SHA256, ContextTokens: 2048}, Capacity: 1, Report: svc.Report()}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	probe, _ := reg.ProbeTarget(id)

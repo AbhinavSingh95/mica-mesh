@@ -26,7 +26,6 @@ func TestBundledRuntimeWithManualModelNeedsNoManagedData(t *testing.T) {
 	}
 	want := cfg
 	want.RuntimeBinary = filepath.Join(root, "runtime", release.Architecture, "llama-server")
-	want.Backend = release.Backend
 	if got != want {
 		t.Fatalf("resolved config = %+v, want %+v", got, want)
 	}
@@ -39,17 +38,8 @@ func TestBundledRuntimeWithManualModelChecksCompatibility(t *testing.T) {
 	layout := Layout{ReleaseRoot: root, DataRoot: filepath.Join(canonicalTempDir(t), "unused")}
 	cfg := config.Default()
 	cfg.ModelPath = "/manual/model.gguf"
-	fields := config.AssetFields{ModelPath: true, Backend: true}
-	if release.Backend == "metal" {
-		cfg.Backend = "cpu"
-	} else {
-		cfg.Backend = "metal"
-	}
+	fields := config.AssetFields{ModelPath: true}
 	var unavailable *ErrNotPrepared
-	if _, _, err := ResolveManaged(context.Background(), cfg, fields, layout); !errors.As(err, &unavailable) || errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("incompatible packaged backend: %v", err)
-	}
-	cfg.Backend = release.Backend
 	cfg.ModelDescriptor.ContextTokens++
 	if _, _, err := ResolveManaged(context.Background(), cfg, fields, layout); !errors.As(err, &unavailable) || errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unpinned descriptor: %v", err)

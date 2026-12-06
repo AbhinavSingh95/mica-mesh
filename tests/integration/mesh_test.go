@@ -193,7 +193,7 @@ func (f *fixture) worker(rt *runtimeControl) *workerProcess {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(f.ctx)
 	w := &workerProcess{id: uuid.NewString(), rt: rt, cancel: cancel, done: make(chan error, 1)}
-	w.svc = worker.New(w.id, mesh.Config{Backend: "cpu", Model: model}, &meshv1.HardwareInfo{Hostname: w.id}, rt)
+	w.svc = worker.New(w.id, mesh.Config{Model: model}, &meshv1.HardwareInfo{Hostname: w.id}, rt)
 	w.rpc = f.server("", func(g *grpc.Server) { meshv1.RegisterWorkerServiceServer(g, w.svc) })
 	f.workers = append(f.workers, w)
 	go func() { w.done <- w.svc.RunRuntime(ctx) }()
@@ -265,7 +265,7 @@ func (f *fixture) register(c *controllerProcess, w *workerProcess) {
 	f.t.Helper()
 	rpc, cancel := context.WithTimeout(f.ctx, 2*time.Second)
 	defer cancel()
-	_, err := c.client.RegisterWorker(rpc, &meshv1.RegisterWorkerRequest{WorkerId: w.id, Endpoint: w.rpc.address, ProtocolMajor: protocol.Major, Hardware: &meshv1.HardwareInfo{Hostname: w.id}, RuntimeVersion: "fake", Backend: "cpu", Model: &meshv1.ModelDescriptor{Id: model.ID, Sha256: model.SHA256, ContextTokens: 2048}, Capacity: 1, Report: w.svc.Report()})
+	_, err := c.client.RegisterWorker(rpc, &meshv1.RegisterWorkerRequest{WorkerId: w.id, Endpoint: w.rpc.address, ProtocolMajor: protocol.Major, Hardware: &meshv1.HardwareInfo{Hostname: w.id}, RuntimeVersion: "fake", Model: &meshv1.ModelDescriptor{Id: model.ID, Sha256: model.SHA256, ContextTokens: 2048}, Capacity: 1, Report: w.svc.Report()})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func (f *fixture) signal(ch <-chan struct{}) {
 	}
 }
 func request() *meshv1.InferenceRequest {
-	return &meshv1.InferenceRequest{RequestId: uuid.NewString(), ModelId: model.ID, Prompt: "hello", MaxOutputTokens: 128}
+	return &meshv1.InferenceRequest{RequestId: uuid.NewString(), ModelId: model.ID, Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "hello"}}, MaxOutputTokens: 128}
 }
 func (f *fixture) infer(c *controllerProcess, ctx context.Context, req *meshv1.InferenceRequest) grpc.ServerStreamingClient[meshv1.InferenceEvent] {
 	f.t.Helper()

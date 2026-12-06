@@ -147,11 +147,11 @@ const commandOptions = `Options:
   --config PATH                 JSON config (default ~/.config/mica-mesh/config.json)
   --controller-listen HOST:PORT  Controller listener (default 0.0.0.0:50051)
   --worker-listen HOST:PORT      Agent listener (default 0.0.0.0:50052)
+  --http-listen HOST:PORT        Controller application API (default 127.0.0.1:8081)
   --advertise-address IPv4       Local LAN IPv4 address override
   --runtime-binary PATH          Absolute prepared llama-server path
   --model-path PATH              Absolute prepared GGUF path
   --runtime-port PORT            Loopback runtime port (default 8080)
-  --backend cpu|metal            Native runtime backend
   --model ID                    Requested model ID
   --max-output-tokens N          1–512 (default 128)
   --timeout DURATION             Total run budget (default/maximum 300s)

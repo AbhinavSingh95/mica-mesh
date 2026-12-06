@@ -20,7 +20,7 @@ import (
 
 // Installation contains derived paths to prepared files. Preparation does not
 // prove runtime readiness; the Agent verifies readiness when it starts.
-type Installation struct{ RuntimeBinary, ModelPath, Backend, Version string }
+type Installation struct{ RuntimeBinary, ModelPath, Version string }
 
 // Phase describes the current setup operation.
 type Phase string
@@ -100,7 +100,7 @@ func New(layout Layout, release Release, client *http.Client) *Manager {
 }
 
 func installation(layout Layout, release Release, model modelDescriptor) Installation {
-	return Installation{RuntimeBinary: filepath.Join(layout.ReleaseRoot, "runtime", release.Architecture, "llama-server"), ModelPath: filepath.Join(layout.DataRoot, "models", model.digest, "model.gguf"), Backend: release.Backend, Version: release.Version}
+	return Installation{RuntimeBinary: filepath.Join(layout.ReleaseRoot, "runtime", release.Architecture, "llama-server"), ModelPath: filepath.Join(layout.DataRoot, "models", model.digest, "model.gguf"), Version: release.Version}
 }
 
 // Prepare verifies the installed release and prepares the pinned model after

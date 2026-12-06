@@ -114,7 +114,7 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 		return status.Error(codes.Internal, "generation transport lifetime is not configured")
 	}
 	defer cancel()
-	if err := protocol.ValidateRequest(req, s.registry.model.ID); err != nil {
+	if _, err := protocol.ValidateRequest(req, s.registry.model.ID); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {

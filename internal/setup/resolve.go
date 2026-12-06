@@ -35,9 +35,6 @@ func ResolveManaged(ctx context.Context, cfg config.Config, fields config.AssetF
 	if fields.ModelPath && !filepath.IsAbs(cfg.ModelPath) {
 		return cfg, nil, errors.New("worker model_path must be an absolute path")
 	}
-	if fields.Backend && cfg.Backend != "cpu" && cfg.Backend != "metal" {
-		return cfg, nil, errors.New("backend must be metal or cpu")
-	}
 	if fields.RuntimeBinary && fields.ModelPath {
 		return cfg, nil, nil
 	}
@@ -57,9 +54,6 @@ func ResolveManaged(ctx context.Context, cfg config.Config, fields config.AssetF
 	}
 	if err != nil {
 		return cfg, nil, &ErrNotPrepared{Cause: err, PackageInvalid: true}
-	}
-	if !fields.RuntimeBinary && fields.Backend && cfg.Backend != release.Backend {
-		return cfg, nil, &ErrNotPrepared{Cause: errors.New("backend differs from the packaged runtime; set runtime_binary to a matching manual runtime")}
 	}
 	if fields.ModelPath {
 		packaged := installation(layout, release, pinnedModel())
@@ -82,16 +76,13 @@ func checkReleaseRoot(root string) error {
 	return nil
 }
 
-// Apply fills only the paths and backend the operator left to the package.
+// Apply fills only the paths the operator left to the package.
 func (installed Installation) Apply(cfg config.Config, fields config.AssetFields) config.Config {
 	if !fields.RuntimeBinary {
 		cfg.RuntimeBinary = installed.RuntimeBinary
 	}
 	if !fields.ModelPath {
 		cfg.ModelPath = installed.ModelPath
-	}
-	if !fields.Backend {
-		cfg.Backend = installed.Backend
 	}
 	return cfg
 }

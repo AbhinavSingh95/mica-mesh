@@ -414,12 +414,12 @@ func TestVisitedAssetFlagsPreservePresence(t *testing.T) {
 			t.Fatalf("empty flag error = %v", err)
 		}
 	}
-	c, err := parse([]string{"start", "--worker", "--config", fileConfig(t, `{"backend":"metal","runtime_binary":"","model_path":""}`), "--backend", "cpu", "--runtime-binary", "/manual/server", "--model-path", "/manual/model"})
+	c, err := parse([]string{"start", "--worker", "--config", fileConfig(t, `{"runtime_binary":"","model_path":""}`), "--runtime-binary", "/manual/server", "--model-path", "/manual/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := resolveWorkerConfig(context.Background(), c)
-	if err != nil || c.assets != (config.AssetFields{RuntimeBinary: true, ModelPath: true, Backend: true}) || cfg.Backend != "cpu" || cfg.RuntimeBinary != "/manual/server" || cfg.ModelPath != "/manual/model" {
+	if err != nil || c.assets != (config.AssetFields{RuntimeBinary: true, ModelPath: true}) || cfg.RuntimeBinary != "/manual/server" || cfg.ModelPath != "/manual/model" {
 		t.Fatalf("flag overrides = %+v, %v", c, err)
 	}
 }
@@ -468,17 +468,17 @@ func TestLocalDefaultsUseDistinctFixedPorts(t *testing.T) {
 }
 func TestLocalIgnoresStoredRemoteTarget(t *testing.T) {
 	for _, role := range []string{"controller", "agent"} {
-		c, err := parse([]string{role, "--local", "--config", fileConfig(t, `{"controller_address":"192.0.2.2:8000","controller_listen":"192.0.2.3:8001","worker_listen":"192.0.2.3:8002","advertise_address":"192.0.2.3","runtime_port":8081}`), "--worker-listen", "127.0.0.1:0", "--controller-listen", "127.0.0.1:0"})
+		c, err := parse([]string{role, "--local", "--config", fileConfig(t, `{"controller_address":"192.0.2.2:8000","controller_listen":"192.0.2.3:8001","worker_listen":"192.0.2.3:8002","http_listen":"192.0.2.3:8003","advertise_address":"192.0.2.3","runtime_port":8081}`), "--worker-listen", "127.0.0.1:0", "--controller-listen", "127.0.0.1:0"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.cfg.WorkerListen != "127.0.0.1:0" || c.cfg.ControllerListen != "127.0.0.1:0" || c.cfg.RuntimePort != 8081 || strings.Contains(c.cfg.ControllerAddress, "192.") || strings.Contains(c.cfg.AdvertiseAddress, "192.") {
+		if c.cfg.WorkerListen != "127.0.0.1:0" || c.cfg.ControllerListen != "127.0.0.1:0" || c.cfg.HTTPListen != "127.0.0.1:8081" || c.cfg.RuntimePort != 8081 || strings.Contains(c.cfg.ControllerAddress, "192.") || strings.Contains(c.cfg.AdvertiseAddress, "192.") {
 			t.Fatalf("config=%+v", c.cfg)
 		}
 	}
 }
 func TestLocalRejectsExplicitNonLoopbackFlags(t *testing.T) {
-	for _, flag := range []string{"controller-address", "controller-listen", "worker-listen", "advertise-address"} {
+	for _, flag := range []string{"controller-address", "controller-listen", "worker-listen", "http-listen", "advertise-address"} {
 		value := "192.0.2.1:50051"
 		if flag == "advertise-address" {
 			value = "192.0.2.1"
@@ -516,7 +516,7 @@ func TestPlainRolesNeverPromptOrDownload(t *testing.T) {
 			cancel() // The Controller otherwise serves until shutdown.
 		}
 		var out, diag bytes.Buffer
-		args := []string{role, "--plain", "--local", "--config", fileConfig(t, `{}`), "--controller-listen", "127.0.0.1:0", "--worker-listen", "127.0.0.1:0"}
+		args := []string{role, "--plain", "--local", "--config", fileConfig(t, `{}`), "--controller-listen", "127.0.0.1:0", "--worker-listen", "127.0.0.1:0", "--http-listen", "127.0.0.1:0"}
 		code := Main(ctx, args, forbiddenRoleInput{t}, &out, &diag)
 		cancel()
 		if role == "controller" && code != 0 {

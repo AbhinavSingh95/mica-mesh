@@ -66,7 +66,7 @@ func serve(t *testing.T, s *controller) (*Client, *countedListener) {
 	return client, counted
 }
 func request() *meshv1.InferenceRequest {
-	return &meshv1.InferenceRequest{RequestId: "550e8400-e29b-41d4-a716-446655440001", ModelId: "test-model", Prompt: "hello", MaxOutputTokens: 128}
+	return &meshv1.InferenceRequest{RequestId: "550e8400-e29b-41d4-a716-446655440001", ModelId: "test-model", Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "hello"}}, MaxOutputTokens: 128}
 }
 func started(req *meshv1.InferenceRequest) *meshv1.InferenceEvent {
 	return &meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: req.RequestId, ModelId: req.ModelId, WorkerId: "550e8400-e29b-41d4-a716-446655440002", WorkerHostname: "test-host"}}}
@@ -323,11 +323,11 @@ func TestRequestValidationBeforeDispatch(t *testing.T) {
 			case "bad-id":
 				req.RequestId = "bad"
 			case "empty-prompt":
-				req.Prompt = ""
+				req.Messages[0].Content = ""
 			case "oversized-prompt":
-				req.Prompt = strings.Repeat("x", 16385)
+				req.Messages[0].Content = strings.Repeat("x", 16385)
 			case "invalid-utf8":
-				req.Prompt = string([]byte{255})
+				req.Messages[0].Content = string([]byte{255})
 			case "zero-output":
 				req.MaxOutputTokens = 0
 			case "oversized-output":

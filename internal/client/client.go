@@ -7,11 +7,27 @@ import (
 	"io"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
+	"github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
+
+// DefaultSystemMessage precedes each CLI prompt. Applications that use the
+// Controller API supply their own messages instead.
+const DefaultSystemMessage = "You are a helpful assistant."
+
+// MaxPromptBytes leaves room for DefaultSystemMessage within the request input limit.
+const MaxPromptBytes = runtime.MaxInputBytes - len(DefaultSystemMessage)
+
+// PromptRequest builds one independent CLI request. Earlier prompts are never included.
+func PromptRequest(id, modelID, prompt string, maxOutputTokens int) *meshv1.InferenceRequest {
+	return &meshv1.InferenceRequest{RequestId: id, ModelId: modelID, MaxOutputTokens: int32(maxOutputTokens), Messages: []*meshv1.ChatMessage{
+		{Role: meshv1.ChatRole_CHAT_ROLE_SYSTEM, Content: DefaultSystemMessage},
+		{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: prompt},
+	}}
+}
 
 // Client owns one reusable Controller connection. The caller closes it after
 // its calls end and supplies the deadlines for Generate and Status.
@@ -39,7 +55,7 @@ func New(address string) (*Client, error) {
 // Consumer or validation failure cancels and finishes the local stream call;
 // this does not prove that the remote runtime has finished its cleanup.
 func (c *Client) Generate(ctx context.Context, req *meshv1.InferenceRequest, emit func(*meshv1.InferenceEvent) error) error {
-	if err := protocol.ValidateRequest(req, req.GetModelId()); err != nil {
+	if _, err := protocol.ValidateRequest(req, req.GetModelId()); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)

@@ -64,7 +64,7 @@ def build_info(helper, binary, run):
     settings = {item['Key']: item['Value'] for item in value['Settings']}
     if settings.get('-race') == 'true' or settings.get('-msan') == 'true' or settings.get('-asan') == 'true':
         raise ValueError('Instrumented binaries are not release inputs. Build without race or sanitizer instrumentation.')
-    if settings.get('GOOS') != 'darwin' or settings.get('GOARCH') not in ('arm64', 'amd64'):
+    if settings.get('GOOS') != 'darwin' or settings.get('GOARCH') != 'arm64':
         raise ValueError('The CLI and helper must be native macOS Bazel outputs.')
     if 'boringcrypto' in settings.get('GOEXPERIMENT', ''):
         raise ValueError('BoringCrypto needs a separate notice review; use the standard release configuration.')
@@ -166,21 +166,19 @@ def assemble(
     notices, architecture, notice_index, notice_index_bytes = check_notice_bundle(bundle, cli, helper, run)
     if not re.fullmatch('[0-9a-f]{40}', notice_index['source_identity']):
         raise ValueError('Capture the full Git revision for the release inputs.')
-    native = 'arm64' if platform.machine() == 'arm64' else 'amd64' if platform.machine() == 'x86_64' else 'unsupported'
-    if platform.system() != 'Darwin' or architecture != native:
-        raise ValueError('Assemble on the matching native Mac.')
+    if platform.system() != 'Darwin' or platform.machine() != 'arm64' or architecture != 'arm64':
+        raise ValueError('Assemble on an Apple silicon Mac.')
     if run(['/usr/sbin/sysctl', '-in', 'sysctl.proc_translated']).strip() == '1':
         raise ValueError('Rosetta is unsupported. Use a native terminal.')
     original = read_json(runtime / 'runtime-inventory.json')
     record_bytes = regular_bytes(runtime / 'build-record.json', 65536)
     record = parse_json(record_bytes)
-    backend = 'metal' if architecture == 'arm64' else 'cpu'
     expected = {
         'schema': 1,
         'architecture': architecture,
         'runtime_version': RUNTIME_VERSION,
         'runtime_commit': COMMIT,
-        'backend': backend
+        'backend': 'metal'
     }
     if set(original) != set(expected) | {'files'} or any((original.get(k) != v for k, v in expected.items())):
         raise ValueError('Runtime inventory identity differs from the pinned release.')
@@ -203,7 +201,7 @@ def assemble(
         digest(payload_input / entry['path'])
     for binary in (cli, helper):
         info = inspect_native(binary, run)
-        if info['architecture'] != ('arm64' if architecture == 'arm64' else 'x86_64'):
+        if info['architecture'] != 'arm64':
             raise ValueError('Native executable architecture differs from its build metadata.')
         if any((not system_path(path) for path in info['libraries'] + info['rpaths'])):
             raise ValueError('Native executable depends on a non-system path. Rebuild through the pinned release toolchain.')

@@ -29,7 +29,7 @@ func idleReport() *meshv1.WorkerReport {
 	return &meshv1.WorkerReport{RuntimeState: meshv1.RuntimeState_RUNTIME_STATE_READY}
 }
 func inference() *meshv1.InferenceRequest {
-	return &meshv1.InferenceRequest{RequestId: serviceID(101), ModelId: "configured-model", Prompt: "hello", MaxOutputTokens: 128}
+	return &meshv1.InferenceRequest{RequestId: serviceID(101), ModelId: "configured-model", Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "hello"}}, MaxOutputTokens: 128}
 }
 func started(req *meshv1.InferenceRequest) *meshv1.InferenceEvent {
 	return &meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: req.RequestId, WorkerId: serviceID(1), WorkerHostname: "worker", ModelId: req.ModelId}}}
@@ -545,8 +545,8 @@ func TestProxyInputStatuses(t *testing.T) {
 	}{
 		{"empty cluster", func(*meshv1.InferenceRequest) {}, codes.Unavailable},
 		{"unknown model", func(r *meshv1.InferenceRequest) { r.ModelId = "other" }, codes.NotFound},
-		{"empty prompt", func(r *meshv1.InferenceRequest) { r.Prompt = "" }, codes.InvalidArgument},
-		{"large prompt", func(r *meshv1.InferenceRequest) { r.Prompt = strings.Repeat("x", 16*1024+1) }, codes.InvalidArgument},
+		{"empty prompt", func(r *meshv1.InferenceRequest) { r.Messages[0].Content = "" }, codes.InvalidArgument},
+		{"large prompt", func(r *meshv1.InferenceRequest) { r.Messages[0].Content = strings.Repeat("x", 16*1024+1) }, codes.InvalidArgument},
 		{"UUID", func(r *meshv1.InferenceRequest) { r.RequestId = "bad" }, codes.InvalidArgument},
 		{"output limit", func(r *meshv1.InferenceRequest) { r.MaxOutputTokens = 513 }, codes.InvalidArgument},
 	} {
@@ -563,7 +563,7 @@ func TestProxyInputStatuses(t *testing.T) {
 	}
 	registerReady(t, s, r)
 	req := inference()
-	req.Prompt = strings.Repeat("x", 16*1024)
+	req.Messages[0].Content = strings.Repeat("x", 16*1024)
 	call, err := c.RunInference(ctx, req)
 	if err != nil {
 		t.Fatal(err)

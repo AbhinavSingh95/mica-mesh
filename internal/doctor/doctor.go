@@ -109,10 +109,10 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		return record(name, "Available at check time.", action, err)
 	}
 	var archErr error
-	if runtime.GOARCH != "arm64" && runtime.GOARCH != "amd64" {
+	if runtime.GOARCH != "arm64" {
 		archErr = errors.New("unsupported native architecture")
 	}
-	ready := record("architecture", runtime.GOARCH, "Install the native package on an arm64 or amd64 Mac.", archErr)
+	ready := record("architecture", runtime.GOARCH, "Install the native package on an Apple silicon Mac.", archErr)
 	roles := config.Role(0)
 	if role == Controller {
 		roles = config.RoleController
@@ -126,6 +126,7 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 	}
 	if role == Controller {
 		port("controller port", cfg.ControllerListen, "Stop the process you own on this port, or set --controller-listen HOST:PORT.")
+		port("application API port", cfg.HTTPListen, "Stop the process you own on this port, or set --http-listen HOST:PORT.")
 	}
 	if err := ctx.Err(); err != nil {
 		return report, err
@@ -141,7 +142,7 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		if err != nil {
 			return report, err
 		}
-		resolved, _, err := setup.ResolveManaged(ctx, cfg, config.AssetFields{RuntimeBinary: cfg.RuntimeBinary != "", ModelPath: !managedModel, Backend: true}, layout)
+		resolved, _, err := setup.ResolveManaged(ctx, cfg, config.AssetFields{RuntimeBinary: cfg.RuntimeBinary != "", ModelPath: !managedModel}, layout)
 		if interrupted := ctx.Err(); interrupted != nil {
 			return report, interrupted
 		}
@@ -183,7 +184,7 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 	} else if mode == Probe && ready {
 		rt := newRuntime()
 		startup, cancel := context.WithTimeout(ctx, 120*time.Second)
-		startErr := rt.Start(startup, meshruntime.Config{BinaryPath: cfg.RuntimeBinary, ModelPath: cfg.ModelPath, Backend: cfg.Backend, Port: cfg.RuntimePort, Model: cfg.ModelDescriptor})
+		startErr := rt.Start(startup, meshruntime.Config{BinaryPath: cfg.RuntimeBinary, ModelPath: cfg.ModelPath, Port: cfg.RuntimePort, Model: cfg.ModelDescriptor})
 		cancel()
 		// Cleanup outlives caller cancellation, within the runtime's existing bounded
 		// termination/reap policy. Stop is required even after a partial Start.
@@ -193,7 +194,7 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		if err := ctx.Err(); err != nil {
 			return report, errors.Join(err, stopErr)
 		}
-		record("runtime probe", "Runtime became ready and stopped.", "Check the runtime and model paths, backend, and --runtime-port; then run doctor --probe again.", errors.Join(startErr, stopErr))
+		record("runtime probe", "Runtime became ready and stopped.", "Check the runtime and model paths and --runtime-port; then run doctor --probe again.", errors.Join(startErr, stopErr))
 	} else {
 		report.Checks = append(report.Checks, Check{Name: "runtime probe", State: NotChecked, Detail: "Use doctor --probe after the required local checks pass."})
 	}

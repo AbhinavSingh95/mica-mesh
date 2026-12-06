@@ -372,7 +372,7 @@ func manualTerminalRuntime(t *testing.T) *terminalRuntime {
 	f.address = freeEndpoint(t)
 	f.config = filepath.Join(t.TempDir(), "config.json")
 	digest := sha256.Sum256(data)
-	cfg := map[string]any{"runtime_binary": runtimeBinary, "model_path": f.model, "backend": "cpu", "runtime_port": port, "model": "terminal-model", "model_descriptor": map[string]any{"id": "terminal-model", "sha256": fmt.Sprintf("%x", digest), "context_tokens": 2048}}
+	cfg := map[string]any{"runtime_binary": runtimeBinary, "model_path": f.model, "runtime_port": port, "model": "terminal-model", "model_descriptor": map[string]any{"id": "terminal-model", "sha256": fmt.Sprintf("%x", digest), "context_tokens": 2048}}
 	b, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)

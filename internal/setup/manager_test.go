@@ -103,7 +103,7 @@ func TestSetupDownloadsAndActivates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ModelPath != activeModel(m) || got.RuntimeBinary != filepath.Join(m.layout.ReleaseRoot, "runtime", m.release.Architecture, "llama-server") || got.Backend != m.release.Backend || got.Version != "0.1.0" {
+	if got.ModelPath != activeModel(m) || got.RuntimeBinary != filepath.Join(m.layout.ReleaseRoot, "runtime", m.release.Architecture, "llama-server") || got.Version != "0.1.0" {
 		t.Fatalf("installation %+v", got)
 	}
 	requireFile(t, got.ModelPath, fixtureModel)

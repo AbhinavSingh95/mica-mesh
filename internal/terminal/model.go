@@ -91,6 +91,7 @@ type sessionSnapshot struct {
 	phase                      flow
 	cfg                        config.Config
 	endpoint, version, notice  string
+	apiBaseURL                 string
 	diagnosis                  string
 	status                     *meshv1.GetClusterStatusResponse
 	statusAt, now              time.Time

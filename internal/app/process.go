@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"sync"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
@@ -45,6 +46,7 @@ type Process struct {
 	err                         error // Written once before done closes; readers first wait for done.
 	controllerAddress           string
 	advertisedControllerAddress string
+	apiBaseURL                  string
 	worker                      *worker.Service
 	workerID                    string
 	hostname                    string
@@ -55,6 +57,10 @@ type Process struct {
 
 // ControllerAddress is the endpoint for this process's own client.
 func (p *Process) ControllerAddress() string { return p.controllerAddress }
+
+// APIBaseURL is the OpenAI-compatible base URL on this Mac. It is empty when
+// the process has no Controller.
+func (p *Process) APIBaseURL() string { return p.apiBaseURL }
 
 // AdvertisedControllerAddress is the endpoint an Agent can dial. It remains
 // available when Bonjour fails and is empty for an Agent-only process.
@@ -85,7 +91,7 @@ func (p *Process) Wait() error { <-p.done; return p.err }
 // Close is idempotent. It requests shutdown and joins all owned work.
 func (p *Process) Close() error { p.cancel(); return p.Wait() }
 
-func (p *Process) finish(ctx context.Context, results <-chan error, owners int, servers []*grpc.Server, listeners []net.Listener, svc *controller.Service, stopAdvertisement func()) {
+func (p *Process) finish(ctx context.Context, results <-chan error, owners int, servers []*grpc.Server, listeners []net.Listener, svc *controller.Service, stopAdvertisement func(), stopAPI func() error) {
 	var result error
 	select {
 	case <-ctx.Done():
@@ -101,6 +107,9 @@ func (p *Process) finish(ctx context.Context, results <-chan error, owners int, 
 		}
 	}
 	p.cancel()
+	if stopAPI != nil {
+		result = errors.Join(result, stopAPI())
+	}
 	// Stop transports before joining owners to unblock handlers and flow control.
 	// Owned listeners retain their first close result, including a close by gRPC.
 	result = errors.Join(result, closeListeners(listeners...))
@@ -135,9 +144,9 @@ func closeListeners(listeners ...net.Listener) error {
 
 // serve suppresses expected transport shutdown only at the server boundary.
 // Runtime and membership cleanup errors must reach the process unchanged.
-func serve(ctx context.Context, server *grpc.Server, listener net.Listener) error {
+func serve(ctx context.Context, server interface{ Serve(net.Listener) error }, listener net.Listener) error {
 	err := server.Serve(listener)
-	if ctx.Err() != nil && (errors.Is(err, grpc.ErrServerStopped) || errors.Is(err, net.ErrClosed)) {
+	if ctx.Err() != nil && (errors.Is(err, grpc.ErrServerStopped) || errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed)) {
 		return nil
 	}
 	return err

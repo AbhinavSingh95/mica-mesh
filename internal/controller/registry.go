@@ -212,7 +212,7 @@ func (r *Registry) Snapshot(now time.Time) []*meshv1.WorkerInfo {
 		}
 		info := w.info
 		snapshot := &meshv1.WorkerInfo{WorkerId: info.WorkerId, Endpoint: info.Endpoint, ProtocolMajor: info.ProtocolMajor,
-			Hardware: info.Hardware, RuntimeVersion: info.RuntimeVersion, Backend: info.Backend, Model: info.Model, Capacity: info.Capacity,
+			Hardware: info.Hardware, RuntimeVersion: info.RuntimeVersion, Model: info.Model, Capacity: info.Capacity,
 			Report: info.Report, State: w.state(now), HeartbeatAgeMilliseconds: uint64(age / time.Millisecond), LastError: info.Report.LastError}
 		if w.probeError != "" {
 			snapshot.LastError = w.probeError

@@ -84,7 +84,11 @@ func (m *screen) statusView() string {
 		if endpoint == "" {
 			endpoint = m.listener()
 		}
-		out += "\n" + m.agentCounts() + "\n\n" + m.detailGroup("Connections", [][2]string{{"Controller endpoint", endpoint}}) + "\n\n" + m.detailGroup("Model", [][2]string{{"Model", m.state.cfg.Model}})
+		connections := [][2]string{{"Controller endpoint", endpoint}}
+		if m.state.apiBaseURL != "" {
+			connections = append(connections, [2]string{"Application API", m.state.apiBaseURL})
+		}
+		out += "\n" + m.agentCounts() + "\n\n" + m.detailGroup("Connections", connections) + "\n\n" + m.detailGroup("Model", [][2]string{{"Model", m.state.cfg.Model}})
 		out += "\nUse /agents for membership and capacity details."
 	}
 	if m.state.notice != "" {
@@ -266,7 +270,7 @@ func (m *screen) modelView() string {
 	if m.state.modelPrepared {
 		state = "Prepared files; runtime readiness is checked at /start"
 	}
-	out := m.section("Model") + "\n\n" + m.detailGroup("Current model", [][2]string{{"Model", m.state.cfg.Model}, {"State", state}, {"Context tokens", fmt.Sprint(m.state.cfg.ModelDescriptor.ContextTokens)}, {"Backend", m.state.cfg.Backend}})
+	out := m.section("Model") + "\n\n" + m.detailGroup("Current model", [][2]string{{"Model", m.state.cfg.Model}, {"State", state}, {"Context tokens", fmt.Sprint(m.state.cfg.ModelDescriptor.ContextTokens)}})
 	if m.state.cfg.ModelPath != "" {
 		out += "\n\n" + m.detailGroup("Local files", [][2]string{{"Model path", m.state.cfg.ModelPath}, {"Runtime", m.state.cfg.RuntimeBinary}})
 	}

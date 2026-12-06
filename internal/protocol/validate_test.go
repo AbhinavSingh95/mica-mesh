@@ -13,8 +13,8 @@ import (
 // Wire validation must reject bad input before either hop admits runtime work.
 func TestValidateRequest(t *testing.T) {
 	t.Run("nil", func(t *testing.T) {
-		if got := status.Code(protocol.ValidateRequest(nil, "demo")); got != codes.InvalidArgument {
-			t.Fatalf("status = %v, want InvalidArgument", got)
+		if _, err := protocol.ValidateRequest(nil, "demo"); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("status = %v, want InvalidArgument", err)
 		}
 	})
 	for _, tc := range []struct {
@@ -34,10 +34,56 @@ func TestValidateRequest(t *testing.T) {
 		{"too much output", "hello", "d47ebc8b-a613-47bb-a891-4135f9e8ac35", "demo", 513, codes.InvalidArgument},
 		{"minimum output", "hello", "d47ebc8b-a613-47bb-a891-4135f9e8ac35", "demo", 1, codes.OK},
 	} {
-		req := &meshv1.InferenceRequest{RequestId: tc.id, ModelId: tc.model, Prompt: tc.prompt, MaxOutputTokens: tc.limit}
+		req := &meshv1.InferenceRequest{RequestId: tc.id, ModelId: tc.model, Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: tc.prompt}}, MaxOutputTokens: tc.limit}
 		t.Run(tc.name, func(t *testing.T) {
-			if got := status.Code(protocol.ValidateRequest(req, "demo")); got != tc.code {
-				t.Fatalf("status = %v, want %v", got, tc.code)
+			if _, err := protocol.ValidateRequest(req, "demo"); status.Code(err) != tc.code {
+				t.Fatalf("status = %v, want %v", err, tc.code)
+			}
+		})
+	}
+}
+
+// Message order and roles reach the runtime unchanged; malformed lists fail
+// before admission.
+func TestValidateRequestMessages(t *testing.T) {
+	msg := func(role meshv1.ChatRole, content string) *meshv1.ChatMessage {
+		return &meshv1.ChatMessage{Role: role, Content: content}
+	}
+	system, user, assistant := meshv1.ChatRole_CHAT_ROLE_SYSTEM, meshv1.ChatRole_CHAT_ROLE_USER, meshv1.ChatRole_CHAT_ROLE_ASSISTANT
+	many := make([]*meshv1.ChatMessage, 65)
+	for i := range many {
+		many[i] = msg(user, "x")
+	}
+	for _, tc := range []struct {
+		name     string
+		messages []*meshv1.ChatMessage
+		code     codes.Code
+	}{
+		{"conversation", []*meshv1.ChatMessage{msg(system, "s"), msg(user, "u1"), msg(assistant, "a1"), msg(user, "u2")}, codes.OK},
+		{"repeated roles", []*meshv1.ChatMessage{msg(system, "s1"), msg(system, "s2"), msg(user, "u1"), msg(user, "u2")}, codes.OK},
+		{"none", nil, codes.InvalidArgument},
+		{"too many", many, codes.InvalidArgument},
+		{"last assistant", []*meshv1.ChatMessage{msg(user, "u"), msg(assistant, "a")}, codes.InvalidArgument},
+		{"unspecified role", []*meshv1.ChatMessage{msg(meshv1.ChatRole_CHAT_ROLE_UNSPECIFIED, "x"), msg(user, "u")}, codes.InvalidArgument},
+		{"unknown role", []*meshv1.ChatMessage{msg(meshv1.ChatRole(99), "x"), msg(user, "u")}, codes.InvalidArgument},
+		{"total size", []*meshv1.ChatMessage{msg(system, strings.Repeat("s", 8192)), msg(user, strings.Repeat("u", 8193))}, codes.InvalidArgument},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &meshv1.InferenceRequest{RequestId: "d47ebc8b-a613-47bb-a891-4135f9e8ac35", ModelId: "demo", Messages: tc.messages, MaxOutputTokens: 16}
+			got, err := protocol.ValidateRequest(req, "demo")
+			if status.Code(err) != tc.code {
+				t.Fatalf("status = %v, want %v", err, tc.code)
+			}
+			if err != nil {
+				return
+			}
+			if len(got) != len(tc.messages) {
+				t.Fatalf("messages = %+v", got)
+			}
+			for i, m := range got {
+				if m.Content != tc.messages[i].Content || string(m.Role) != strings.TrimPrefix(strings.ToLower(tc.messages[i].Role.String()), "chat_role_") {
+					t.Fatalf("message %d = %+v, want %v", i, m, tc.messages[i])
+				}
 			}
 		})
 	}

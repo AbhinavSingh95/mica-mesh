@@ -34,7 +34,7 @@ func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 				agent.await("Runtime  Ready")
 			}
 			startController := func() {
-				controller = startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address}, env)
+				controller = startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address, "--http-listen", "127.0.0.1:0"}, env)
 			}
 			if order == "agent-first" {
 				startAgent()
@@ -158,7 +158,7 @@ func TestGuidedSIGTERMDuringGenerationJoinsRequestOnly(t *testing.T) {
 	}
 	agent.send("/start\r")
 	agent.await("Runtime  Ready")
-	controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address}, env)
+	controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address, "--http-listen", "127.0.0.1:0"}, env)
 	controller.await("1 ready")
 	controller.send("interrupt this request\r")
 	waitTerminalEvent(t, f.partial)
@@ -198,7 +198,7 @@ func TestGuidedDiagnosisDoesNotFailOwnedPorts(t *testing.T) {
 			}
 			agent.send("/start\r")
 			agent.await("Runtime  Ready")
-			controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address, "--worker-listen", "127.0.0.1:0"}, env)
+			controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address, "--worker-listen", "127.0.0.1:0", "--http-listen", "127.0.0.1:0"}, env)
 			controller.await("1 ready")
 			pid := int(f.pid.Load())
 			for _, role := range []*terminalChild{agent, controller} {
@@ -211,7 +211,7 @@ func TestGuidedDiagnosisDoesNotFailOwnedPorts(t *testing.T) {
 					role.await("controller connection · not checked")
 				}
 				text := role.view()
-				for _, port := range []string{"Agent port", "controller port", "runtime port"} {
+				for _, port := range []string{"Agent port", "controller port", "application API port", "runtime port"} {
 					if strings.Contains(text, port+" · failed") {
 						t.Errorf("diagnosis rejected an owned port:\n%s", text)
 					}
@@ -312,7 +312,7 @@ func TestGuidedSlashNavigationPreservesRequestAndRoleLifetimes(t *testing.T) {
 	agent.await("LOGS")
 	agent.await("Agent listening")
 	agent.send("\x1b")
-	controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address}, env)
+	controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address, "--http-listen", "127.0.0.1:0"}, env)
 	controller.await("1 ready")
 	controller.send("/agents\r")
 	controller.await("AGENTS")

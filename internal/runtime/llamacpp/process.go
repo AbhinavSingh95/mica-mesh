@@ -67,6 +67,9 @@ func New() *Runtime {
 	}
 }
 
+// metalDevice matches the Apple GPU that the packaged Metal runtime reports.
+var metalDevice = regexp.MustCompile(`(?m)^\s*MTL0:`)
+
 // Start validates local artifacts, starts the owned server, and waits through warm-up.
 // Failure stops/reaps the child. Successful startup does not attach the child lifetime
 // to this request's context; the caller must eventually Stop it.
@@ -105,17 +108,12 @@ func (r *Runtime) Start(ctx context.Context, cfg mesh.Config) (err error) {
 	if _, err = r.runCheck(ctx, cfg.BinaryPath, "--version"); err != nil {
 		return err
 	}
-	device, layers := "none", "0"
-	if cfg.Backend == "metal" {
-		var output string
-		output, err = r.runCheck(ctx, cfg.BinaryPath, "--list-devices")
-		if err != nil {
-			return err
-		}
-		if !regexp.MustCompile(`(?m)^\s*MTL0:`).MatchString(output) {
-			return fmt.Errorf("metal device MTL0 unavailable: %w", mesh.ErrInvalidInput)
-		}
-		device, layers = "MTL0", "all"
+	var devices string
+	if devices, err = r.runCheck(ctx, cfg.BinaryPath, "--list-devices"); err != nil {
+		return err
+	}
+	if !metalDevice.MatchString(devices) {
+		return fmt.Errorf("metal device MTL0 unavailable: %w", mesh.ErrInvalidInput)
 	}
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port))
 	listener, listenErr := net.Listen("tcp", address)
@@ -128,7 +126,7 @@ func (r *Runtime) Start(ctx context.Context, cfg mesh.Config) (err error) {
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	args := []string{"--model", cfg.ModelPath, "--offline", "--host", "127.0.0.1", "--port", strconv.Itoa(cfg.Port), "--parallel", "1", "--ctx-size", strconv.Itoa(cfg.Model.ContextTokens), "--fit", "off", "--no-context-shift", "--sleep-idle-seconds", "-1", "--slots", "--jinja", "--warmup", "--no-ui", "--device", device, "--gpu-layers", layers}
+	args := []string{"--model", cfg.ModelPath, "--offline", "--host", "127.0.0.1", "--port", strconv.Itoa(cfg.Port), "--parallel", "1", "--ctx-size", strconv.Itoa(cfg.Model.ContextTokens), "--fit", "off", "--no-context-shift", "--sleep-idle-seconds", "-1", "--slots", "--jinja", "--warmup", "--no-ui", "--device", "MTL0", "--gpu-layers", "all"}
 	cmd := exec.Command(cfg.BinaryPath, args...)
 	cmd.Env = runtimeEnvironment()
 	// Leave the child's output on the null device. It can contain inference data.
@@ -224,14 +222,14 @@ func (r *Runtime) Start(ctx context.Context, cfg mesh.Config) (err error) {
 		return fmt.Errorf("runtime exited during warm-up: %w: %v", mesh.ErrUnavailable, child.err)
 	default:
 	}
-	r.capabilities = mesh.Capabilities{Model: cfg.Model, RuntimeVersion: runtimeVersion, Backend: cfg.Backend, Capacity: 1}
+	r.capabilities = mesh.Capabilities{Model: cfg.Model, RuntimeVersion: runtimeVersion, Capacity: 1}
 	r.health = mesh.Health{State: mesh.StateReady}
 	return nil
 }
 
 func validateArtifacts(ctx context.Context, cfg mesh.Config) error {
-	if !filepath.IsAbs(cfg.BinaryPath) || !filepath.IsAbs(cfg.ModelPath) || cfg.Port < 1 || cfg.Port > 65535 || (cfg.Backend != "cpu" && cfg.Backend != "metal") || cfg.Model.ID == "" || cfg.Model.ContextTokens < 1 || uint64(cfg.Model.ContextTokens) > 1<<32-1 {
-		return fmt.Errorf("invalid runtime paths, port, backend, or model/context: %w", mesh.ErrInvalidInput)
+	if !filepath.IsAbs(cfg.BinaryPath) || !filepath.IsAbs(cfg.ModelPath) || cfg.Port < 1 || cfg.Port > 65535 || cfg.Model.ID == "" || cfg.Model.ContextTokens < 1 || uint64(cfg.Model.ContextTokens) > 1<<32-1 {
+		return fmt.Errorf("invalid runtime paths, port, or model/context: %w", mesh.ErrInvalidInput)
 	}
 	digest, err := hex.DecodeString(cfg.Model.SHA256)
 	if err != nil || len(digest) != sha256.Size {

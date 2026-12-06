@@ -111,7 +111,7 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 				version := runtimeVersion()
 				// Idempotent registration may wait for the retained connection,
 				// but only within this RPC's existing two-second deadline.
-				response, registerErr := client.RegisterWorker(rpc, &meshv1.RegisterWorkerRequest{WorkerId: svc.id, Endpoint: endpoint, ProtocolMajor: protocol.Major, Hardware: svc.hardware, RuntimeVersion: version, Backend: svc.cfg.Backend, Model: &meshv1.ModelDescriptor{Id: svc.cfg.Model.ID, Sha256: svc.cfg.Model.SHA256, ContextTokens: uint32(svc.cfg.Model.ContextTokens)}, Capacity: 1, Report: svc.Report()}, grpc.WaitForReady(true))
+				response, registerErr := client.RegisterWorker(rpc, &meshv1.RegisterWorkerRequest{WorkerId: svc.id, Endpoint: endpoint, ProtocolMajor: protocol.Major, Hardware: svc.hardware, RuntimeVersion: version, Model: &meshv1.ModelDescriptor{Id: svc.cfg.Model.ID, Sha256: svc.cfg.Model.SHA256, ContextTokens: uint32(svc.cfg.Model.ContextTokens)}, Capacity: 1, Report: svc.Report()}, grpc.WaitForReady(true))
 				cancel()
 				if registerErr != nil {
 					publish("", false)

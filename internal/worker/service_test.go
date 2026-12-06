@@ -23,10 +23,10 @@ import (
 const workerID = "00000000-0000-4000-8000-000000000001"
 
 func config() mesh.Config {
-	return mesh.Config{Backend: "cpu", Model: mesh.Model{ID: "test-model", SHA256: strings.Repeat("a", 64), ContextTokens: 4096}}
+	return mesh.Config{Model: mesh.Model{ID: "test-model", SHA256: strings.Repeat("a", 64), ContextTokens: 4096}}
 }
 func request() *meshv1.InferenceRequest {
-	return &meshv1.InferenceRequest{RequestId: "00000000-0000-4000-8000-000000000002", ModelId: "test-model", Prompt: "hello", MaxOutputTokens: 128}
+	return &meshv1.InferenceRequest{RequestId: "00000000-0000-4000-8000-000000000002", ModelId: "test-model", Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "hello"}}, MaxOutputTokens: 128}
 }
 
 type stream struct {
@@ -166,7 +166,7 @@ func TestWorkerValidatesRequests(t *testing.T) {
 		name   string
 		mutate func(*meshv1.InferenceRequest)
 		code   codes.Code
-	}{{"id", func(r *meshv1.InferenceRequest) { r.RequestId = "bad" }, codes.InvalidArgument}, {"empty", func(r *meshv1.InferenceRequest) { r.Prompt = "" }, codes.InvalidArgument}, {"utf8", func(r *meshv1.InferenceRequest) { r.Prompt = "\xff" }, codes.InvalidArgument}, {"large", func(r *meshv1.InferenceRequest) { r.Prompt = strings.Repeat("x", 16385) }, codes.InvalidArgument}, {"limit", func(r *meshv1.InferenceRequest) { r.MaxOutputTokens = 513 }, codes.InvalidArgument}, {"model", func(r *meshv1.InferenceRequest) { r.ModelId = "other" }, codes.NotFound}} {
+	}{{"id", func(r *meshv1.InferenceRequest) { r.RequestId = "bad" }, codes.InvalidArgument}, {"empty", func(r *meshv1.InferenceRequest) { r.Messages[0].Content = "" }, codes.InvalidArgument}, {"utf8", func(r *meshv1.InferenceRequest) { r.Messages[0].Content = "\xff" }, codes.InvalidArgument}, {"large", func(r *meshv1.InferenceRequest) { r.Messages[0].Content = strings.Repeat("x", 16385) }, codes.InvalidArgument}, {"limit", func(r *meshv1.InferenceRequest) { r.MaxOutputTokens = 513 }, codes.InvalidArgument}, {"model", func(r *meshv1.InferenceRequest) { r.ModelId = "other" }, codes.NotFound}} {
 		t.Run(tc.name, func(t *testing.T) {
 			rt := fakeruntime.New()
 			s := ready(t, rt)

@@ -46,7 +46,6 @@ func TestProcessCloseReapsOwnedRuntime(t *testing.T) {
 	t.Setenv("MICA_TEST_CONTROL", control.URL)
 	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
 	cfg := config.Default()
-	cfg.Backend = "cpu"
 	cfg.RuntimeBinary = filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("MICA_TEST_SERVER"))
 	cfg.ModelPath = filepath.Join(t.TempDir(), "model.gguf")
 	data := []byte("test gguf")
@@ -70,7 +69,7 @@ func TestProcessCloseReapsOwnedRuntime(t *testing.T) {
 	defer cancel()
 	cfg.ControllerListen = "127.0.0.1:0"
 	cfg.WorkerListen = "127.0.0.1:0"
-	p, err := startWithDiscovery(ctx, cfg, config.RoleWorker, llamacpp.New(), nil, wl, Options{Network: Local}, testDiscovery())
+	p, err := startWithDiscovery(ctx, cfg, config.RoleWorker, llamacpp.New(), nil, wl, nil, Options{Network: Local}, testDiscovery())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +108,7 @@ func localConfig() config.Config {
 	cfg := config.Default()
 	cfg.ControllerListen = "127.0.0.1:0"
 	cfg.WorkerListen = "127.0.0.1:0"
+	cfg.HTTPListen = "127.0.0.1:0"
 	cfg.RuntimeBinary = "/prepared/llama-server"
 	cfg.ModelPath = "/prepared/model.gguf"
 	return cfg
@@ -142,7 +142,7 @@ func TestSeparateLocalRolesNeverUseDiscovery(t *testing.T) {
 			wl = l
 			cfg.ControllerAddress = "127.0.0.1:1"
 		}
-		p, err := startWithDiscovery(context.Background(), cfg, role, fakeruntime.New(), cl, wl, Options{Network: Local, ResolveController: effects.resolve}, effects)
+		p, err := startWithDiscovery(context.Background(), cfg, role, fakeruntime.New(), cl, wl, nil, Options{Network: Local, ResolveController: effects.resolve}, effects)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,7 +173,7 @@ func TestProcessStartupFailureClosesListeners(t *testing.T) {
 	defer wl.Close()
 	effects := testDiscovery()
 	effects.localIPv4 = func(string, net.IP) (string, error) { return "", errors.New("no interface") }
-	if _, err := startWithDiscovery(context.Background(), config.Default(), config.RoleController|config.RoleWorker, fakeruntime.New(), cl, wl, Options{}, effects); err == nil {
+	if _, err := startWithDiscovery(context.Background(), config.Default(), config.RoleController|config.RoleWorker, fakeruntime.New(), cl, wl, nil, Options{}, effects); err == nil {
 		t.Fatal("startup succeeded")
 	}
 	for _, l := range []net.Listener{cl, wl} {
@@ -192,7 +192,7 @@ func TestAgentStatusCopiesReport(t *testing.T) {
 	defer wl.Close()
 	rt := fakeruntime.New()
 	rt.StartGate = make(chan struct{})
-	p, err := startWithDiscovery(context.Background(), cfg, config.RoleWorker, rt, nil, wl, Options{Network: Local}, testDiscovery())
+	p, err := startWithDiscovery(context.Background(), cfg, config.RoleWorker, rt, nil, wl, nil, Options{Network: Local}, testDiscovery())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func startLocalTest(t *testing.T, role config.Role, target string, rt mesh.Runti
 	} else {
 		wl = listener
 	}
-	p, err := startWithDiscovery(context.Background(), cfg, role, rt, cl, wl, Options{Network: Local}, testDiscovery())
+	p, err := startWithDiscovery(context.Background(), cfg, role, rt, cl, wl, nil, Options{Network: Local}, testDiscovery())
 	if err != nil {
 		listener.Close()
 		t.Fatal(err)
@@ -349,7 +349,7 @@ func TestProcessCloseJoinsAndReaps(t *testing.T) {
 	wl := localListener(t, "127.0.0.1:0")
 	cfg := localConfig()
 	cfg.ControllerAddress = "127.0.0.1:1"
-	p, err := startWithDiscovery(context.Background(), cfg, config.RoleWorker, rt, nil, wl, Options{Network: Local}, testDiscovery())
+	p, err := startWithDiscovery(context.Background(), cfg, config.RoleWorker, rt, nil, wl, nil, Options{Network: Local}, testDiscovery())
 	if err != nil {
 		wl.Close()
 		t.Fatal(err)
@@ -401,7 +401,7 @@ func (l *closeErrorListener) Close() error {
 func TestProcessPropagatesListenerCleanupFailure(t *testing.T) {
 	want := errors.New("listener cleanup failed")
 	l := &closeErrorListener{Listener: localListener(t, "127.0.0.1:0"), closeErr: want}
-	p, err := startWithDiscovery(context.Background(), localConfig(), config.RoleController, nil, l, nil, Options{Network: Local}, testDiscovery())
+	p, err := startWithDiscovery(context.Background(), localConfig(), config.RoleController, nil, l, nil, nil, Options{Network: Local}, testDiscovery())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +480,7 @@ func TestLocalStillUsesControllerAdmission(t *testing.T) {
 		case <-ticker.C:
 		}
 	}
-	first, err := client.RunInference(ctx, &meshv1.InferenceRequest{RequestId: "00000000-0000-4000-8000-000000000011", ModelId: localConfig().Model, Prompt: "hello", MaxOutputTokens: 5})
+	first, err := client.RunInference(ctx, &meshv1.InferenceRequest{RequestId: "00000000-0000-4000-8000-000000000011", ModelId: localConfig().Model, Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "hello"}}, MaxOutputTokens: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +492,7 @@ func TestLocalStillUsesControllerAdmission(t *testing.T) {
 	if started.GetStarted().WorkerId != snapshot.WorkerID {
 		t.Fatal("controller selected a different identity")
 	}
-	second, err := client.RunInference(ctx, &meshv1.InferenceRequest{RequestId: "00000000-0000-4000-8000-000000000012", ModelId: localConfig().Model, Prompt: "hello", MaxOutputTokens: 5})
+	second, err := client.RunInference(ctx, &meshv1.InferenceRequest{RequestId: "00000000-0000-4000-8000-000000000012", ModelId: localConfig().Model, Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "hello"}}, MaxOutputTokens: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +529,7 @@ func TestResolverOverrideLeavesRuntimeIndependent(t *testing.T) {
 	}
 	wl := localListener(t, "127.0.0.1:0")
 	rt := fakeruntime.New()
-	p, err := startWithDiscovery(context.Background(), cfg, config.RoleWorker, rt, nil, wl, options, effects)
+	p, err := startWithDiscovery(context.Background(), cfg, config.RoleWorker, rt, nil, wl, nil, options, effects)
 	if err != nil {
 		wl.Close()
 		t.Fatal(err)
@@ -556,7 +556,7 @@ func TestProcessPreservesRuntimeNetworkCleanupError(t *testing.T) {
 	rt := &stopRuntime{Runtime: fakeruntime.New(), entered: make(chan struct{}), release: release, stopErr: net.ErrClosed}
 	cfg := localConfig()
 	cfg.ControllerAddress = "127.0.0.1:1"
-	p, err := startWithDiscovery(context.Background(), cfg, config.RoleWorker, rt, nil, localListener(t, "127.0.0.1:0"), Options{Network: Local}, testDiscovery())
+	p, err := startWithDiscovery(context.Background(), cfg, config.RoleWorker, rt, nil, localListener(t, "127.0.0.1:0"), nil, Options{Network: Local}, testDiscovery())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -590,7 +590,7 @@ func TestProcessFatalAcceptPreservesFirstCloseFailure(t *testing.T) {
 				wl = listener
 				cfg.ControllerAddress = "127.0.0.1:1"
 			}
-			p, err := startWithDiscovery(context.Background(), cfg, role, fakeruntime.New(), cl, wl, Options{Network: Local}, testDiscovery())
+			p, err := startWithDiscovery(context.Background(), cfg, role, fakeruntime.New(), cl, wl, nil, Options{Network: Local}, testDiscovery())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -626,7 +626,7 @@ func TestControllerAdvertisesBoundPortWithoutBonjour(t *testing.T) {
 	discover.advertise = func(context.Context, discovery.ControllerInfo) (func(), error) {
 		return nil, errors.New("multicast unavailable")
 	}
-	p, err := startWithDiscovery(context.Background(), config.Default(), config.RoleController, nil, listener, nil, Options{Network: LAN}, discover)
+	p, err := startWithDiscovery(context.Background(), config.Default(), config.RoleController, nil, listener, nil, nil, Options{Network: LAN}, discover)
 	if err != nil {
 		t.Fatal(err)
 	}

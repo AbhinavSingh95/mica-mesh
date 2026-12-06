@@ -12,7 +12,7 @@ service ControllerService {
   rpc RunInference(InferenceRequest) returns (stream InferenceEvent);
 }
 service WorkerService {
-  // Major 2 requires this distinct method. A major 1 Agent at a reused
+  // Major 2 introduced this distinct method. A major 1 Agent at a reused
   // endpoint must reject dispatch before its runtime can see the request.
   rpc Dispatch(DispatchRequest) returns (stream InferenceEvent);
   rpc Health(HealthRequest) returns (HealthResponse);
@@ -61,12 +61,13 @@ message WorkerReport {
   string last_error = 4;
 }
 message RegisterWorkerRequest {
+  reserved 6;
+  reserved "backend";
   string worker_id = 1;
   string endpoint = 2;
   uint32 protocol_major = 3;
   HardwareInfo hardware = 4;
   string runtime_version = 5;
-  string backend = 6;
   ModelDescriptor model = 7;
   uint32 capacity = 8;
   WorkerReport report = 9;
@@ -89,12 +90,13 @@ message GetClusterStatusResponse {
 // A controller-owned snapshot. Heartbeat age is measured from receipt time,
 // never from a worker-supplied timestamp. Reported activity and reservation differ.
 message WorkerInfo {
+  reserved 6;
+  reserved "backend";
   string worker_id = 1;
   string endpoint = 2;
   uint32 protocol_major = 3;
   HardwareInfo hardware = 4;
   string runtime_version = 5;
-  string backend = 6;
   ModelDescriptor model = 7;
   uint32 capacity = 8;
   WorkerReport report = 9;
@@ -108,11 +110,26 @@ message HealthResponse {
   string worker_id = 1;
   WorkerReport report = 2;
 }
+// Unspecified and unknown values are invalid input.
+enum ChatRole {
+  CHAT_ROLE_UNSPECIFIED = 0;
+  CHAT_ROLE_SYSTEM = 1;
+  CHAT_ROLE_USER = 2;
+  CHAT_ROLE_ASSISTANT = 3;
+}
+message ChatMessage {
+  ChatRole role = 1;
+  string content = 2;
+}
+// Messages are the complete model context for this request, in application
+// order. The mesh keeps none of them after the request ends.
 message InferenceRequest {
+  reserved 3;
+  reserved "prompt";
   string request_id = 1;
   string model_id = 2;
-  string prompt = 3;
   int32 max_output_tokens = 4;
+  repeated ChatMessage messages = 5;
 }
 message DispatchRequest {
   // Process UUID from the Controller reservation. The Agent checks it before admission.

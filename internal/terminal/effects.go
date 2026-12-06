@@ -23,6 +23,7 @@ import (
 // app.Process; tests can hold startup and shutdown without launching a runtime.
 type roleHandle struct {
 	endpoint, dialAddress string
+	apiBaseURL            string // Empty for Agent.
 	snapshot              func() (app.AgentStatus, bool)
 	wait, close           func() error
 }
@@ -53,7 +54,7 @@ func productionEffects() sessionEffects {
 			if err != nil {
 				return nil, err
 			}
-			return &roleHandle{endpoint: p.AdvertisedControllerAddress(), dialAddress: p.ControllerAddress(), snapshot: p.AgentStatus, wait: p.Wait, close: p.Close}, nil
+			return &roleHandle{endpoint: p.AdvertisedControllerAddress(), dialAddress: p.ControllerAddress(), apiBaseURL: p.APIBaseURL(), snapshot: p.AgentStatus, wait: p.Wait, close: p.Close}, nil
 		},
 		connect: func(address string) (*controllerConnection, error) {
 			c, err := client.New(address)

@@ -91,11 +91,12 @@ class PayloadTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 inventory(self.payload, "arm64", lambda binary: info)
 
-    def test_intel_cpu_needs_no_metal(self):
+    def test_intel_payload_is_rejected(self):
         old = self.payload / "runtime/arm64"
         old.rename(self.payload / "runtime/amd64")
-        info = {"architecture": "x86_64", "libraries": ["/System/Library/Frameworks/Accelerate.framework/Versions/A/Accelerate"], "rpaths": [], "metal_bytes": 0}
-        self.assertEqual(len(inventory(self.payload, "amd64", lambda binary: info)), 3)
+        info = {"architecture": "x86_64", "libraries": [], "rpaths": [], "metal_bytes": 0}
+        with self.assertRaises(ValueError):
+            inventory(self.payload, "amd64", lambda binary: info)
 
     def test_source_commit_and_local_changes_are_rejected(self):
         for commit, status in (("0" * 40, ""), (COMMIT, " M CMakeLists.txt"),
@@ -111,7 +112,7 @@ class PayloadTests(unittest.TestCase):
         sentinel = output / "keep"
         sentinel.write_bytes(b"preserve")
         with self.assertRaises(ValueError):
-            prepare(self.root, output, Path("/cmake"), "13.7", run=lambda args: COMMIT)
+            prepare(self.root, output, Path("/cmake"), "26.4", run=lambda args: COMMIT)
         self.assertEqual(sentinel.read_bytes(), b"preserve")
 
     def test_native_inspection_reads_architecture_dependencies_and_resources(self):
@@ -171,13 +172,13 @@ class PayloadTests(unittest.TestCase):
                 return "Section\n sectname __ggml_metallib\n segname __DATA\n size 0x7\n"
             return ""
         with patch("tools.release.prepare_runtime.platform.system", return_value="Darwin"), patch("tools.release.prepare_runtime.platform.machine", return_value="arm64"):
-            prepare(source, output, Path("/cmake"), "13.7", run=run)
+            prepare(source, output, Path("/cmake"), "26.4", run=run)
         self.assertTrue((output / "build-record.json").exists(), "preparation must produce the build record")
         record = json.loads((output / "build-record.json").read_text())
         self.assertEqual(record["source_commit"], COMMIT)
         self.assertEqual(record["architecture"], "arm64")
         self.assertEqual(record["runtime_version"], "0.5.0")
-        self.assertEqual(record["deployment_target"], "13.7")
+        self.assertEqual(record["deployment_target"], "26.4")
         self.assertEqual(record["cmake_settings"]["BUILD_SHARED_LIBS"], "OFF")
         self.assertEqual(record["cmake_settings"].get("CMAKE_SKIP_RPATH"), "ON")
         self.assertEqual(record["cmake_settings"]["GGML_METAL_EMBED_LIBRARY"], "ON")
@@ -207,7 +208,7 @@ class PayloadTests(unittest.TestCase):
             self.fail("unexpected fixture operation")
         with patch("tools.release.prepare_runtime.platform.system", return_value="Darwin"), patch("tools.release.prepare_runtime.platform.machine", return_value="arm64"):
             with self.assertRaises(CommandCleanupError):
-                prepare(self.root, output, Path("/cmake"), "13.7", run=run)
+                prepare(self.root, output, Path("/cmake"), "26.4", run=run)
         self.assertTrue((output / "build/keep").exists(), "cleanup must preserve files until child completion is confirmed")
         self.assertEqual((output / "build/keep").read_text(), "owned active input")
 
@@ -234,7 +235,7 @@ before = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
 def preparation(*args):
     os.kill(os.getpid(), signal.SIGTERM)
 prepare_runtime.prepare = preparation
-sys.argv = ['prepare_runtime', '--source', '/source', '--output', '/output', '--cmake', '/cmake', '--deployment-target', '13.7']
+sys.argv = ['prepare_runtime', '--source', '/source', '--output', '/output', '--cmake', '/cmake', '--deployment-target', '26.4']
 result = prepare_runtime.main()
 after = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
 assert result == 1

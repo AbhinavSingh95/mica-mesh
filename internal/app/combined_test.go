@@ -44,7 +44,7 @@ func TestCombinedModeUsesSameAdmissionPath(t *testing.T) {
 	memberDone := make(chan error, 1)
 	serveDone := make(chan error, 1)
 	peerID := "00000000-0000-4000-8000-000000000011"
-	peer := worker.New(peerID, mesh.Config{Backend: cfg.Backend, Model: cfg.ModelDescriptor}, &meshv1.HardwareInfo{Hostname: "external"}, peerRT)
+	peer := worker.New(peerID, mesh.Config{Model: cfg.ModelDescriptor}, &meshv1.HardwareInfo{Hostname: "external"}, peerRT)
 	server := grpc.NewServer(protocol.GenerationServerOption(), grpc.MaxRecvMsgSize(protocol.GenerationMessageBytes), grpc.MaxSendMsgSize(protocol.StatusMessageBytes))
 	meshv1.RegisterWorkerServiceServer(server, peer)
 	go func() {
@@ -101,7 +101,7 @@ func TestCombinedModeUsesSameAdmissionPath(t *testing.T) {
 	ready()
 	infer := func(id string) grpc.ServerStreamingClient[meshv1.InferenceEvent] {
 		t.Helper()
-		s, err := client.RunInference(ctx, &meshv1.InferenceRequest{RequestId: id, ModelId: cfg.Model, Prompt: "hello", MaxOutputTokens: 5})
+		s, err := client.RunInference(ctx, &meshv1.InferenceRequest{RequestId: id, ModelId: cfg.Model, Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "hello"}}, MaxOutputTokens: 5})
 		if err != nil {
 			t.Fatal(err)
 		}

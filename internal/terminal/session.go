@@ -13,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
+	"github.com/AbhinavSingh95/mica-mesh/internal/client"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/doctor"
@@ -425,6 +426,7 @@ func (s *session) completeOperation(r operationResult) {
 	case starting:
 		s.process = r.process
 		s.state.endpoint = r.process.endpoint
+		s.state.apiBaseURL = r.process.apiBaseURL
 		s.processDone = make(chan error, 1)
 		out := s.processDone
 		p := r.process
@@ -989,8 +991,8 @@ func (s *session) submit(prompt string) {
 		return
 	}
 	cfg := s.options.Config
-	req := &meshv1.InferenceRequest{RequestId: uuid.NewString(), ModelId: cfg.Model, Prompt: prompt, MaxOutputTokens: int32(cfg.MaxOutputTokens)}
-	if err := protocol.ValidateRequest(req, cfg.Model); err != nil {
+	req := client.PromptRequest(uuid.NewString(), cfg.Model, prompt, cfg.MaxOutputTokens)
+	if _, err := protocol.ValidateRequest(req, cfg.Model); err != nil {
 		s.state.notice = err.Error()
 		s.publish()
 		return

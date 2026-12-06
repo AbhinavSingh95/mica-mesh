@@ -90,7 +90,8 @@ func (s *Service) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStre
 		return status.Error(codes.Unavailable, "selected Agent process is unavailable")
 	}
 	req := dispatch.GetRequest()
-	if err := protocol.ValidateRequest(req, s.cfg.Model.ID); err != nil {
+	messages, err := protocol.ValidateRequest(req, s.cfg.Model.ID)
+	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -124,7 +125,7 @@ func (s *Service) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStre
 	}()
 	started := false
 	var terminal *meshv1.Completed
-	err := s.rt.Generate(ctx, mesh.Request{ID: req.RequestId, ModelID: req.ModelId, Prompt: req.Prompt, MaxOutputTokens: int(req.MaxOutputTokens)}, func(e mesh.Event) error {
+	err = s.rt.Generate(ctx, mesh.Request{ID: req.RequestId, ModelID: req.ModelId, Messages: messages, MaxOutputTokens: int(req.MaxOutputTokens)}, func(e mesh.Event) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
