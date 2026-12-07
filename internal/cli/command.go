@@ -193,7 +193,7 @@ func resolveWorkerConfig(ctx context.Context, c command) (config.Config, error) 
 	}
 	layout, err := (setup.Layout{}).Resolve(!c.assets.ModelPath)
 	if err != nil {
-		return c.cfg, &setup.ErrNotPrepared{Cause: err}
+		return c.cfg, err // Each Resolve error names its own recovery step.
 	}
 	cfg, _, err := setup.ResolveManaged(ctx, c.cfg, c.assets, layout)
 	if err != nil {

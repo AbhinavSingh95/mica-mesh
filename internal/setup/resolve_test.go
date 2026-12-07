@@ -158,6 +158,70 @@ func TestManagedResolutionRejectsUnpreparedFiles(t *testing.T) {
 	}
 }
 
+// Each message names its recovery once. Only failures that setup repairs lead
+// to guided consent.
+func TestNotPreparedNamesOneRecoveryStep(t *testing.T) {
+	for _, tc := range []struct {
+		failure, step string
+		needsSetup    bool
+	}{
+		{"missing receipt", "; run mica-mesh setup", true},
+		{"stale receipt", "; run mica-mesh setup", true},
+		{"model size", "; move it aside, then run mica-mesh setup", false},
+		{"model link", "; move it aside, then run mica-mesh setup", false},
+		{"damaged package", "; reinstall the native package. Then run mica-mesh setup if Agent uses the managed model", false},
+		{"descriptor", "; use manual paths for another descriptor", false},
+	} {
+		t.Run(tc.failure, func(t *testing.T) {
+			m, receipt := writePinnedInstallation(t)
+			cfg := config.Default()
+			var err error
+			switch tc.failure {
+			case "missing receipt":
+				err = os.Remove(receipt)
+			case "stale receipt":
+				var data []byte
+				if data, err = os.ReadFile(receipt); err == nil {
+					data = []byte(strings.Replace(string(data), `"version":"0.1.0"`, `"version":"0.0.9"`, 1))
+					err = os.WriteFile(receipt, data, 0600)
+				}
+			case "model size":
+				err = os.Truncate(activeModel(m), 1)
+			case "model link":
+				outside := filepath.Join(t.TempDir(), "model")
+				if err = os.Rename(activeModel(m), outside); err == nil {
+					err = os.Symlink(outside, activeModel(m))
+				}
+			case "damaged package":
+				err = os.Remove(filepath.Join(m.layout.ReleaseRoot, "release.json"))
+			case "descriptor":
+				cfg.ModelDescriptor.ContextTokens++
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = ResolveManaged(context.Background(), cfg, config.AssetFields{}, m.layout)
+			var unavailable *ErrNotPrepared
+			if !errors.As(err, &unavailable) {
+				t.Fatalf("error = %v", err)
+			}
+			message := err.Error()
+			cause, found := strings.CutSuffix(message, tc.step)
+			if !found {
+				t.Fatalf("message does not end with %q: %s", tc.step, message)
+			}
+			for _, step := range []string{"run ", "reinstall", "move ", "Install", "use manual"} {
+				if strings.Contains(cause, step) {
+					t.Errorf("message repeats a recovery step %q: %s", step, message)
+				}
+			}
+			if unavailable.NeedsSetup() != tc.needsSetup {
+				t.Errorf("NeedsSetup = %v, want %v", unavailable.NeedsSetup(), tc.needsSetup)
+			}
+		})
+	}
+}
+
 func TestInstalledReleaseRootFollowsExecutableLink(t *testing.T) {
 	root := t.TempDir()
 	executable := filepath.Join(root, "bundle", "bin", "mica-mesh")

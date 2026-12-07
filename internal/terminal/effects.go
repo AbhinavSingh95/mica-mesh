@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -94,9 +93,9 @@ func checkAgentFiles(ctx context.Context, o Options) (Options, bool, error) {
 		o.Config = cfg
 		return o, false, validateRole(o)
 	}
-	// Consent needs a verified package and managed files that setup can make:
-	// missing files, or a receipt that setup replaces.
-	if release == nil || !errors.Is(err, os.ErrNotExist) && !errors.Is(err, setup.ErrReceiptUnusable) {
+	// Consent needs a verified package and a failure that setup repairs.
+	var unprepared *setup.ErrNotPrepared
+	if release == nil || !errors.As(err, &unprepared) || !unprepared.NeedsSetup() {
 		return o, false, err
 	}
 	return o, true, nil

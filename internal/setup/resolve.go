@@ -12,16 +12,28 @@ import (
 )
 
 // ErrNotPrepared reports unavailable managed assets and preserves their cause.
+// Its message names each recovery step once: mica-mesh setup when setup repairs
+// the cause, otherwise the step that the cause names. A package cause names the
+// reinstall; setup then follows for the managed model.
 type ErrNotPrepared struct {
 	Cause          error
 	PackageInvalid bool // The installed release failed verification.
 }
 
+// NeedsSetup reports whether mica-mesh setup repairs the failure: managed files
+// are missing, or the setup receipt is one that setup replaces.
+func (e *ErrNotPrepared) NeedsSetup() bool {
+	return !e.PackageInvalid && (errors.Is(e.Cause, os.ErrNotExist) || errors.Is(e.Cause, errReceiptUnusable))
+}
+
 func (e *ErrNotPrepared) Error() string {
-	if e.PackageInvalid {
-		return fmt.Sprintf("check installed package: %v. Install the native package. If you need the managed model, run mica-mesh setup", e.Cause)
+	switch {
+	case e.PackageInvalid:
+		return fmt.Sprintf("check installed package: %v. Then run mica-mesh setup if Agent uses the managed model", e.Cause)
+	case e.NeedsSetup():
+		return fmt.Sprintf("managed files are not prepared: %v; run mica-mesh setup", e.Cause)
 	}
-	return fmt.Sprintf("managed files are not prepared: %v; run mica-mesh setup", e.Cause)
+	return fmt.Sprintf("managed files are not prepared: %v", e.Cause)
 }
 func (e *ErrNotPrepared) Unwrap() error { return e.Cause }
 
@@ -46,7 +58,7 @@ func ResolveManaged(ctx context.Context, cfg config.Config, fields config.AssetF
 		return cfg, nil, &ErrNotPrepared{Cause: errors.New("managed files require the pinned model descriptor; use manual paths for another descriptor")}
 	}
 	if err := checkReleaseRoot(layout.ReleaseRoot); err != nil {
-		return cfg, nil, &ErrNotPrepared{Cause: err, PackageInvalid: true}
+		return cfg, nil, &ErrNotPrepared{Cause: fmt.Errorf("%w; reinstall the native package", err), PackageInvalid: true}
 	}
 	release, err := LoadRelease(ctx, layout.ReleaseRoot)
 	if interrupted := ctx.Err(); interrupted != nil {
@@ -93,7 +105,7 @@ func (l Layout) Resolve(managedModel bool) (Layout, error) {
 	if l.ReleaseRoot == "" {
 		executable, err := os.Executable()
 		if err != nil {
-			return l, fmt.Errorf("find installed CLI: %w", err)
+			return l, fmt.Errorf("find installed CLI: %w; reinstall the native package", err)
 		}
 		l.ReleaseRoot, err = installedReleaseRoot(executable)
 		if err != nil {
@@ -123,7 +135,7 @@ func (l Layout) ManagedDataRoot() (string, error) {
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("find managed data home: %w", err)
+		return "", fmt.Errorf("find managed data home: %w; set HOME to your home folder", err)
 	}
 	return filepath.Join(home, "Library", "Application Support", "Mica Mesh"), nil
 }

@@ -70,7 +70,7 @@ func LoadRelease(ctx context.Context, root string) (release Release, err error) 
 	}
 	data, readErr := io.ReadAll(io.LimitReader(manifest, maxManifestBytes+1))
 	if err := errors.Join(readErr, manifest.Close()); err != nil {
-		return Release{}, fmt.Errorf("read release manifest: %w", err)
+		return Release{}, fmt.Errorf("read release manifest: %w; reinstall the native package", err)
 	}
 	if len(data) > maxManifestBytes {
 		return Release{}, errors.New("release manifest exceeds 64 KiB; reinstall the native package")
@@ -78,7 +78,7 @@ func LoadRelease(ctx context.Context, root string) (release Release, err error) 
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&release); err != nil {
-		return Release{}, fmt.Errorf("decode release manifest: %w", err)
+		return Release{}, fmt.Errorf("decode release manifest: %w; reinstall the native package", err)
 	}
 	if err := strictJSON(data, release.Schema); err != nil {
 		return Release{}, fmt.Errorf("decode release manifest: %w; reinstall the native package", err)
@@ -89,7 +89,7 @@ func LoadRelease(ctx context.Context, root string) (release Release, err error) 
 	listed := make(map[string]ReleaseFile, len(release.Files))
 	for _, entry := range release.Files {
 		if _, exists := listed[entry.Path]; exists {
-			return Release{}, fmt.Errorf("duplicate release path %q", entry.Path)
+			return Release{}, fmt.Errorf("duplicate release path %q; reinstall the native package", entry.Path)
 		}
 		listed[entry.Path] = entry
 	}
