@@ -94,8 +94,9 @@ func checkAgentFiles(ctx context.Context, o Options) (Options, bool, error) {
 		o.Config = cfg
 		return o, false, validateRole(o)
 	}
-	// Only a verified package and missing managed model files can lead to consent.
-	if release == nil || !errors.Is(err, os.ErrNotExist) {
+	// Consent needs a verified package and managed files that setup can make:
+	// missing files, or a receipt that setup replaces.
+	if release == nil || !errors.Is(err, os.ErrNotExist) && !errors.Is(err, setup.ErrReceiptUnusable) {
 		return o, false, err
 	}
 	return o, true, nil

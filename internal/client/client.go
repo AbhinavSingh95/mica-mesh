@@ -11,7 +11,10 @@ import (
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 // DefaultSystemMessage precedes each CLI prompt. Applications that use the
@@ -32,8 +35,29 @@ func PromptRequest(id, modelID, prompt string, maxOutputTokens int) *meshv1.Infe
 // Client owns one reusable Controller connection. The caller closes it after
 // its calls end and supplies the deadlines for Generate and Status.
 type Client struct {
-	conn *grpc.ClientConn
-	rpc  meshv1.ControllerServiceClient
+	address string
+	conn    *grpc.ClientConn
+	rpc     meshv1.ControllerServiceClient
+}
+
+// UnreachableError reports a call that failed before the Controller answered.
+// Err keeps the transport status for callers that need it.
+type UnreachableError struct {
+	Address string
+	Err     error
+}
+
+func (e *UnreachableError) Error() string { return "cannot reach the Controller at " + e.Address }
+func (e *UnreachableError) Unwrap() error { return e.Err }
+
+// reach classifies a failed call. A Controller's own Unavailable status keeps
+// its text: the connection is ready when the Controller sends one.
+func (c *Client) reach(err error) error {
+	code := status.Code(err)
+	if (code == codes.Unavailable || code == codes.DeadlineExceeded) && c.conn.GetState() != connectivity.Ready {
+		return &UnreachableError{Address: c.address, Err: err}
+	}
+	return err
 }
 
 // New creates a client for a resolved Controller address. It does not discover
@@ -46,7 +70,7 @@ func New(address string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{conn: conn, rpc: meshv1.NewControllerServiceClient(conn)}, nil
+	return &Client{address: address, conn: conn, rpc: meshv1.NewControllerServiceClient(conn)}, nil
 }
 
 // Generate validates and delivers events synchronously, with no response queue.
@@ -63,7 +87,7 @@ func (c *Client) Generate(ctx context.Context, req *meshv1.InferenceRequest, emi
 	defer cancel()
 	stream, err := c.rpc.RunInference(ctx, req)
 	if err != nil {
-		return err
+		return c.reach(err)
 	}
 	finished := false
 	defer func() {
@@ -80,6 +104,9 @@ func (c *Client) Generate(ctx context.Context, req *meshv1.InferenceRequest, emi
 		event, err := stream.Recv()
 		if err != nil {
 			finished = true
+			if err != io.EOF && !started {
+				return c.reach(err) // No event arrived, so the Controller may never have answered.
+			}
 			if err != io.EOF {
 				return err
 			}
@@ -121,7 +148,7 @@ func (c *Client) Generate(ctx context.Context, req *meshv1.InferenceRequest, emi
 func (c *Client) Status(ctx context.Context) (*meshv1.GetClusterStatusResponse, error) {
 	response, err := c.rpc.GetClusterStatus(ctx, &meshv1.GetClusterStatusRequest{}, grpc.MaxCallRecvMsgSize(protocol.StatusMessageBytes))
 	if err != nil {
-		return nil, err
+		return nil, c.reach(err)
 	}
 	if response == nil || uuid.Validate(response.ControllerId) != nil {
 		return nil, errors.New("malformed controller status identity")

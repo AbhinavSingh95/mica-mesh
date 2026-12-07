@@ -122,6 +122,14 @@ func ownLogger(stderr *os.File, cancel context.CancelFunc) (func(), func() bool)
 
 func installLogger(sink io.Writer) func() {
 	previous, writer, flags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewTextHandler(sink, nil)))
+	// The guided /logs view is read by people on one Mac: a short local time
+	// keeps lines readable. Plain mode keeps full RFC 3339 times for files.
+	shortTime := func(groups []string, a slog.Attr) slog.Attr {
+		if len(groups) == 0 && a.Key == slog.TimeKey {
+			return slog.String(slog.TimeKey, a.Value.Time().Format("15:04:05.000"))
+		}
+		return a
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(sink, &slog.HandlerOptions{ReplaceAttr: shortTime})))
 	return func() { slog.SetDefault(previous); log.SetOutput(writer); log.SetFlags(flags) }
 }

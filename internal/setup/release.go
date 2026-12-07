@@ -106,6 +106,45 @@ func LoadRelease(ctx context.Context, root string) (release Release, err error) 
 
 var macOSVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+(\.[0-9]+)?$`)
 
+func validateVersion(v string) error {
+	if v == "" || v == "." || v == ".." || strings.ContainsAny(v, "/\\") {
+		return errors.New("product version must be a directory name")
+	}
+	for _, c := range v {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || strings.ContainsRune(".-_", c)) {
+			return errors.New("invalid product version")
+		}
+	}
+	return nil
+}
+
+// InstalledVersion reads this executable's product version for display. It
+// reads only the bounded manifest and does not verify payload files; LoadRelease
+// verifies them before any file is used. It returns "" outside an installed package.
+func InstalledVersion() string {
+	layout, err := (Layout{}).Resolve(false)
+	if err != nil {
+		return ""
+	}
+	fd, err := unix.Open(layout.ReleaseRoot, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return ""
+	}
+	defer unix.Close(fd)
+	manifest, err := openRegular(fd, "release.json")
+	if err != nil {
+		return ""
+	}
+	defer manifest.Close()
+	var release struct {
+		Version string `json:"version"`
+	}
+	if json.NewDecoder(io.LimitReader(manifest, maxManifestBytes)).Decode(&release) != nil || validateVersion(release.Version) != nil {
+		return ""
+	}
+	return release.Version
+}
+
 func validateRelease(r Release) error {
 	switch r.Schema {
 	case 1:
@@ -127,13 +166,8 @@ func validateRelease(r Release) error {
 	default:
 		return fmt.Errorf("unsupported release schema %d", r.Schema)
 	}
-	if r.Version == "" || r.Version == "." || r.Version == ".." || strings.ContainsAny(r.Version, "/\\") {
-		return errors.New("product version must be a directory name")
-	}
-	for _, c := range r.Version {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || strings.ContainsRune(".-_", c)) {
-			return errors.New("invalid product version")
-		}
+	if err := validateVersion(r.Version); err != nil {
+		return err
 	}
 	if r.Architecture != "arm64" {
 		return errors.New("package architecture is not Apple silicon")

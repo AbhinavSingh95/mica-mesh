@@ -16,6 +16,11 @@ import (
 
 const maxReceiptBytes = 64 * 1024
 
+// ErrReceiptUnusable reports a setup receipt that setup replaces: it cannot be
+// read as a receipt, or it describes another release or model. Setup reuses a
+// model file that still verifies.
+var ErrReceiptUnusable = errors.New("setup receipt is not usable")
+
 type receiptModel struct {
 	ID            string `json:"id"`
 	SizeBytes     int64  `json:"size_bytes"`
@@ -70,20 +75,20 @@ func LoadInstallation(ctx context.Context, layout Layout, release Release) (resu
 		return Installation{}, fmt.Errorf("read setup receipt: %w", err)
 	}
 	if len(data) > maxReceiptBytes {
-		return Installation{}, errors.New("setup receipt exceeds 64 KiB; run setup again")
+		return Installation{}, fmt.Errorf("%w: it exceeds 64 KiB; run setup again", ErrReceiptUnusable)
 	}
 	if err := strictReceiptJSON(data); err != nil {
-		return Installation{}, fmt.Errorf("invalid setup receipt: %w; run setup again", err)
+		return Installation{}, fmt.Errorf("%w: %w; run setup again", ErrReceiptUnusable, err)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var record receipt
 	if err := decoder.Decode(&record); err != nil {
-		return Installation{}, fmt.Errorf("decode setup receipt: %w; run setup again", err)
+		return Installation{}, fmt.Errorf("%w: %w; run setup again", ErrReceiptUnusable, err)
 	}
 	model := pinnedModel()
 	if record.Schema != 1 || record.Version != release.Version || record.Architecture != release.Architecture || record.Backend != release.Backend || record.RuntimeVersion != release.RuntimeVersion || record.RuntimeCommit != release.RuntimeCommit || !slices.Equal(record.Files, release.Files) || record.Model != modelRecord(model) || record.VerifiedAt.IsZero() {
-		return Installation{}, errors.New("setup receipt differs from the installed release or pinned model; run setup again")
+		return Installation{}, fmt.Errorf("%w: it differs from the installed release or pinned model; run setup again", ErrReceiptUnusable)
 	}
 	modelFile, err := openRegular(int(root.Fd()), "models/"+model.digest+"/model.gguf")
 	if err != nil {

@@ -34,6 +34,14 @@ type Options struct {
 	Release *setup.Release
 	Role    config.Role
 	Network app.NetworkMode
+	Version string // Shown in the header. Empty means a development build.
+}
+
+func (o Options) displayVersion() string {
+	if o.Version == "" {
+		return "development"
+	}
+	return o.Version
 }
 
 // Run owns one role at a time inside the Console's single program lifetime.
@@ -209,7 +217,7 @@ func newSession(o Options, e sessionEffects, c controls, m *sessionMailbox) *ses
 	} else if o.Role != 0 {
 		phase = checking
 	}
-	return &session{initial: o, options: o, state: sessionSnapshot{network: o.Network, role: o.Role, phase: phase, cfg: o.Config, version: "development", now: e.now()}, effects: e, controls: c, mailbox: m, requestWake: make(chan struct{}, 1), observations: observations{wake: make(chan struct{}, 1)}}
+	return &session{initial: o, options: o, state: sessionSnapshot{network: o.Network, role: o.Role, phase: phase, cfg: o.Config, version: o.displayVersion(), now: e.now()}, effects: e, controls: c, mailbox: m, requestWake: make(chan struct{}, 1), observations: observations{wake: make(chan struct{}, 1)}}
 }
 func (s *session) publish() {
 	s.state.operationBusy = s.operation != nil
@@ -346,7 +354,7 @@ func (s *session) beginRole(parent context.Context, role config.Role) {
 			s.options.Config.ControllerAddress = "127.0.0.1:50051"
 		}
 	}
-	s.state = sessionSnapshot{canChooseLocal: fromPicker && s.options.Network == app.LAN, network: s.options.Network, role: role, phase: checking, cfg: s.options.Config, version: "development"}
+	s.state = sessionSnapshot{canChooseLocal: fromPicker && s.options.Network == app.LAN, network: s.options.Network, role: role, phase: checking, cfg: s.options.Config, version: s.options.displayVersion()}
 	s.roleCtx, s.cancelRole = context.WithCancel(parent)
 	s.choiceMu.Lock()
 	s.choice = ""
@@ -425,8 +433,9 @@ func (s *session) completeOperation(r operationResult) {
 				s.state.notice = "Model files are prepared. Use /start to start Agent."
 			}
 		} else if r.needsConsent {
-			s.fail(errors.New("Agent model files are missing. Use /setup, then /start"))
-			return
+			// Missing files are a normal first step, not a runtime failure.
+			s.state.phase = idle
+			s.state.notice = "Model files need setup. Press Enter for /setup, then S for /start."
 		} else {
 			s.beginNetwork()
 		}
@@ -854,7 +863,7 @@ func (s *session) toPicker() error {
 	}
 	s.options = s.initial
 	s.options.Role = 0
-	s.state = sessionSnapshot{network: s.options.Network, phase: picking, cfg: s.options.Config, version: "development"}
+	s.state = sessionSnapshot{network: s.options.Network, phase: picking, cfg: s.options.Config, version: s.options.displayVersion()}
 	if err != nil {
 		s.state.notice = "Agent stopped with an error: " + cleanText(err.Error()) + ". Choose Agent and use /doctor."
 	}
@@ -1059,7 +1068,7 @@ func (s *session) submit(prompt string) {
 				}
 			case *meshv1.InferenceEvent_Completed:
 				r.mu.Lock()
-				r.view.finish = v.Completed.FinishReason
+				r.view.finish, r.view.outputTokens = v.Completed.FinishReason, v.Completed.GetOutputTokens()
 				r.mu.Unlock()
 			}
 			return nil

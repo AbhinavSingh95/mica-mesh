@@ -25,7 +25,8 @@ func newPrompt() textarea.Model {
 	m.KeyMap.UppercaseWordForward.SetEnabled(false)
 	m.KeyMap.LowercaseWordForward.SetEnabled(false)
 	m.KeyMap.CapitalizeWordForward.SetEnabled(false)
-	m.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("ctrl+j"))
+	// Shift-Enter needs a terminal with extended keys; Ctrl-J works everywhere.
+	m.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("ctrl+j", "shift+enter"))
 	m.Focus()
 	return m
 }
@@ -38,12 +39,11 @@ func updatePrompt(m textarea.Model, msg tea.Msg) (textarea.Model, bool) {
 	case tea.PasteMsg:
 		insertion = v.Content
 	case tea.KeyPressMsg:
-		if v.Code == tea.KeyEnter {
-			return m, true
-		}
 		insertion = v.Text
 		if key.Matches(v, m.KeyMap.InsertNewline) {
 			insertion = "\n"
+		} else if v.Code == tea.KeyEnter {
+			return m, true
 		}
 	default:
 		return m, true

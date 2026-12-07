@@ -67,7 +67,10 @@ func TestAgentStartMissingFilesDoesNotPrepare(t *testing.T) {
 	h := startSession(t, Options{Role: config.RoleWorker, Config: config.Default(), Network: app.Local}, e)
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
 	h.act(action{kind: startAgent})
-	h.await(t, func(s sessionSnapshot) bool { return s.phase == failed })
+	// Missing files return to the workspace with the next step, not a failure.
+	h.await(t, func(s sessionSnapshot) bool {
+		return s.phase == idle && !s.operationBusy && !s.modelPrepared && strings.Contains(s.notice, "/setup")
+	})
 }
 func TestAgentProfileRejectsCompetingActionsAndCancelJoins(t *testing.T) {
 	e := testEffects()

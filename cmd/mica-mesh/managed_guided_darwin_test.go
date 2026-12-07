@@ -115,7 +115,7 @@ func TestStockGuidedAgentConsentHasNoEffects(t *testing.T) {
 			p.await("Enter Prepare files")
 			p.send("\r")
 			p.await("Y Prepare")
-			for _, text := range []string{"qwen2.5-0.5b-instruct-q4_k_m", "491400032", "https://huggingface.co/", "Store:"} {
+			for _, text := range []string{"qwen2.5-0.5b-instruct-q4_k_m", "491400032", "https://huggingface.co/", "/model.gguf"} {
 				if !strings.Contains(p.text(), text) {
 					t.Fatalf("consent missing %q:\n%s", text, p.text())
 				}
@@ -310,6 +310,50 @@ func TestStockGuidedDoctorBeforeSetup(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A changed package can keep its version, so its setup receipt no longer
+// matches. Guided /setup offers the consent that replaces the receipt.
+func TestStockGuidedSetupOffersConsentForStaleReceipt(t *testing.T) {
+	binary, home, root := consentBundle(t)
+	layout := setup.Layout{DataRoot: filepath.Join(home, "Library", "Application Support", "Mica Mesh"), ReleaseRoot: root}
+	writeDoctorInstallation(t, layout)
+	names, err := filepath.Glob(filepath.Join(layout.DataRoot, "installations", "*.json"))
+	if err != nil || len(names) != 1 {
+		t.Fatalf("receipts = %v, %v", names, err)
+	}
+	data, err := os.ReadFile(names[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	record["runtime_commit"] = strings.Repeat("0", 40)
+	if data, err = json.Marshal(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(names[0], data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	proxy := newHeldSetupProxy(t)
+	p := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
+	p.await("Enter Prepare files")
+	p.send("\r")
+	p.await("Y Prepare")
+	p.send("n")
+	p.await("Agent workspace")
+	p.await("Ctrl-C Exit")
+	p.finish(nil, "\x03")
+	select {
+	case host := <-proxy.requests:
+		t.Fatalf("download before consent: %s", host)
+	default:
+	}
+	if after, err := os.ReadFile(names[0]); err != nil || string(after) != string(data) {
+		t.Fatalf("declined consent changed the receipt: %v", err)
 	}
 }
 

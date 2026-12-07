@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/lipgloss/v2"
@@ -12,6 +13,7 @@ import (
 type screenStyles struct {
 	accent, muted, ready, waiting, failure lipgloss.Style
 	border, selected, composer             lipgloss.Style
+	band, code, strong, glint              lipgloss.Style // Transcript and motion.
 }
 
 func (m *screen) setTheme(dark bool) {
@@ -29,6 +31,10 @@ func (m *screen) setTheme(dark bool) {
 		border:   lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border),
 		selected: lipgloss.NewStyle().Foreground(accent).Background(choose(lipgloss.Color("#DFEFE9"), lipgloss.Color("#173A34"))),
 		composer: lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Background(surface),
+		band:     lipgloss.NewStyle().Foreground(accent).Background(surface).Bold(true),
+		code:     lipgloss.NewStyle().Foreground(choose(lipgloss.Color("#6F4A9E"), lipgloss.Color("#C7A6F2"))),
+		strong:   lipgloss.NewStyle().Bold(true),
+		glint:    lipgloss.NewStyle().Foreground(choose(lipgloss.Color("#003D38"), lipgloss.Color("#C9FFF4"))).Bold(true),
 	}
 	styles := textarea.DefaultStyles(dark)
 	styles.Focused.Base = lipgloss.NewStyle().Background(surface)
@@ -55,11 +61,37 @@ func (m *screen) section(label string) string {
 	return m.styles.muted.Render(strings.ToUpper(label))
 }
 
+// motionFrame is the animation step while work is visible. The model ticks
+// only while moving() is true; idle screens start no timer.
+const motionFrame = 100 * time.Millisecond
+
+func (m *screen) clock() time.Time {
+	if m.motionAt.After(m.state.now) {
+		return m.motionAt
+	}
+	return m.state.now
+}
+
 func (m *screen) activity() string {
-	// The owned session already publishes time every 250 ms. No extra timer or
-	// goroutine is needed, and idle views never render this indicator.
-	frames := [...]string{"⠋", "⠙", "⠹", "⠸"}
-	return frames[uint64(m.state.now.UnixMilli()/250)%uint64(len(frames))]
+	frames := [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+	return frames[uint64(m.clock().UnixMilli()/int64(motionFrame/time.Millisecond))%uint64(len(frames))]
+}
+
+// shimmer sweeps a bright band across a short status word, so long work looks
+// alive between text updates. The word itself never changes.
+func (m *screen) shimmer(word string) string {
+	runes := []rune(word)
+	step := int(m.clock().UnixMilli() / int64(motionFrame/time.Millisecond))
+	at := step%(len(runes)+6) - 3 // Pause briefly off each end.
+	var b strings.Builder
+	for i, r := range runes {
+		style := m.styles.accent
+		if i >= at-1 && i <= at+1 {
+			style = m.styles.glint
+		}
+		b.WriteString(style.Render(string(r)))
+	}
+	return b.String()
 }
 
 func (m *screen) statusLabel(label string) string {

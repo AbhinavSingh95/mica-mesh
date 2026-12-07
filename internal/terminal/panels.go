@@ -38,13 +38,18 @@ func (m *screen) commandMenuView(budget int) (string, *tea.Cursor) {
 		if c.unavailable != "" {
 			detail = c.unavailable
 		}
-		line := fmt.Sprintf("%s%-13s %s", prefix, "/"+c.name, detail)
+		parts := [][2]string{{fmt.Sprintf("%s%-13s", prefix, "/"+c.name), " " + detail}}
 		if rows == 2 {
-			line = prefix + "/" + c.name + "\n  " + detail
+			parts = [][2]string{{prefix + "/" + c.name, ""}, {"", "  " + detail}}
 		}
-		// Menu descriptions are summaries; full help remains scrollable.
-		for _, row := range strings.Split(line, "\n") {
-			lines = append(lines, style.Width(m.contentWidth()).MaxWidth(m.contentWidth()).MaxHeight(1).Render(row))
+		width := m.contentWidth()
+		for _, part := range parts {
+			// Menu descriptions are summaries; full help remains scrollable.
+			row := style.Width(width).MaxWidth(width).MaxHeight(1).Render(part[0] + part[1])
+			if i != selected && c.unavailable == "" {
+				row = lipgloss.NewStyle().MaxWidth(width).MaxHeight(1).Render(m.styles.accent.Render(part[0]) + m.styles.muted.Render(part[1]))
+			}
+			lines = append(lines, row)
 		}
 	}
 	if len(matches) == 0 {
@@ -62,10 +67,21 @@ func (m *screen) helpView() string {
 	if m.state.role == config.RoleWorker {
 		text += "\nAgent opens stopped. Press Enter for /setup to check the model files.\nOnce prepared, press S for /start to serve requests.\n/stop keeps your files. /profile saves optional hardware information.\n"
 	}
+	text += "\n" + m.section("Commands")
 	for _, c := range m.commands() {
-		text += "\n/" + c.name + "  " + c.description
+		text += "\n" + m.styles.accent.Render(fmt.Sprintf("/%-11s", c.name)) + " " + c.description
 	}
-	text += "\n\nKeyboard controls\nEnter  Send or select\nCtrl-J  New line\nCtrl-C  Cancel request; press twice to exit\nPgUp/PgDn  Scroll history or details\nF1  Help · F2  Doctor · F3  Roles\nF4  Controller address · F5  Retry · F6  Runtime port"
+	keys := [][2]string{{"Enter", "Send or select"}, {"Ctrl-J", "New line"}, {"Ctrl-C", "Cancel active work. In a running role, press twice to exit."}, {"PgUp/PgDn", "Scroll history or details"}, {"F1", "Help"}, {"F2", "Doctor"}, {"F3", "Roles"}, {"F5", "Retry"}}
+	if m.state.role == config.RoleController {
+		keys = append(keys[:2:2], append([][2]string{{"Shift-Enter", "New line, where the terminal supports it"}, {"↑/↓", "Recall an earlier prompt"}, {"Esc", "Cancel the running answer"}}, keys[2:]...)...)
+	}
+	if m.state.role == config.RoleWorker {
+		keys = append(keys, [2]string{"F4", "Controller address"}, [2]string{"F6", "Runtime port"})
+	}
+	text += "\n\n" + m.section("Keys")
+	for _, k := range keys {
+		text += "\n" + m.styles.accent.Render(fmt.Sprintf("%-11s", k[0])) + "  " + k[1]
+	}
 	return text
 }
 
@@ -158,7 +174,7 @@ func (m *screen) agentsView() string {
 		}
 		label, action := m.workerStatus(w)
 		out += "\n\n" + m.styles.accent.Bold(true).Render(agentName(w.WorkerId)) + "  " + m.statusLabel(label)
-		out += "\nHost  " + cleanText(w.GetHardware().GetHostname()) + "\nAgent listen  " + cleanText(w.Endpoint) + "\nAgent ID  " + cleanText(w.WorkerId)
+		out += "\n" + m.detailGroup("", [][2]string{{"Host", w.GetHardware().GetHostname()}, {"Agent listen", w.Endpoint}, {"Model", w.GetModel().GetId()}, {"Agent ID", w.WorkerId}})
 		if detail := w.LastError; detail != "" {
 			out += "\n" + m.styles.failure.Render(cleanText(detail))
 		}
@@ -175,7 +191,7 @@ func (m *screen) logsView(budget int) string {
 		label = "Paused · End resumes live logs"
 	}
 	header := m.wrap(m.section("Logs") + "\n" + m.styles.muted.Render(label))
-	footer := m.detailFooter("PgUp/PgDn Scroll · End Live · / Commands · Esc Back · Ctrl-C")
+	footer := m.detailFooter("PgUp/PgDn Scroll · End Live · / Commands · Esc Back · " + m.exitHint())
 	room := max(0, budget-lipgloss.Height(header)-lipgloss.Height(footer))
 	if room == 0 {
 		return header + "\n" + footer
@@ -199,6 +215,19 @@ func (m *screen) detailFooter(controls string) string {
 		footer = m.wrap(m.styles.waiting.Render(cleanText(m.notice))) + "\n" + footer
 	}
 	return footer
+}
+
+// exitHint names what Ctrl-C does now. Active work is canceled first; a
+// running role asks for a second press before it exits.
+func (m *screen) exitHint() string {
+	if m.requestBusy() || m.state.operationBusy {
+		return "Ctrl-C Cancel"
+	}
+	return "Ctrl-C Exit"
+}
+
+func (m *screen) panelControls() string {
+	return "PgUp/PgDn Scroll · / Commands · Esc Back · " + m.exitHint()
 }
 
 // Wrap between hints so a key and its action stay together on narrow screens.

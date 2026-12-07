@@ -7,10 +7,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
+	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 )
 
 // Main returns a process exit status. The caller owns signals and supplies their
@@ -30,35 +34,19 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	ctx, cancelInvocation := context.WithCancel(ctx)
 	defer cancelInvocation()
 	if len(args) == 0 || len(args) == 1 && help || len(args) > 0 && args[0] == "ui" && help {
-		release, err := bindOutput(ctx, stdout, stderr)
-		if err != nil {
+		return writeText(ctx, stdout, stderr, usage)
+	}
+	if args[0] == "version" || args[0] == "--version" {
+		if len(args) > 1 {
+			finalDiagnostic(ctx, stderr, "mica-mesh: version takes no options\n")
 			return 1
 		}
-		_, err = fmt.Fprint(stdout, usage)
-		if err != nil {
-			cancelInvocation()
-		}
-		release()
-		if err != nil {
-			finalDiagnostic(ctx, stderr, "mica-mesh: write help: %v\n", err)
-			return 1
-		}
-		return 0
+		return writeText(ctx, stdout, stderr, versionText())
 	}
 	c, err := parse(args)
 	c.verbose = c.verbose || verbose
 	if errors.Is(err, flag.ErrHelp) {
-		release, bindErr := bindOutput(ctx, stdout, stderr)
-		if bindErr != nil {
-			return 1
-		}
-		_, writeErr := fmt.Fprint(stdout, commandHelp(c.name))
-		release()
-		if writeErr != nil {
-			finalDiagnostic(ctx, stderr, "mica-mesh: write help: %v\n", writeErr)
-			return 1
-		}
-		return 0
+		return writeText(ctx, stdout, stderr, commandHelp(c.name))
 	}
 	if err == nil && c.roles&config.RoleWorker != 0 {
 		c.cfg, err = resolveWorkerConfig(ctx, c)
@@ -105,7 +93,7 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 				}
 			}
 		case "status":
-			err = clusterStatus(ctx, c.cfg.ControllerAddress, stdout)
+			err = explainController(clusterStatus(ctx, c.cfg.ControllerAddress, stdout))
 		}
 	}
 	if err != nil {
@@ -119,67 +107,150 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	return 0
 }
 
+// writeText prints help or version text to stdout. A failed write is reported
+// on stderr and fails the invocation.
+func writeText(ctx context.Context, stdout, stderr io.Writer, text string) int {
+	release, err := bindOutput(ctx, stdout, stderr)
+	if err != nil {
+		return 1
+	}
+	_, err = fmt.Fprint(stdout, text)
+	release()
+	if err != nil {
+		finalDiagnostic(ctx, stderr, "mica-mesh: write help: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// versionText names the installed product version and the protocol major.
+// Two Macs can work together only when their protocol majors match.
+func versionText() string {
+	version := setup.InstalledVersion()
+	if version == "" {
+		version = "development"
+	}
+	return fmt.Sprintf("mica-mesh %s (protocol %d)\n", version, protocol.Major)
+}
+
 const usage = `mica-mesh — private LAN inference mesh
 
 Usage:
-  mica-mesh
-  mica-mesh ui
-  mica-mesh controller [--local] [--plain] [options]
-  mica-mesh agent [--local] [--plain] [options]
-  mica-mesh setup [--yes]
-  mica-mesh doctor [--role agent|controller|client] [--probe] [--verbose] [options]
-  mica-mesh start --controller [--worker] [options]
-  mica-mesh start --worker [--controller-address HOST:PORT] [options]
-  mica-mesh status [--controller-address HOST:PORT] [options]
-  mica-mesh run [--controller-address HOST:PORT] [options] "prompt"
+  mica-mesh                 Open the guided role picker (also: mica-mesh ui)
+  mica-mesh controller      Run the Controller
+  mica-mesh agent           Run an Agent
+  mica-mesh setup           Prepare the Agent model files
+  mica-mesh doctor          Check local files and ports
+  mica-mesh status          Show the Agents of a Controller
+  mica-mesh run "PROMPT"    Send one prompt; the answer goes to stdout
+  mica-mesh start           Run services without the guided screen
+  mica-mesh version         Show the version and protocol
 
-On a terminal, mica-mesh opens the guided Controller / Agent picker.
-Use one role in each terminal. Agent opens stopped.
-Choose L at the network screen to keep both roles on this Mac.
-In Agent, press Enter for /setup. Once prepared, press S for /start.
-Use /profile if you want to save hardware information.
-Each Controller prompt is a new request. History is not model context.
-Without a terminal, no arguments print help. --plain runs prepared services.
+Run one role in each terminal. On a terminal, controller and agent open a
+guided screen; --plain runs foreground services instead. Agent opens stopped:
+press Enter for /setup, then S for /start. Each Controller prompt is a new
+request. History is not model context.
 
-` + commandOptions + discoveryHelp
+Try it on one Mac:
+  mica-mesh controller --local     # terminal 1
+  mica-mesh agent --local          # terminal 2
 
-const commandOptions = `Options:
-  --config PATH                 JSON config (default ~/.config/mica-mesh/config.json)
-  --controller-listen HOST:PORT  Controller listener (default 0.0.0.0:50051)
-  --worker-listen HOST:PORT      Agent listener (default 0.0.0.0:50052)
-  --http-listen HOST:PORT        Controller application API (default 127.0.0.1:8081)
-  --advertise-address IPv4       Local LAN IPv4 address override
-  --runtime-binary PATH          Absolute prepared llama-server path
-  --model-path PATH              Absolute prepared GGUF path
-  --runtime-port PORT            Loopback runtime port (default 8080)
-  --model ID                    Requested model ID
-  --max-output-tokens N          1–512 (default 128)
-  --timeout DURATION             Total run budget (default/maximum 300s)
-  --plain                        Use direct output; do not start the guided renderer
-  --verbose                      Show diagnostic details
-  -h, --help                     Show this help
-
+Use mica-mesh COMMAND --help for its options and examples.
 `
 
-const discoveryHelp = `Without --controller-address, discover one compatible LAN controller (3 seconds).
-If multicast is unavailable or several controllers are found, use an explicit address.
-`
+// option is one help line and the space-separated commands it applies to.
+// Every command except setup parses every configuration flag; help lists only
+// the flags that change that command's behavior.
+type option struct{ flag, text, commands string }
+
+var options = []option{
+	{"--local", "Use loopback addresses on this Mac", "controller agent"},
+	{"--plain", "Run without the guided screen", "controller agent"},
+	{"--controller", "Run the Controller service", "start"},
+	{"--worker", "Run the Agent service", "start"},
+	{"--controller-address HOST:PORT", "Controller to use (default: LAN discovery)", "agent start status run doctor"},
+	{"--controller-listen HOST:PORT", "Controller listener (default 0.0.0.0:50051)", "controller start doctor"},
+	{"--http-listen HOST:PORT", "Application API (default 127.0.0.1:8081)", "controller start doctor"},
+	{"--worker-listen HOST:PORT", "Agent listener (default 0.0.0.0:50052)", "agent start doctor"},
+	{"--advertise-address IPv4", "LAN IPv4 address to announce", "controller agent start doctor"},
+	{"--runtime-binary PATH", "llama-server path (default: installed)", "agent start doctor"},
+	{"--model-path PATH", "GGUF model path (default: managed)", "agent start doctor"},
+	{"--runtime-port PORT", "Loopback runtime port (default 8080)", "agent start doctor"},
+	{"--model ID", "Model ID to serve or request", "controller agent start run doctor"},
+	{"--max-output-tokens N", "Output limit, 1–512 (default 128)", "controller run"},
+	{"--timeout DURATION", "Budget per prompt, up to 300s (default 300s)", "controller run"},
+	{"--role agent|controller|client", "Role to check (default agent)", "doctor"},
+	{"--probe", "Start and stop the Agent runtime once", "doctor"},
+	{"--yes", "Prepare files without asking (scripts)", "setup"},
+	{"--config PATH", "JSON config (~/.config/mica-mesh/config.json)", "controller agent start status run doctor"},
+	{"--verbose", "Show check details", "doctor"},
+	{"-h, --help", "Show this help", "controller agent start status run doctor setup"},
+}
+
+var commandSummaries = map[string]string{
+	"controller": `Usage: mica-mesh controller [--local] [--plain] [options]
+
+Run the Controller. On a terminal it opens a guided screen that shows
+connected Agents and sends test prompts. Applications use its API.
+--plain runs a foreground service; use run to send prompts.
+`,
+	"agent": `Usage: mica-mesh agent [--local] [--plain] [options]
+
+Run an Agent. On a terminal it opens a guided workspace, stopped.
+Press Enter for /setup, then S for /start. /stop keeps your files.
+/profile saves optional hardware information.
+--plain serves prepared files in the foreground. It never downloads.
+`,
+	"setup": `Usage: mica-mesh setup [--yes]
+
+Prepare the pinned model in your managed data folder. Setup reuses a
+verified file and downloads only a missing or different file.
+`,
+	"doctor": `Usage: mica-mesh doctor [--role agent|controller|client] [--probe] [options]
+
+Check local files, ports and configuration. No Controller connection is tested.
+`,
+	"start": `Usage: mica-mesh start --controller [--worker] [options]
+       mica-mesh start --worker [--controller-address HOST:PORT] [options]
+
+Run services in the foreground without the guided screen or prompts.
+`,
+	"status": `Usage: mica-mesh status [--controller-address HOST:PORT] [options]
+
+Print the Controller ID and one key=value line per Agent to stdout.
+`,
+	"run": `Usage: mica-mesh run [--controller-address HOST:PORT] [options] "PROMPT"
+
+Send one independent prompt. Generated text goes to stdout as it arrives.
+Request details go to stderr as key=value lines. Use -- before a prompt
+that starts with a dash.
+`,
+}
+
+var examples = map[string]string{
+	"controller": "mica-mesh controller --local\nmica-mesh controller --http-listen 127.0.0.1:9000",
+	"agent":      "mica-mesh agent --local\nmica-mesh agent --controller-address 192.168.1.20:50051",
+	"setup":      "mica-mesh setup\nmica-mesh setup --yes",
+	"doctor":     "mica-mesh doctor\nmica-mesh doctor --role controller\nmica-mesh doctor --probe",
+	"start":      "mica-mesh start --worker --controller-address 192.168.1.20:50051",
+	"status":     "mica-mesh status --controller-address 127.0.0.1:50051",
+	"run":        "mica-mesh run \"Name three uses for a mesh.\"\nmica-mesh run --controller-address 127.0.0.1:50051 \"Hello\" > answer.txt",
+}
 
 func commandHelp(name string) string {
-	switch name {
-	case "controller", "agent":
-		return "Usage: mica-mesh " + name + " [--local] [--plain] [options]\nRun one role per terminal. A usable terminal opens its guided screen.\nController accepts prompts. Agent opens stopped and owns its runtime.\nAgent: press Enter for /setup. Once prepared, press S for /start.\nUse /stop to return to the workspace. Use /profile for optional hardware information.\nPlain Controller accepts requests through run. No prompts or downloads in plain mode.\n--local uses loopback only: Controller 127.0.0.1:50051, Agent 127.0.0.1:50052.\n--plain runs foreground services.\n\n" + commandOptions + discoveryHelp
-	case "setup":
-		return "Usage: mica-mesh setup [--yes]\nPrepare the pinned model in your managed data folder.\nUse --yes to consent in scripts. Setup needs an installed native runtime bundle.\n"
-	case "doctor":
-		return "Usage: mica-mesh doctor [--role agent|controller|client] [--probe] [--verbose] [options]\nCheck local files and ports. Default role: agent.\n--probe starts and stops the Agent runtime. --verbose shows diagnostic details.\n" + commandOptions
-	case "start":
-		return "Usage: mica-mesh start --controller [--worker] [options]\n       mica-mesh start --worker [--controller-address HOST:PORT] [options]\n\n" + commandOptions + discoveryHelp
-	case "run":
-		return "Usage: mica-mesh run [--controller-address HOST:PORT] [options] \"prompt\"\n\n" + commandOptions + discoveryHelp
-	case "status":
-		return "Usage: mica-mesh status [--controller-address HOST:PORT] [options]\n\n" + commandOptions + discoveryHelp
-	default:
+	summary, ok := commandSummaries[name]
+	if !ok {
 		return usage
 	}
+	text := summary + "\nOptions:\n"
+	for _, o := range options {
+		if slices.Contains(strings.Fields(o.commands), name) {
+			text += fmt.Sprintf("  %-30s  %s\n", o.flag, o.text)
+		}
+	}
+	text += "\nExamples:\n"
+	for _, line := range strings.Split(examples[name], "\n") {
+		text += "  " + line + "\n"
+	}
+	return text
 }

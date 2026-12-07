@@ -350,3 +350,44 @@ func TestStatusRejectsMalformedIdentity(t *testing.T) {
 		t.Fatal("malformed status identity accepted")
 	}
 }
+
+// An address with no listener is unreachable. A Controller's own Unavailable
+// status keeps its text, because the Controller answered.
+func TestUnreachableControllerIsNamed(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closed, err := New(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closed.Close() })
+	ignore := func(*meshv1.InferenceEvent) error { return nil }
+	var unreachable *UnreachableError
+	if _, err := closed.Status(budget(t)); !errors.As(err, &unreachable) || unreachable.Address != address || status.Code(unreachable.Err) != codes.Unavailable {
+		t.Fatalf("Status error = %v, want unreachable %s", err, address)
+	}
+	if err := closed.Generate(budget(t), request(), ignore); !errors.As(err, &unreachable) {
+		t.Fatalf("Generate error = %v, want unreachable", err)
+	}
+
+	answered, _ := serve(t, &controller{
+		generate: func(*meshv1.InferenceRequest, grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+			return status.Error(codes.Unavailable, "no reachable ready worker is available")
+		},
+		status: func(context.Context) (*meshv1.GetClusterStatusResponse, error) {
+			return nil, status.Error(codes.Unavailable, "controller is stopping")
+		},
+	})
+	if _, err := answered.Status(budget(t)); errors.As(err, &unreachable) || status.Convert(err).Message() != "controller is stopping" {
+		t.Fatalf("answered Status error = %v, want the Controller status", err)
+	}
+	if err := answered.Generate(budget(t), request(), ignore); errors.As(err, &unreachable) || status.Convert(err).Message() != "no reachable ready worker is available" {
+		t.Fatalf("answered Generate error = %v, want the Controller status", err)
+	}
+}

@@ -61,6 +61,8 @@ func TestStoppedAgentShortcutRunsVisibleAction(t *testing.T) {
 	}{
 		{"setup", "Enter Prepare files", tea.KeyPressMsg{Code: tea.KeyEnter}, false, prepareModel},
 		{"start", "S Start serving", tea.KeyPressMsg{Code: 's', Text: "s"}, true, startAgent},
+		// A returning Agent has not checked its files yet; /start checks them.
+		{"start", "S Start serving", tea.KeyPressMsg{Code: 's', Text: "s"}, false, startAgent},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
@@ -340,10 +342,21 @@ func TestLogsPauseWhileReadingAndResumeLatestOutput(t *testing.T) {
 		t.Fatalf("logs did not start at the latest output: %s", text)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
-	before := m.View().Content
+	// Compare the log rows only: the footer correctly changes to "Ctrl-C Cancel"
+	// once a request is active.
+	logRows := func() string {
+		var rows []string
+		for _, row := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+			if strings.Contains(row, "log line") || strings.Contains(row, "newest line") {
+				rows = append(rows, row)
+			}
+		}
+		return strings.Join(rows, "\n")
+	}
+	before := logRows()
 	fmt.Fprintln(m.console.Diagnostics(), "newest line")
 	m.Update(diagnosticsMsg{})
-	if m.View().Content != before {
+	if logRows() != before {
 		t.Fatal("new output moved the paused log view")
 	}
 	// Admission can arrive after a user has already opened and paused logs.
@@ -352,7 +365,7 @@ func TestLogsPauseWhileReadingAndResumeLatestOutput(t *testing.T) {
 	next.request = requestView{id: "new-request", prompt: "test prompt"}
 	m.mailbox.publish(next)
 	m.Update(observationMsg{})
-	if m.View().Content != before {
+	if logRows() != before {
 		t.Fatal("request observation moved the paused log view")
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})

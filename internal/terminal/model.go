@@ -79,6 +79,7 @@ func newControls() controls {
 
 type requestView struct {
 	id, prompt, workerID, hostname, finish, failure string
+	outputTokens                                    int64
 	started, firstText, ended, canceled             time.Time
 	joined                                          bool
 	cleanup                                         cleanupState
@@ -113,6 +114,7 @@ type observationMsg struct{}
 type record struct {
 	id, prompt, response, worker, finish, failure string
 	omitted                                       bool
+	outputTokens                                  int64 // Zero when the Agent did not report a count.
 	first, total                                  time.Duration
 	cleanup                                       cleanupState
 	done                                          bool
@@ -144,6 +146,58 @@ type screen struct {
 	exitArmed                bool // A first Ctrl-C asked to exit a running role.
 	exitArmedAt              time.Time
 	waitNotice               string // The refused-Enter hint, dropped once Enter can send.
+	motionAt                 time.Time
+	ticking                  bool   // One animation tick is pending.
+	recall                   int    // Prompts back from the newest record; zero edits the draft.
+	draft                    string // The unsent draft, kept while recalling.
+	shiftEnter               bool   // The terminal reports Shift-Enter apart from Enter.
+}
+
+type motionMsg time.Time
+
+// moving reports whether the view shows progress that animates.
+func (m *screen) moving() bool {
+	switch m.state.phase {
+	case checking, profiling, preparing, starting, stopping:
+		return true
+	}
+	if m.requestBusy() || m.state.operationBusy {
+		return true
+	}
+	return m.state.role == config.RoleWorker && m.state.phase == running && !m.state.agent.Membership.Registered
+}
+
+// motion schedules the next animation frame. At most one tick is pending, and
+// none is scheduled once the work ends.
+func (m *screen) motion() tea.Cmd {
+	if m.ticking || !m.moving() {
+		return nil
+	}
+	m.ticking = true
+	return tea.Tick(motionFrame, func(t time.Time) tea.Msg { return motionMsg(t) })
+}
+
+// recallPrompt steps through earlier test prompts, newest first, so a check
+// can be sent again. It copies visible text only; no request context is kept.
+func (m *screen) recallPrompt(older bool) bool {
+	next := m.recall - 1
+	if older {
+		next = m.recall + 1
+	}
+	if next < 0 || next > len(m.records) {
+		return false
+	}
+	if m.recall == 0 {
+		m.draft = m.prompt.Value()
+	}
+	m.recall = next
+	if next == 0 {
+		m.prompt.SetValue(m.draft)
+	} else {
+		m.prompt.SetValue(m.records[len(m.records)-next].prompt)
+	}
+	m.prompt.CursorEnd()
+	return true
 }
 
 // exitConfirmWindow bounds the second Ctrl-C that exits a running role.
@@ -156,7 +210,7 @@ func newScreen(o Options) *screen {
 	} else if o.Role != 0 {
 		phase = checking
 	}
-	m := &screen{state: sessionSnapshot{network: o.Network, role: o.Role, phase: phase, cfg: o.Config, version: "development", now: time.Now()}, width: 80, height: 24, prompt: newPrompt(), progress: progress.New(progress.WithoutPercentage()), controls: newControls()}
+	m := &screen{state: sessionSnapshot{network: o.Network, role: o.Role, phase: phase, cfg: o.Config, version: o.displayVersion(), now: time.Now()}, width: 80, height: 24, prompt: newPrompt(), progress: progress.New(progress.WithoutPercentage()), controls: newControls()}
 	m.prompt.DynamicHeight = true
 	m.prompt.MinHeight = 1
 	// Bubbles counts the existing wrapped row again when budgeting a paste.
@@ -171,7 +225,7 @@ func newScreen(o Options) *screen {
 	})
 	m.command = newPrompt()
 	m.command.Prompt = "/"
-	m.command.Placeholder = "Type a command"
+	m.command.Placeholder = "command" // Reads as "/command" after the prompt.
 	m.command.SetHeight(1)
 	m.setTheme(true)
 	m.resizeEditor()
@@ -245,8 +299,13 @@ func notifyModel(ch chan struct{}) {
 }
 func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
+	case motionMsg:
+		m.ticking = false
+		m.motionAt = time.Time(v)
 	case tea.BackgroundColorMsg:
 		m.setTheme(v.IsDark())
+	case tea.KeyboardEnhancementsMsg:
+		m.shiftEnter = v.SupportsKeyDisambiguation()
 	case tea.WindowSizeMsg:
 		m.width, m.height = v.Width, v.Height
 		m.resizeEditor()
@@ -337,6 +396,10 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				m.activateCommand("help")
 			}
+			break
+		}
+		if key == "esc" && m.panelKind == homePanel && !m.editing && m.requestBusy() {
+			m.interrupt() // Esc cancels the running request, as the status line says.
 			break
 		}
 		if key == "esc" {
@@ -456,12 +519,16 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch {
 			case key == "enter" && !m.state.modelPrepared:
 				m.activateCommand("setup")
-			case (key == "s" || key == "S") && m.state.modelPrepared:
+			case key == "s" || key == "S":
 				m.activateCommand("start")
 			}
 			break
 		}
 		if m.canEdit() {
+			// Up on the first line and Down on the last line recall earlier prompts.
+			if key == "up" && m.prompt.Line() == 0 && m.recallPrompt(true) || key == "down" && m.prompt.Line() == m.prompt.LineCount()-1 && m.recallPrompt(false) {
+				break
+			}
 			if key == "enter" {
 				prompt := m.prompt.Value()
 				switch {
@@ -471,6 +538,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.notice = m.submitWait()
 					m.waitNotice = m.notice
 				case m.send(action{kind: submit, value: prompt}):
+					m.recall, m.draft = 0, ""
 					m.pendingSubmission = m.state.submissions + 1
 					m.previousRequest = m.state.request.id
 					m.state.request = requestView{id: "pending"}
@@ -502,7 +570,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	}
-	return m, nil
+	return m, m.motion()
 }
 
 func (m *screen) updateSelection(previous sessionSnapshot) {
@@ -575,7 +643,7 @@ func (m *screen) consume() {
 	if r.workerID != "" {
 		rec.worker = agentName(r.workerID)
 	}
-	rec.finish = r.finish
+	rec.finish, rec.outputTokens = r.finish, r.outputTokens
 	rec.failure = cleanText(r.failure)
 	rec.cleanup = r.cleanup
 	rec.done = r.joined && r.cleanup != cleanupChecking
@@ -646,4 +714,9 @@ func confirmsCleanup(w *meshv1.WorkerInfo, id string, canceled, started time.Tim
 	elapsed := uint64(started.Sub(canceled) / time.Millisecond)
 	return elapsed > 0 && w.HeartbeatAgeMilliseconds < elapsed
 }
-func duration(d time.Duration) string { return fmt.Sprintf("%.1f s", max(0, d.Seconds())) }
+func duration(d time.Duration) string {
+	if d < time.Second {
+		return fmt.Sprintf("%d ms", max(0, d.Milliseconds()))
+	}
+	return fmt.Sprintf("%.1f s", d.Seconds())
+}

@@ -178,8 +178,13 @@ func TestControllerLayoutKeepsPromptAndControls(t *testing.T) {
 		w.Model.Id = m.state.cfg.Model
 		m.state.status = &meshv1.GetClusterStatusResponse{Workers: []*meshv1.WorkerInfo{w}}
 		m.records = []record{{id: "one", prompt: "request", response: strings.Repeat("answer\n", 30), done: true}}
+		m.state.apiBaseURL = "http://127.0.0.1:8081/v1"
 		v := m.View()
-		for _, text := range []string{"Each prompt is a new request.", "Enter a prompt", "Enter Send", "Ctrl-C"} {
+		want := []string{"Each prompt is a new request.", "Enter a prompt", "Enter Send", "Ctrl-C Exit"}
+		if size[0] >= 80 {
+			want = append(want, "API http://127.0.0.1:8081/v1")
+		}
+		for _, text := range want {
 			if !strings.Contains(v.Content, text) {
 				t.Errorf("%dx%d hid %q:\n%s", size[0], size[1], text, v.Content)
 			}
@@ -296,5 +301,20 @@ func TestQueuedPromptSurvivesStatusChangeBeforeAdmission(t *testing.T) {
 				t.Fatal("rejected draft was lost or became a request")
 			}
 		})
+	}
+}
+
+func TestCompletionSummary(t *testing.T) {
+	for _, tc := range []struct {
+		r    record
+		want string
+	}{
+		{record{first: 200 * time.Millisecond, total: 1200 * time.Millisecond, outputTokens: 51, finish: "length"}, "Complete · First text 200 ms · Total 1.2 s · 51 tokens · 50 tok/s · Stopped at the token limit"},
+		{record{first: 40 * time.Millisecond, total: 90 * time.Millisecond, finish: "stop"}, "Complete · First text 40 ms · Total 90 ms"},
+		{record{total: 3 * time.Second, outputTokens: 1, finish: "stop"}, "Complete · Total 3.0 s · 1 token"},
+	} {
+		if got := completion(tc.r); got != tc.want {
+			t.Errorf("completion(%+v) = %q, want %q", tc.r, got, tc.want)
+		}
 	}
 }

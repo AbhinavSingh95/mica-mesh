@@ -36,7 +36,7 @@ func (m *screen) View() tea.View {
 		title += m.styles.muted.Render(" · " + cleanText(m.state.version))
 	}
 	if m.width < 40 || m.height < 12 {
-		return m.frame(title+"\nResize to at least 40 × 12.\nCtrl-C Cancel or exit · F1 Help", nil)
+		return m.frame(title+"\nResize to at least 40 × 12.\n"+m.exitHint()+" · F1 Help", nil)
 	}
 	budget := m.height - 4 // One top/bottom padding row, title and separator.
 	var body string
@@ -45,25 +45,30 @@ func (m *screen) View() tea.View {
 	case m.menu:
 		body, cursor = m.commandMenuView(budget)
 	case m.panelKind == helpPanel:
-		body = m.panel(m.helpView(), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C Cancel/exit", budget)
+		body = m.panel(m.helpView(), m.panelControls(), budget)
 	case m.panelKind == diagnosisPanel:
-		body = m.panel(m.section("Diagnosis")+"\n"+m.diagnosisStatus()+"\n"+cleanText(m.state.notice)+"\n\n"+cleanText(m.state.diagnosis), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C Cancel/exit", budget)
+		text := m.section("Diagnosis") + "\n" + m.diagnosisStatus()
+		if m.state.notice != "" {
+			text += "\n" + cleanText(m.state.notice)
+		}
+		body = m.panel(text+"\n\n"+m.diagnosisView(cleanText(m.state.diagnosis)), m.panelControls(), budget)
 	case m.panelKind == profilePanel:
-		body = m.panel(m.profileView(), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C", budget)
+		body = m.panel(m.profileView(), m.panelControls(), budget)
 	case m.panelKind == modelPanel:
-		body = m.panel(m.modelView(), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C", budget)
+		body = m.panel(m.modelView(), m.panelControls(), budget)
 	case m.panelKind == statusPanel:
-		body = m.panel(m.statusView(), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C Cancel/exit", budget)
+		body = m.panel(m.statusView(), m.panelControls(), budget)
 	case m.panelKind == agentsPanel:
-		body = m.panel(m.agentsView(), "PgUp/PgDn Scroll · / Commands · Esc Back · Ctrl-C Cancel/exit", budget)
+		body = m.panel(m.agentsView(), m.panelControls(), budget)
 	case m.panelKind == logsPanel:
 		body = m.logsView(budget)
 	case m.editing:
-		label := "Controller address (HOST:PORT)"
+		label, editor := "Controller address", m.prompt
+		editor.Placeholder = "HOST:PORT, for example 192.168.1.20:50051"
 		if m.input == changePort {
-			label = "Runtime port (1–65535)"
+			label, editor.Placeholder = "Runtime port", "1–65535"
 		}
-		body, cursor = m.editorView(label, m.prompt)
+		body, cursor = m.editorView(label, editor)
 		body += "\n" + m.controlsView("Enter Apply · Esc Back")
 	case m.state.phase == picking:
 		body = m.pickerView(budget)
@@ -100,7 +105,8 @@ func (m *screen) View() tea.View {
 		body = m.panel(text, footer, budget)
 	case m.state.phase == awaitingConsent:
 		d := m.state.download
-		text := m.section("Prepare Agent files") + "\nModel: " + cleanText(d.ID) + fmt.Sprintf("\nDownload if missing: %.1f MB over HTTPS\nExact size: %d bytes\n", float64(d.SizeBytes)/1e6, d.SizeBytes) + "Source: " + cleanText(d.URL) + "\nStore: " + cleanText(d.Path) + "\nVerified files need no new download."
+		text := m.section("Prepare Agent files") + "\nAgent reuses a verified model file. It downloads the file over HTTPS only if it is missing or does not match.\n\n" +
+			m.detailGroup("", [][2]string{{"Model", d.ID}, {"Size", fmt.Sprintf("%.1f MB (%d bytes)", float64(d.SizeBytes)/1e6, d.SizeBytes)}, {"Source", d.URL}, {"Store", d.Path}})
 		// Consent must show the entire source/destination. A short terminal scrolls
 		// this panel with PgUp/PgDn; consent controls remain outside the viewport.
 		body = m.panel(text, "PgDn Details · Y Prepare · N Back", budget)
@@ -126,6 +132,7 @@ func (m *screen) frame(content string, cursor *tea.Cursor) tea.View {
 	}
 	v := tea.NewView(lipgloss.NewStyle().Padding(1, 2).Render(strings.Join(lines, "\n")))
 	v.AltScreen = true
+	v.WindowTitle = m.windowTitle()
 	if cursor != nil {
 		cursor.X += 2
 		cursor.Y++
@@ -134,6 +141,27 @@ func (m *screen) frame(content string, cursor *tea.Cursor) tea.View {
 		}
 	}
 	return v
+}
+
+// spread ends a line with right-aligned text when both fit on one row.
+// Otherwise it keeps the line and drops the extra text.
+func spread(line, right string, width int) string {
+	gap := width - lipgloss.Width(line) - lipgloss.Width(right)
+	if strings.Contains(line, "\n") || gap < 2 {
+		return line
+	}
+	return line + strings.Repeat(" ", gap) + right
+}
+
+// windowTitle names the role, so two terminals on one Mac are easy to tell apart.
+func (m *screen) windowTitle() string {
+	switch m.state.role {
+	case config.RoleController:
+		return "Mica Mesh · Controller"
+	case config.RoleWorker:
+		return "Mica Mesh · Agent"
+	}
+	return "Mica Mesh"
 }
 func (m *screen) wrap(s string) string {
 	return lipgloss.NewStyle().Width(m.contentWidth()).MaxWidth(m.contentWidth()).Render(s)
@@ -237,14 +265,19 @@ func (m *screen) cleanupNotice() string {
 // This keeps every retained line reachable when notices or resize reduce it.
 func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea.Cursor, historyRows int) {
 	header = m.agentCounts()
-	if len(m.records) == 0 && !m.requestBusy() && m.roomy() && m.height >= 28 {
-		header = m.brandView() + header
-	}
 	if m.state.phase != running {
 		header += " · " + m.statusLabel(m.phaseLabel())
 		if m.state.phase != failed {
 			header += " " + m.styles.waiting.Render(m.activity())
 		}
+	}
+	// Application developers need the API address first. /status keeps it when
+	// a narrow terminal has no room on this line.
+	if m.state.apiBaseURL != "" {
+		header = spread(header, m.styles.muted.Render("API "+cleanText(m.state.apiBaseURL)), m.contentWidth())
+	}
+	if len(m.records) == 0 && !m.requestBusy() && m.roomy() && m.height >= 28 {
+		header = m.brandView() + header
 	}
 	header += "\n" + m.styles.muted.Render("Each prompt is a new request.")
 	if notice := m.cleanupNotice(); notice != "" {
@@ -262,17 +295,32 @@ func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea
 	if !m.canSubmit() {
 		label += " · Waiting for an Agent"
 	}
-	if m.requestBusy() {
-		label = m.activity() + " Generating · Ctrl-C Cancel request"
-		if m.state.request.cleanup == cleanupChecking {
-			label = m.activity() + " Stopping · checking Agent cleanup"
+	if r := m.state.request; m.requestBusy() {
+		label = m.styles.accent.Render(m.activity()) + " " + m.shimmer("Generating")
+		detail := ""
+		if n := len(m.records); n > 0 && m.records[n-1].id == r.id && m.records[n-1].worker != "" {
+			detail += " · Agent " + m.records[n-1].worker
+		}
+		if !r.started.IsZero() {
+			detail += " · " + duration(m.clock().Sub(r.started))
+		}
+		if !r.firstText.IsZero() {
+			detail += " · first text " + duration(r.firstText.Sub(r.started))
+		}
+		label += m.styles.muted.Render(detail + " · Esc to cancel")
+		if r.cleanup == cleanupChecking {
+			label = m.styles.waiting.Render(m.activity() + " Stopping · checking Agent cleanup")
 		}
 	}
-	footer := "Enter Send · Ctrl-J New line · / Commands · Ctrl-C Cancel/exit"
+	newline := "Ctrl-J New line"
+	if m.shiftEnter {
+		newline = "Shift-Enter New line"
+	}
+	footer := "Enter Send · " + newline + " · / Commands · " + m.exitHint()
 	if m.requestBusy() {
-		footer = "PgUp History · / Commands · Ctrl-C"
+		footer = "PgUp History · / Commands · Ctrl-C Cancel request"
 	} else if m.state.phase == failed {
-		footer = "/retry · /doctor · /roles · / Commands · Ctrl-C Exit"
+		footer = "/retry · /doctor · /roles · / Commands · " + m.exitHint()
 	}
 	input, cursor = m.editorView(label, m.prompt)
 	if m.roomy() {
@@ -285,7 +333,11 @@ func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea
 	if !m.canEdit() {
 		cursor = nil
 	}
-	input += "\n" + m.controlsView(footer)
+	controls := m.controlsView(footer)
+	if !strings.Contains(controls, "\n") && m.state.cfg.Model != "" {
+		controls = spread(controls, m.styles.muted.Render(cleanText(m.state.cfg.Model)), m.contentWidth())
+	}
+	input += "\n" + controls
 	header = m.wrap(header)
 	input = m.wrap(input)
 	// Notices can be long. Keep the input and footer visible while the full
@@ -347,61 +399,22 @@ func (m *screen) controllerView(budget int) (string, *tea.Cursor) {
 		if m.state.discoveryProblem != "" {
 			body += "\n\n" + m.styles.failure.Render(cleanText(m.state.discoveryProblem))
 		}
-		return m.panel(body, "PgUp/PgDn Details · / Commands · Ctrl-C Exit", budget), nil
+		return m.panel(body, "PgUp/PgDn Details · / Commands · "+m.exitHint(), budget), nil
 	}
 	header, input, cursor, room := m.controllerLayout(budget)
-	response := ""
-	for _, r := range m.records {
-		prompt := m.styles.accent.Bold(true).Render("› "+r.prompt) + "\n"
-		answer := r.response
-		if r.omitted {
-			answer = omission + answer
-		}
-		meta := ""
-		if r.worker != "" {
-			meta = "Agent " + r.worker + " · "
-		}
-		switch {
-		case r.cleanup == cleanupChecking:
-			meta += "Stopping · cleanup in progress"
-		case r.cleanup == cleanupConfirmed:
-			meta += "Canceled · cleanup confirmed"
-		case r.cleanup == cleanupUnconfirmed:
-			meta += "Canceled · cleanup unconfirmed"
-		case !r.done:
-			meta += "Generating · " + duration(r.total)
-		case r.failure != "":
-			meta += "Failed: " + r.failure + " · Send a new prompt to retry."
-		default:
-			meta += "Complete · " + r.finish + " · First text " + duration(r.first) + " · Total " + duration(r.total)
-		}
-		style := m.styles.muted
-		if r.cleanup == cleanupChecking || r.cleanup == cleanupUnconfirmed {
-			style = m.styles.waiting
-		} else if r.failure != "" {
-			style = m.styles.failure
-		}
-		if room <= 2 {
-			// Put metadata before the answer in a small viewport so new text
-			// remains visible. Page Up still reaches every retained field.
-			response += prompt + style.Render(meta) + "\n" + answer + "\n"
-		} else {
-			response += prompt + "\n" + answer + "\n" + style.Render(meta) + "\n\n"
-		}
-	}
 	prefix := header
 	if room > 0 {
-		if response == "" && m.roomy() {
-			response = m.styles.muted.Render("INFERENCE TEST\nSend a prompt to check the mesh.\nYour application supplies its own context.")
-			if !m.canSubmit() {
-				response = m.styles.muted.Render("Open /agents to check Agent readiness and connection details.")
+		rows := m.transcriptRows(room, room+m.scroll)
+		if len(rows) == 0 {
+			rows = []string{""}
+			if m.roomy() {
+				rows = m.welcomeRows()
 			}
 		}
-		lines := strings.Split(m.wrap(strings.TrimSpace(response)), "\n")
-		end := max(1, len(lines)-min(m.scroll, max(0, len(lines)-1)))
+		end := max(1, len(rows)-min(m.scroll, max(0, len(rows)-1)))
 		start := max(0, end-room)
-		response = lipgloss.NewStyle().Height(room).Render(strings.Join(lines[start:end], "\n"))
-		prefix += "\n" + response
+		// Anchor the newest output to the prompt box, as in a terminal session.
+		prefix += "\n" + lipgloss.NewStyle().Height(room).AlignVertical(lipgloss.Bottom).Render(strings.Join(rows[start:end], "\n"))
 	}
 	if cursor != nil {
 		cursor.Y += lipgloss.Height(prefix)
@@ -466,6 +479,9 @@ func (m *screen) agentStatusView() string {
 		runtimeLine += " " + m.activity()
 	}
 	memberLine := m.statusLabel(membership)
+	if address := m.state.agent.Membership.ControllerAddress; address != "" {
+		memberLine += m.styles.muted.Render(" · " + cleanText(address))
+	}
 	if m.state.phase == running && membership != "Connected" {
 		memberLine += " " + m.styles.waiting.Render(m.activity())
 	}
@@ -487,17 +503,18 @@ func (m *screen) agentView(budget int) string {
 		if m.roomy() {
 			gap = "\n\n"
 		}
-		next := "Enter Prepare files (/setup)"
+		// S always starts: /start checks the files and names /setup if they are missing.
+		next := m.styles.accent.Render("Enter Prepare files (/setup)") + "\n" + m.styles.muted.Render("S Start serving (/start)")
 		if m.state.modelPrepared {
-			next = "S Start serving (/start)"
+			next = m.styles.accent.Render("S Start serving (/start)")
 		}
 		if m.state.phase == profiling {
-			next = m.activity() + " Collecting hardware information…"
+			next = m.styles.accent.Render(m.activity() + " Collecting hardware information…")
 		} else if m.state.operationBusy {
-			next = m.activity() + " Checking local files…"
+			next = m.styles.accent.Render(m.activity() + " Checking local files…")
 		}
-		out += gap + m.styles.accent.Render(next)
-		out += gap + strings.TrimSpace(m.detailGroup("", [][2]string{{"Model", model}, {"Runtime", "Stopped"}, {"Profile", profile}}))
+		out += gap + next
+		out += gap + m.detailGroup("", [][2]string{{"Model", model}, {"Runtime", "Stopped"}, {"Profile", profile}})
 		out += "\n" + m.styles.muted.Render("Use /profile for optional inventory.")
 		if m.state.notice != "" {
 			out += "\n\n" + cleanText(m.state.notice)
@@ -517,10 +534,15 @@ func (m *screen) agentView(budget int) string {
 		}
 		return m.panel(out, footer, budget)
 	}
-	out := m.agentStatusView()
+	name := ""
 	if m.state.agent.WorkerID != "" {
-		out = m.styles.accent.Bold(true).Render(agentName(m.state.agent.WorkerID)) + "\n" + out
+		name = m.styles.accent.Bold(true).Render(agentName(m.state.agent.WorkerID))
 	}
+	inner := m.contentWidth()
+	if m.roomy() {
+		inner -= 4 // Card border and padding.
+	}
+	out := spread(name, m.agentChip(), inner) + "\n" + m.agentStatusView() + "\n" + m.styles.muted.Render("Model    "+cleanText(m.agentModel()))
 	if m.roomy() {
 		out = m.card(out)
 	}
@@ -593,14 +615,78 @@ func (m *screen) agentView(budget int) string {
 	return m.panel(out, footer, budget)
 }
 
+// agentModel names the served model; the default model has a short name.
+func (m *screen) agentModel() string {
+	if m.state.cfg.Model == config.Default().Model {
+		return "Qwen2.5 0.5B"
+	}
+	return m.state.cfg.Model
+}
+
+// agentChip sums up in one word whether this Agent serves requests now.
+func (m *screen) agentChip() string {
+	label, style := m.phaseLabel(), m.styles.waiting
+	if r := m.state.agent.Report; m.state.phase == running {
+		label = "Starting"
+		switch {
+		case r == nil:
+		case r.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY:
+			label = "Failed"
+		case r.Active:
+			label, style = "Busy", m.styles.accent
+		case r.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_READY && m.state.agent.Membership.Registered:
+			label, style = "Serving", m.styles.ready
+		case r.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_READY:
+			label = "Waiting"
+		}
+	}
+	if label == "Failed" {
+		style = m.styles.failure
+	}
+	return style.Render("● " + label)
+}
+
+// diagnosisView marks each /doctor check line and indents its detail and
+// action under it. Other text passes through unchanged.
+func (m *screen) diagnosisView(text string) string {
+	marks := []struct {
+		suffix, mark string
+		style        lipgloss.Style
+	}{{" · passed", "✓", m.styles.ready}, {" · failed", "✗", m.styles.failure}, {" · not checked", "–", m.styles.muted}}
+	var out []string
+	under := 0 // Detail and action rows that follow a check line.
+	for _, line := range strings.Split(text, "\n") {
+		marked := false
+		for _, k := range marks {
+			if strings.HasSuffix(line, k.suffix) {
+				out, marked, under = append(out, k.style.Render(k.mark)+" "+line), true, 2
+				break
+			}
+		}
+		switch {
+		case marked:
+		case under > 0:
+			style := lipgloss.NewStyle() // The action row.
+			if under == 2 {
+				style = m.styles.muted // The detail row.
+			}
+			under--
+			for _, row := range wrapRows(line, m.contentWidth()-2) {
+				if row != "" {
+					out = append(out, "  "+style.Render(row))
+				}
+			}
+		case line != "":
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 func (m *screen) agentDetails() string {
 	endpoint := m.state.agent.Endpoint
 	if endpoint == "" {
 		endpoint = m.listener()
-	}
-	model := m.state.cfg.Model
-	if model == config.Default().Model {
-		model = "Qwen2.5 0.5B"
 	}
 	controller := m.state.agent.Membership.ControllerAddress
 	if controller == "" {
@@ -610,17 +696,59 @@ func (m *screen) agentDetails() string {
 		controller = "Not selected"
 	}
 	out := m.detailGroup("Connections", [][2]string{{"Agent listen", endpoint}, {"Runtime address", fmt.Sprintf("127.0.0.1:%d", m.state.cfg.RuntimePort)}, {"Controller address", controller}}) + "\n\n" +
-		m.detailGroup("Model", [][2]string{{"Model", model}})
+		m.detailGroup("Model", [][2]string{{"Model", m.agentModel()}})
 	if m.state.agent.WorkerID != "" || m.state.agent.Hostname != "" {
 		out += "\n\n" + m.detailGroup("Identity", [][2]string{{"Name", agentName(m.state.agent.WorkerID)}, {"Host", m.state.agent.Hostname}, {"Agent ID", m.state.agent.WorkerID}})
 	}
 	return out
 }
 
+// labelWidth fits the longest detail label, "Controller endpoint".
+const labelWidth = 19
+
+// detailGroup aligns values in one column. Wrapped values stay in that column
+// when the terminal leaves room for it; an empty title omits the heading.
 func (m *screen) detailGroup(title string, fields [][2]string) string {
-	out := m.styles.accent.Bold(true).Render(strings.ToUpper(title))
+	var lines []string
+	if title != "" {
+		lines = append(lines, m.styles.accent.Bold(true).Render(strings.ToUpper(title)))
+	}
+	indent := strings.Repeat(" ", labelWidth+2)
+	valueWidth := m.contentWidth() - len(indent)
 	for _, field := range fields {
-		out += "\n" + m.styles.muted.Render(fmt.Sprintf("%-18s  ", field[0])) + cleanText(field[1])
+		value := cleanText(field[1])
+		if valueWidth >= 20 {
+			rows := strings.Split(lipgloss.NewStyle().Width(valueWidth).Render(value), "\n")
+			for i := range rows {
+				rows[i] = strings.TrimRight(rows[i], " ")
+			}
+			value = strings.Join(rows, "\n"+indent)
+		}
+		lines = append(lines, m.styles.muted.Render(fmt.Sprintf("%-*s  ", labelWidth, field[0]))+value)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// completion summarizes a finished answer. "stop" is the normal finish, so only
+// a token-limit finish is named. Speed counts tokens after the first text.
+func completion(r record) string {
+	out := "Complete"
+	if r.first > 0 {
+		out += " · First text " + duration(r.first)
+	}
+	out += " · Total " + duration(r.total)
+	if r.outputTokens > 0 {
+		unit := "tokens"
+		if r.outputTokens == 1 {
+			unit = "token"
+		}
+		out += fmt.Sprintf(" · %d %s", r.outputTokens, unit)
+		if generation := r.total - r.first; r.first > 0 && r.outputTokens > 1 && generation > 0 {
+			out += fmt.Sprintf(" · %.0f tok/s", float64(r.outputTokens-1)/generation.Seconds())
+		}
+	}
+	if r.finish == "length" {
+		out += " · Stopped at the token limit"
 	}
 	return out
 }

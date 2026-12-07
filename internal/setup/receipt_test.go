@@ -105,8 +105,9 @@ func TestLoadInstallationRejectsReceiptFields(t *testing.T) {
 			if err := os.WriteFile(name, data, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := LoadInstallation(context.Background(), m.layout, m.release); err == nil {
-				t.Fatal("accepted invalid receipt")
+			// Setup replaces the receipt, so guided setup can offer consent.
+			if _, err := LoadInstallation(context.Background(), m.layout, m.release); !errors.Is(err, ErrReceiptUnusable) {
+				t.Fatalf("invalid receipt error = %v", err)
 			}
 		})
 	}
@@ -156,8 +157,9 @@ func TestLoadInstallationRejectsUnsafeOrMissingFiles(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := LoadInstallation(context.Background(), m.layout, m.release); err == nil {
-				t.Fatal("accepted unsafe or missing file")
+			// Setup does not replace these files, so they are not a stale receipt.
+			if _, err := LoadInstallation(context.Background(), m.layout, m.release); err == nil || errors.Is(err, ErrReceiptUnusable) {
+				t.Fatalf("unsafe or missing file error = %v", err)
 			}
 		})
 	}
