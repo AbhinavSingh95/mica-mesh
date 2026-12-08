@@ -361,6 +361,71 @@ func TestCancellationReachesController(t *testing.T) {
 	}
 }
 
+// API shutdown cancels requests in flight. A client that is still connected
+// gets an error, never an empty success: HTTP 503 before a stream starts, and
+// an error event without [DONE] after it starts.
+func TestShutdownIsReportedToConnectedClient(t *testing.T) {
+	const stopping = `{"error":{"type":"server_error","code":"controller_stopping","message":"The Controller is stopping. Retry when it is running again."}}`
+	for _, tc := range []struct {
+		name            string
+		stream, started bool
+	}{{"json", false, false}, {"stream before start", true, false}, {"stream after start", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			admitted := make(chan struct{})
+			url, stop := serve(t, &controller{generate: func(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+				if tc.started {
+					if err := send(out, started(req)); err != nil {
+						return err
+					}
+				}
+				close(admitted)
+				<-out.Context().Done()
+				return out.Context().Err()
+			}})
+			if !tc.started {
+				go func() {
+					select {
+					case <-admitted:
+						stop()
+					case <-t.Context().Done():
+					}
+				}()
+			}
+			r := post(t, url, conversation+fmt.Sprintf(`,"stream":%v}`, tc.stream))
+			body := bufio.NewReader(r.Body)
+			if tc.started {
+				if line, err := body.ReadString('\n'); err != nil || !strings.Contains(line, `"role":"assistant"`) {
+					t.Fatalf("first frame = %q, %v", line, err)
+				}
+				stop()
+			}
+			data, err := io.ReadAll(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.started {
+				if r.StatusCode != http.StatusOK || !strings.HasSuffix(string(data), "data: "+stopping+"\n\n") || strings.Contains(string(data), "[DONE]") {
+					t.Fatalf("status=%d rest=%q", r.StatusCode, data)
+				}
+				return
+			}
+			if r.StatusCode != http.StatusServiceUnavailable || r.Header.Get("Content-Type") != "application/json" || string(data) != stopping+"\n" {
+				t.Fatalf("status=%d type=%q body=%q", r.StatusCode, r.Header.Get("Content-Type"), data)
+			}
+		})
+	}
+}
+
+// A client disconnect while the API runs leaves nothing to report.
+func TestClientDisconnectIsNotReported(t *testing.T) {
+	h := &handler{model: model, base: context.Background()}
+	ctx, disconnect := context.WithCancel(context.Background())
+	disconnect()
+	if got := h.classify(ctx, status.Error(codes.Canceled, "context canceled")); got != nil {
+		t.Fatalf("classify = %+v, want nil", got)
+	}
+}
+
 // Requests from the OpenAI SDK and common frameworks carry more than model and
 // messages. Supported controls reach the mesh; compatibility fields are accepted.
 func TestCommonOpenAIRequestShape(t *testing.T) {

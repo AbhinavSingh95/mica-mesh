@@ -40,11 +40,12 @@ const (
 )
 
 // NewServer returns an HTTP server for the endpoint. Every request context
-// derives from base, so canceling base cancels in-flight generations. The
-// caller serves it, shuts it down, and then closes c.
+// derives from base, so canceling base cancels in-flight generations and
+// reports 503 to clients that are still connected. The caller serves it,
+// shuts it down, and then closes c.
 func NewServer(base context.Context, c *client.Client, modelID string) *http.Server {
 	return &http.Server{
-		Handler:           &handler{client: c, model: modelID, created: time.Now().Unix()},
+		Handler:           &handler{client: c, model: modelID, created: time.Now().Unix(), base: base},
 		BaseContext:       func(net.Listener) context.Context { return base },
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -57,7 +58,8 @@ func NewServer(base context.Context, c *client.Client, modelID string) *http.Ser
 type handler struct {
 	client  *client.Client
 	model   string
-	created int64 // Unix time the server started; reported as the model's creation time.
+	created int64           // Unix time the server started; reported as the model's creation time.
+	base    context.Context // Canceled when the API shuts down.
 }
 
 // chatRequest holds the accepted fields. Any other field is rejected by name,
@@ -435,13 +437,16 @@ func chatMessage(fields map[string]json.RawMessage) (*meshv1.ChatMessage, *apiEr
 }
 
 // classify maps a failed generation to its HTTP error. It returns nil when
-// the client has gone, because no response can reach it.
+// the client has gone, because no response can reach it. API shutdown also
+// cancels the request, but its client can still be connected.
 func (h *handler) classify(ctx context.Context, err error) *apiError {
 	switch {
 	case errors.Is(err, errAnswerTooLarge):
 		return &apiError{http.StatusInternalServerError, "server_error", "response_too_large", "The answer exceeded 64 KiB. Use stream: true."}
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return &apiError{http.StatusGatewayTimeout, "server_error", "timeout", "The request exceeded the 300-second limit."}
+	case h.base.Err() != nil:
+		return &apiError{http.StatusServiceUnavailable, "server_error", "controller_stopping", "The Controller is stopping. Retry when it is running again."}
 	case ctx.Err() != nil:
 		return nil
 	}
