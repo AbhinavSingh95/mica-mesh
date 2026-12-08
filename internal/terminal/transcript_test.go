@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -207,6 +208,54 @@ func TestAgentCardSumsUpServingState(t *testing.T) {
 			if !strings.Contains(text, want) {
 				t.Errorf("registered=%v active=%v: missing %q:\n%s", tc.registered, tc.active, want, text)
 			}
+		}
+	}
+}
+
+// The card describes a runtime. File checks, setup, and failed steps leave no
+// runtime running, so the Agent stays in its stopped workspace for them.
+func TestAgentShowsTheCardOnlyForARuntime(t *testing.T) {
+	const failure = "Model setup failed: check prepared model: too many levels of symbolic links; move it aside, then run mica-mesh setup"
+	for _, tc := range []struct {
+		phase flow
+		want  []string
+	}{
+		{checking, []string{"Checking local files", "/cancel Cancel"}},
+		{preparing, []string{"Downloading · 25%", "/cancel Cancel"}},
+		{failed, []string{"✗ " + failure, "Use /retry, /doctor, or /roles.", "/retry · /doctor · /roles"}},
+		{starting, []string{"● Starting", "Runtime  Starting"}},
+	} {
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+		m.Update(tea.WindowSizeMsg{Width: 180, Height: 40})
+		m.state.phase = tc.phase
+		m.state.operationBusy = tc.phase != failed
+		m.state.progress = setup.Progress{Phase: setup.Downloading, CompletedBytes: 25, TotalBytes: 100}
+		if tc.phase == failed {
+			m.state.notice = failure + "\nUse /retry, /doctor, or /roles."
+		}
+		text := ansi.Strip(m.View().Content)
+		for _, want := range tc.want {
+			if !strings.Contains(text, want) {
+				t.Errorf("%v: missing %q:\n%s", tc.phase, want, text)
+			}
+		}
+		if tc.phase == starting {
+			continue
+		}
+		stopped := false
+		for _, line := range strings.Split(text, "\n") {
+			stopped = stopped || strings.Join(strings.Fields(line), " ") == "Runtime Stopped"
+		}
+		if !strings.Contains(text, "Agent workspace") || !stopped {
+			t.Errorf("%v: left the stopped workspace:\n%s", tc.phase, text)
+		}
+		for _, reject := range []string{"Waiting for Controller", "Runtime  Failed", "● "} {
+			if strings.Contains(text, reject) {
+				t.Errorf("%v: shows runtime card text %q:\n%s", tc.phase, reject, text)
+			}
+		}
+		if strings.Count(text, "Model setup failed") > 1 {
+			t.Errorf("%v: repeats the failure:\n%s", tc.phase, text)
 		}
 	}
 }

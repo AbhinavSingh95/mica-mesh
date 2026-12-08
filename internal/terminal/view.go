@@ -445,9 +445,6 @@ func (m *screen) diagnosisStatus() string {
 }
 
 func (m *screen) agentStatusView() string {
-	if m.state.phase == idle || m.state.phase == profiling {
-		return m.styles.muted.Render("Runtime  Stopped")
-	}
 	runtimeState := "Starting"
 	if r := m.state.agent.Report; r != nil {
 		switch r.RuntimeState {
@@ -488,8 +485,19 @@ func (m *screen) agentStatusView() string {
 	return style.Bold(true).Render(runtimeLine) + "\n" + memberLine
 }
 
+// agentStopped reports that no runtime runs or starts. The stopped workspace
+// shows these phases, including a failure: each failed step leaves no runtime.
+// The card shows a runtime from /start until it stops.
+func (m *screen) agentStopped() bool {
+	switch m.state.phase {
+	case idle, profiling, checking, preparing, failed:
+		return true
+	}
+	return false
+}
+
 func (m *screen) agentView(budget int) string {
-	if m.state.phase == idle || m.state.phase == profiling {
+	if m.agentStopped() {
 		out := m.brandView() + m.styles.accent.Bold(true).Render("Agent workspace")
 		profile := "Not saved"
 		if !m.state.profile.CapturedAt.IsZero() {
@@ -508,16 +516,27 @@ func (m *screen) agentView(budget int) string {
 		if m.state.modelPrepared {
 			next = m.styles.accent.Render("S Start serving (/start)")
 		}
-		if m.state.phase == profiling {
+		notice := m.state.notice
+		switch {
+		case m.state.phase == failed:
+			// The failure and its recovery take the place of the next step.
+			head, rest, _ := strings.Cut(notice, "\n")
+			next, notice = m.styles.failure.Render("✗ "+cleanText(head)), ""
+			if rest != "" {
+				next += "\n" + cleanText(rest)
+			}
+		case m.state.phase == profiling:
 			next = m.styles.accent.Render(m.activity() + " Collecting hardware information…")
-		} else if m.state.operationBusy {
+		case m.state.phase == preparing:
+			next = m.preparationView()
+		case m.state.phase == checking || m.state.operationBusy:
 			next = m.styles.accent.Render(m.activity() + " Checking local files…")
 		}
 		out += gap + next
 		out += gap + m.detailGroup("", [][2]string{{"Model", model}, {"Runtime", "Stopped"}, {"Profile", profile}})
 		out += "\n" + m.styles.muted.Render("Use /profile for optional inventory.")
-		if m.state.notice != "" {
-			out += "\n\n" + cleanText(m.state.notice)
+		if notice != "" {
+			out += "\n\n" + cleanText(notice)
 		}
 		if m.state.profileNotice != "" {
 			out += "\n" + cleanText(m.state.profileNotice)
@@ -528,6 +547,8 @@ func (m *screen) agentView(budget int) string {
 		footer := "/ Commands · Ctrl-C Exit"
 		if m.state.operationBusy {
 			footer = "/cancel Cancel · / Commands · Ctrl-C Cancel"
+		} else if m.state.phase == failed {
+			footer = "/retry · /doctor · /roles · " + footer
 		}
 		if lipgloss.Height(m.wrap(out))+lipgloss.Height(m.controlsView(footer)) > budget {
 			footer = "PgUp/PgDn Details · " + footer
@@ -545,9 +566,6 @@ func (m *screen) agentView(budget int) string {
 	out := spread(name, m.agentChip(), inner) + "\n" + m.agentStatusView() + "\n" + m.styles.muted.Render("Model    "+cleanText(m.agentModel()))
 	if m.roomy() {
 		out = m.card(out)
-	}
-	if m.state.phase == preparing {
-		out += "\n" + m.preparationView()
 	}
 	if m.state.agent.Report != nil && m.state.agent.Report.LastError != "" {
 		out += "\n" + m.styles.failure.Render(cleanText(m.state.agent.Report.LastError)) + "\n/stop, then /port to change the runtime port. /doctor shows details."
@@ -570,9 +588,6 @@ func (m *screen) agentView(budget int) string {
 	footer := "/ Commands · Ctrl-C Exit"
 	if m.state.operationBusy && m.state.phase != running {
 		footer = "/cancel Cancel · / Commands · Ctrl-C Cancel"
-	}
-	if m.state.phase == failed {
-		footer = "/retry · /doctor · /roles · " + footer
 	}
 	if m.state.network != app.Local && len(m.state.candidates) > 1 && !m.state.agent.Membership.Registered {
 		out += "\nChoose a Controller (↑/↓, Enter):"

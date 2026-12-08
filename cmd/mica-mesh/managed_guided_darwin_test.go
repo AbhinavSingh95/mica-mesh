@@ -197,7 +197,7 @@ func TestStockGuidedSetupFailureKeepsRecoveryScreen(t *testing.T) {
 	p.await("Y Prepare")
 	p.send("y")
 	proxy.await(t)
-	p.await("Failed")
+	p.await("Model setup failed")
 	p.await("/retry")
 	noActivatedSetup(t, home)
 	p.clear()
@@ -205,7 +205,7 @@ func TestStockGuidedSetupFailureKeepsRecoveryScreen(t *testing.T) {
 	p.await("Y Prepare")
 	p.send("y")
 	proxy.await(t)
-	p.await("Failed")
+	p.await("Model setup failed")
 	p.finish(syscall.SIGTERM, "")
 	noActivatedSetup(t, home)
 	if strings.Contains(p.text(), fmt.Sprintf("%s[31m", "\x1b")) {
