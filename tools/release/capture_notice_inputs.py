@@ -14,8 +14,9 @@ from urllib.parse import unquote
 
 TARGETS = {'//cmd/mica-mesh:mica-mesh': ('cli', 'mica-mesh'),
            '//tools/release/installer:installer': ('helper', 'installer')}
-# The operator documentation is delivered as a separate, versioned artifact.
-CODE = ['--', '.', ':(exclude)README.md', ':(exclude)AGENTS.md', ':(exclude)docs/**']
+# Documentation and repository settings are not release code. The operator
+# documentation is delivered as a separate, versioned artifact.
+CODE = ['--', '.', ':(exclude)*.md', ':(exclude)docs/**', ':(exclude).github/**']
 
 
 def command(*args):

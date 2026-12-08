@@ -4,4 +4,5 @@
 /runtime/
 /.local/
 .DS_Store
-docs/*
+# Internal working notes stay local. The published guides in docs/ are tracked.
+/docs/internal/

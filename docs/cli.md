@@ -1,0 +1,313 @@
+# Command reference
+
+This reference is for operators and script authors. It lists each `mica-mesh` command and option, the configuration file, the output streams and exit codes, and the guided slash commands and keys. For a first run, see [get started](getting-started.md).
+
+## Synopsis
+
+```text
+mica-mesh                 Open the guided role picker (also: mica-mesh ui)
+mica-mesh controller      Run the Controller
+mica-mesh agent           Run an Agent
+mica-mesh setup           Prepare the Agent model files
+mica-mesh doctor          Check local files and ports
+mica-mesh status          Show the Agents of a Controller
+mica-mesh run "PROMPT"    Send one prompt; the answer goes to stdout
+mica-mesh start           Run services without the guided screen
+mica-mesh version         Show the version and protocol
+```
+
+Run `mica-mesh --help`, `mica-mesh help`, or `mica-mesh COMMAND --help` to see the help text. A mistyped command suggests the nearest command. An invalid option tells you which `--help` to read.
+
+## Guided and plain modes
+
+Mica Mesh runs in one of two modes:
+
+- **Guided mode** shows a full-screen interface in the terminal. It is the main way to set up and operate a role.
+- **Plain mode** writes ordinary text output. Use it for scripts, pipes and services.
+
+Guided mode starts only when all of these conditions are true:
+
+- The command is empty, `ui`, `controller` or `agent`.
+- Standard input, standard output and standard error are all terminals.
+- The `TERM` environment variable is not `dumb`.
+- You did not give `--plain`.
+
+In all other cases, Mica Mesh uses plain mode. In plain mode with no command, it prints the help text and exits with status 0. `mica-mesh ui` without a usable terminal fails with an error.
+
+`--plain` and `--verbose` are common switches. You can put them before or after the command name.
+
+## Guided entry points
+
+| Command | What opens |
+| --- | --- |
+| `mica-mesh` or `mica-mesh ui` | The role picker, with two choices: **Controller** and **Agent**. The picker reads only the default configuration file. |
+| `mica-mesh controller` | The Controller. Without `--local`, it first asks about network access. With `--local`, it starts at once on loopback. |
+| `mica-mesh agent` | The Agent workspace, stopped. The Agent prepares files only after `/setup` and your approval, and starts only after `/start`. Without `--local`, `/start` asks about network access. |
+
+At the **Network access** screen, press **N** to start on the selected LAN interface. A role that you opened from the picker also offers **L** for **This Mac only**, which applies the same loopback policy as `--local`.
+
+## Plain commands
+
+### controller and agent
+
+```sh
+mica-mesh controller --plain [options]
+mica-mesh agent --plain [options]
+```
+
+These commands run one role as a foreground service. They ask no questions and never download files. The Agent needs prepared files. If the files are missing, it exits and names `mica-mesh setup`. The plain Controller does not read prompts. Use `run` or the [application API](api.md) to send requests.
+
+Without `--local`, the role writes one line to stderr before it starts, for example `controller listens on 0.0.0.0:50051. Devices on your LAN can connect.` A LAN Controller must find exactly one LAN IPv4 interface to advertise. If the Mac has several, set `--advertise-address`.
+
+Press **Ctrl-C** or send `SIGTERM` to stop the service. The process stops its services, including the Agent runtime, and exits with status 0 after a clean shutdown.
+
+### setup
+
+```sh
+mica-mesh setup [--yes]
+```
+
+`setup` prepares the pinned model in the Agent data folder, `~/Library/Application Support/Mica Mesh/`. It needs an installed package. It does not read the configuration file and does not start the runtime.
+
+1. Setup writes the model ID, storage path, size in bytes and HTTPS source to stderr.
+2. Without `--yes`, it asks `Prepare these files? [y/N]`. Type `y` or `yes` to continue. Any other answer stops setup with status 1. Standard input must be a terminal. For scripts, use `--yes`.
+3. Setup reuses a verified model file. It downloads the file only if it is missing or does not match the pinned SHA-256.
+4. Setup writes progress lines to stderr in the form `PHASE: COMPLETED/TOTAL bytes`, one line when a phase starts and one for each further 10%. The phases are `checking`, `downloading`, `verifying`, `saving` and `complete`.
+5. At the end, setup writes `Files prepared. The Agent verifies runtime readiness when it starts.`
+
+Only one setup can run at a time for each user. A download stops after 30 minutes in total, after 15 seconds without response headers, or after 30 seconds without new bytes. Ctrl-C cancels setup and removes the partial download.
+
+### doctor
+
+```sh
+mica-mesh doctor [--role agent|controller|client] [--probe] [--verbose] [options]
+```
+
+`doctor` checks local configuration, files and ports. It makes no outbound connection, downloads nothing and repairs nothing.
+
+| Role | Checks |
+| --- | --- |
+| `agent` (default) | `architecture`, `configuration`, `managed files`, `data folder`, `runtime file`, `model file`, `Agent port`, `runtime port`, `runtime probe` |
+| `controller` | `configuration`, `controller port`, `application API port` |
+| `client` | `configuration`. Use this role for the `run` and `status` commands. |
+
+Only the Agent role checks the architecture, because only the Agent runtime needs Apple silicon. The Agent checks the data folder only for the managed model, and the runtime and model files only when their paths are known. The `controller` and `client` roles also list the Agent files and the Controller connection as not checked. Doctor writes one line for each check to stderr: `passed: NAME`, `failed: NAME` or `not checked: NAME`. Each failed check is followed by `  Next: ACTION`. `--verbose` adds the detail of each check, including the cause of a failure.
+
+A port check binds the port for a moment. If a role already runs on this Mac, the checks for its ports can fail. Use `/doctor` inside the running role instead. `doctor` has no `--local` option. It checks the addresses from the configuration file and flags.
+
+`--probe` is valid only with `--role agent`. It runs after the other Agent checks pass. It starts the runtime once, waits up to 120 seconds for it to become ready, then stops it. Stop your running Agent before you use `--probe`.
+
+### start
+
+```sh
+mica-mesh start --controller [--worker] [options]
+mica-mesh start --worker [--controller-address HOST:PORT] [options]
+```
+
+`start` runs services in the foreground without the guided screen. Give `--controller`, `--worker`, or both. With both, the Agent registers with the Controller in the same process. `start` uses the LAN connection rules and has no `--local` option. It never downloads files. Without `--controller-address`, an Agent finds its Controller through LAN discovery and keeps trying until it connects or stops.
+
+### status
+
+```sh
+mica-mesh status [--controller-address HOST:PORT] [--config PATH]
+```
+
+`status` prints the Controller ID and one line for each Agent to stdout. Without `--controller-address`, it searches the LAN for 3 seconds. The command stops after 5 seconds in total.
+
+```text
+controller_id=ID
+worker_id="ID" hostname="HOST" architecture="ARCH" cpu="CPU" cpu_cores=N ram_bytes=N gpu="GPU" dedicated_gpu_memory_bytes=N unified_memory=BOOL endpoint="IP:PORT" state=STATE runtime_state=STATE active=BOOL active_request_id="ID" reserved_request_id="ID" capacity=1 model_id="ID" runtime_version="VERSION" heartbeat_age_ms=N error="TEXT"
+```
+
+`state` is one of `WORKER_STATE_STARTING`, `WORKER_STATE_READY`, `WORKER_STATE_BUSY`, `WORKER_STATE_UNHEALTHY` or `WORKER_STATE_UNAVAILABLE`. Unknown hardware values show as `unknown`.
+
+### run
+
+```sh
+mica-mesh run [--controller-address HOST:PORT] [--model ID] [--max-output-tokens N] [--timeout DURATION] [--config PATH] [--] "PROMPT"
+```
+
+`run` sends one independent prompt. Give exactly one quoted prompt. Put `--` before a prompt that starts with a dash. The CLI sends the fixed system message `You are a helpful assistant.` before your prompt. The prompt and this message together must not exceed 16 KiB of UTF-8 text.
+
+Generated text goes to stdout as it arrives. Request details go to stderr as `key=value` lines:
+
+```text
+request_id=ID worker_id=ID worker_hostname="HOST"
+request_id=ID time_to_first_text=DURATION duration=DURATION finish_reason=stop output_tokens=N
+```
+
+`finish_reason` is `stop`, or `length` when the answer reached the output limit. `output_tokens` appears when the Agent reports it. On failure, the last line is `request_id=ID time_to_first_text=DURATION duration=DURATION error=MESSAGE`, with `unknown` when no text arrived. Text that already arrived stays on stdout. `--timeout` covers discovery and generation. Ctrl-C cancels the request. `run` never retries a request.
+
+### version
+
+```sh
+mica-mesh version
+mica-mesh --version
+```
+
+This prints `mica-mesh VERSION (protocol MAJOR)` to stdout. Outside an installed package, `VERSION` is `development`. Two Macs work together only when their protocol majors match.
+
+## Options
+
+Write an option as `--name value` or `--name=value`.
+
+| Option | Commands | Default | Description |
+| --- | --- | --- | --- |
+| `--local` | `controller`, `agent` | Off | Use loopback addresses on this Mac and skip LAN discovery |
+| `--plain` | `controller`, `agent` | Off | Run without the guided screen |
+| `--controller` | `start` | Off | Run the Controller service |
+| `--worker` | `start` | Off | Run the Agent service |
+| `--controller-address HOST:PORT` | `agent`, `start`, `status`, `run`, `doctor` | LAN discovery; `127.0.0.1:50051` with `--local` | Controller to use |
+| `--controller-listen HOST:PORT` | `controller`, `start`, `doctor` | `0.0.0.0:50051`; `127.0.0.1:50051` with `--local` | Controller listener |
+| `--http-listen HOST:PORT` | `controller`, `start`, `doctor` | `127.0.0.1:8081` | Application API listener |
+| `--worker-listen HOST:PORT` | `agent`, `start`, `doctor` | `0.0.0.0:50052`; `127.0.0.1:50052` with `--local` | Agent listener |
+| `--advertise-address IPv4` | `controller`, `agent`, `start`, `doctor` | Selected automatically | LAN IPv4 address to announce. It must exist on a local interface. |
+| `--runtime-binary PATH` | `agent`, `start`, `doctor` | Installed runtime | Absolute path to a `llama-server` file |
+| `--model-path PATH` | `agent`, `start`, `doctor` | Managed model | Absolute path to the pinned GGUF model file |
+| `--runtime-port PORT` | `agent`, `start`, `doctor` | `8080` | Loopback port of the runtime |
+| `--model ID` | `controller`, `agent`, `start`, `run`, `doctor` | `qwen2.5-0.5b-instruct-q4_k_m` | Model ID to serve or request |
+| `--max-output-tokens N` | `controller`, `run` | `128` | Output limit for test prompts, from 1 to 512 |
+| `--timeout DURATION` | `controller`, `run` | `300s` | Time limit for each test prompt, up to `300s` |
+| `--role agent\|controller\|client` | `doctor` | `agent` | Role to check |
+| `--probe` | `doctor` | Off | Start and stop the Agent runtime once |
+| `--yes` | `setup` | Off | Prepare files without asking |
+| `--config PATH` | `controller`, `agent`, `start`, `status`, `run`, `doctor` | `~/.config/mica-mesh/config.json` | Configuration file |
+| `--verbose` | `doctor` | Off | Show the detail of each check |
+| `-h`, `--help` | All | | Show help |
+
+Rules for options:
+
+- `--local` sets the Controller listener to `127.0.0.1:50051` and the Agent listener to `127.0.0.1:50052`. The Agent then targets `127.0.0.1:50051`. These defaults replace the listener, API, advertise and Controller address values from the configuration file. Explicit flags still apply, but each address must be an IPv4 loopback address.
+- `controller` does not accept `--controller-address`. Use that option with an Agent.
+- Manual paths must be absolute. With only `--model-path`, the Agent uses the installed runtime. The model must match the pinned SHA-256, and the Agent checks it at each start. Builds from source use both manual paths. See [development](development.md).
+- Keep the default `--model`. Managed setup accepts only the pinned model.
+
+## Configuration file
+
+The default file is `~/.config/mica-mesh/config.json`. It is optional, and Mica Mesh never writes it. `--config PATH` selects another file; that file must exist. The role picker reads only the default file. `setup`, `version` and help do not read a configuration file.
+
+The file must contain one JSON object and be a regular file (a link to a regular file is accepted). Its size limit is 64 KiB. Unknown keys and `null` values cause an error. All keys are optional.
+
+| Key | Type | Default | Same as |
+| --- | --- | --- | --- |
+| `controller_address` | `"HOST:PORT"` | Empty (LAN discovery) | `--controller-address` |
+| `controller_listen` | `"HOST:PORT"` | `"0.0.0.0:50051"` | `--controller-listen` |
+| `worker_listen` | `"HOST:PORT"` | `"0.0.0.0:50052"` | `--worker-listen` |
+| `http_listen` | `"HOST:PORT"` | `"127.0.0.1:8081"` | `--http-listen` |
+| `advertise_address` | `"IPv4"` | Empty (automatic) | `--advertise-address` |
+| `runtime_binary` | Absolute path | Empty (installed runtime) | `--runtime-binary` |
+| `model_path` | Absolute path | Empty (managed model) | `--model-path` |
+| `model` | String | `"qwen2.5-0.5b-instruct-q4_k_m"` | `--model` |
+| `runtime_port` | Integer | `8080` | `--runtime-port` |
+| `max_output_tokens` | Integer, 1–512 | `128` | `--max-output-tokens` |
+| `timeout` | Duration string | `"300s"` | `--timeout` |
+| `model_descriptor` | Object | The pinned model | None |
+
+`model_descriptor` has the keys `id`, `sha256` and `context_tokens` (default `2048`). It describes the pinned model. Do not change it. Managed setup works only with the pinned values.
+
+A configuration from an earlier guide can contain `backend`. Remove that key. The runtime always uses Metal.
+
+Flags override the file, and the file overrides the defaults. The exception is `--local`, described above. Example:
+
+```json
+{
+  "controller_address": "192.168.1.10:50051",
+  "advertise_address": "192.168.1.20",
+  "runtime_port": 8090
+}
+```
+
+## Output streams and exit codes
+
+| Output | Stream |
+| --- | --- |
+| Generated text from `run` | stdout |
+| `status` lines, help text and version text | stdout |
+| `run` request lines | stderr |
+| `setup` information, consent question and progress | stderr |
+| `doctor` results | stderr |
+| Service logs in plain mode, as `key=value` lines | stderr |
+| Errors, prefixed with `mica-mesh:` | stderr |
+
+Guided mode draws its screen on the terminal. Its logs go to a 64 KiB memory buffer that `/logs` shows. Mica Mesh does not write prompts or answers to logs, and does not write log files.
+
+| Exit status | Meaning |
+| --- | --- |
+| `0` | Success, including a clean stop of a service with Ctrl-C or `SIGTERM` |
+| `1` | Any failure: invalid options, a failed doctor check, declined setup, or a failed, cancelled or timed-out request |
+
+## Slash commands
+
+In guided mode, type `/` to open the command menu. In the Controller, type `/` in an empty prompt or in a details view. Type to filter the list. Use **Up** and **Down** to select, **Tab** to complete, and **Enter** to open. **Esc** returns without a change to your draft. To send a prompt that starts with a slash, type `//`; this inserts one literal slash. Mica Mesh never sends an unknown command as a prompt.
+
+| Command | Role | Action |
+| --- | --- | --- |
+| `/status` | Both | Show role health, addresses and the model. The Agent also shows its data folder. |
+| `/logs` | Both | Show recent logs from this process |
+| `/doctor` | Both | Check local configuration and files (same as **F2**) |
+| `/help` | Both | Show commands and keys (same as **F1**) |
+| `/retry` | Both | Retry the operation that failed (same as **F5**). A setup retry does not start serving. |
+| `/roles` | Both | Stop this role and return to the role picker (same as **F3**) |
+| `/quit` | Both | Stop this role and exit |
+| `/agents` | Controller | Show each Agent's name, state, host, listen address, model, ID and last error |
+| `/clear` | Controller | Clear completed test output. A cleanup warning stays. |
+| `/cancel` | Controller | Cancel the current request |
+| `/setup` | Agent | Check the model files and prepare them after your approval. The Agent stays stopped. |
+| `/start` | Agent | Check the prepared files and start serving |
+| `/stop` | Agent | Stop serving. The workspace stays open and the files stay prepared. |
+| `/profile` | Agent | When stopped, collect and save a hardware inventory. When serving, show the saved record. |
+| `/model` | Agent | Show the model ID, file state, context size and file paths |
+| `/cancel` | Agent | Cancel a file check, setup, profile or start that is in progress |
+| `/controller` | Agent | On the LAN, enter a Controller address (same as **F4**). A stopped Agent saves the address, and `/start` connects to it. With `--local`, show how to restart with another address. |
+| `/port` | Agent | Change the runtime port while stopped (same as **F6**). `/start` applies it. |
+
+The menu shows why a command is unavailable. `/setup`, `/start` and `/port` need a stopped Agent; use `/stop` first. `/controller` is unavailable while the Agent is connected.
+
+## Keyboard controls
+
+| Key | Where | Action |
+| --- | --- | --- |
+| **Up** / **Down**, **Enter** | Role picker, menus, lists | Select and open |
+| **q** | Role picker | Exit |
+| **L** | Network access, role opened from the picker | Use this Mac only (loopback) |
+| **N** | Network access | Start on the selected LAN interface |
+| **Enter** | Network access, no interface found | Check the LAN again |
+| **Enter** | Stopped Agent, files not known to be prepared | Check and prepare the files (`/setup`) |
+| **S** | Stopped Agent | Start serving (`/start`). If the files need setup, the Agent stays stopped and says so. |
+| **Y** / **N** | Setup approval | Prepare the files, or go back |
+| **Up** / **Down**, **Enter** | Running LAN Agent that found several Controllers | Select a Controller and connect |
+| **Enter** | Controller prompt | Send the prompt |
+| **Ctrl-J** | Controller prompt | Add a line |
+| **Shift-Enter** | Controller prompt | Add a line, in terminals that report extended keys. The footer then names it. |
+| **Up** / **Down** | Controller prompt, first or last line | Recall an earlier prompt, then return to your draft. A recalled prompt is sent as a new request. |
+| **Esc** | Controller, during an answer | Cancel the request |
+| **Esc** | Details view or command menu | Close it and return |
+| **Page Up** / **Page Down** | Controller history and details views | Scroll |
+| **Page Up** / **Page Down**, **End** | `/logs` | Pause and scroll; **End** resumes live logs |
+| **F1** | Everywhere | Help |
+| **F2** | After you choose a role | Local diagnosis (`/doctor`) |
+| **F3** | In a role | Stop this role and return to the role picker |
+| **F4** | Agent that is not connected | Enter a Controller address (`/controller`) |
+| **F5** | After a failure | Retry (`/retry`) |
+| **F6** | Stopped Agent | Change the runtime port (`/port`) |
+
+**Ctrl-C** depends on the current state:
+
+| State | Ctrl-C does this |
+| --- | --- |
+| A Controller request is running | Cancels the request. Both roles keep running. |
+| An Agent file check, setup, profile or start is in progress | Cancels it and returns to the stopped workspace after cleanup |
+| The Controller runs, or the Agent serves | Shows a warning. Press Ctrl-C again within 3 seconds to exit. |
+| Role picker, or stopped Agent | Exits |
+| Request cleanup is in progress | Shows that cleanup is in progress. It does not skip cleanup. |
+
+Some keyboards need **Fn** for the function keys.
+
+## Screen size and colour
+
+- The terminal must be at least 40 columns wide and 12 rows high. A smaller terminal shows a resize message. Cancel and exit still work.
+- At 60 columns and 24 rows or more, the screens show full panels. Smaller screens keep the main states and controls.
+- Set `NO_COLOR` to any value to remove colour. State labels stay visible.
+- The colours adapt to a light or dark terminal background.
+- The terminal title shows `Mica Mesh · Controller` or `Mica Mesh · Agent`.
+- For a screen reader or redirected output, use `--plain`.

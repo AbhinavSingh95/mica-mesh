@@ -108,11 +108,16 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		}
 		return record(name, "Available at check time.", action, err)
 	}
-	var archErr error
-	if runtime.GOARCH != "arm64" {
-		archErr = errors.New("unsupported native architecture")
+	// Only the Agent runs the Metal runtime. The Controller and the client also
+	// run on Intel Macs.
+	ready := true
+	if role == Agent {
+		var archErr error
+		if runtime.GOARCH != "arm64" {
+			archErr = errors.New("unsupported native architecture")
+		}
+		ready = record("architecture", runtime.GOARCH, "Install the native package on an Apple silicon Mac.", archErr)
 	}
-	ready := record("architecture", runtime.GOARCH, "Install the native package on an Apple silicon Mac.", archErr)
 	roles := config.Role(0)
 	if role == Controller {
 		roles = config.RoleController
