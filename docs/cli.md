@@ -129,7 +129,7 @@ mica-mesh run [--controller-address HOST:PORT] [--model ID] [--max-output-tokens
 
 `run` sends one independent prompt. Give exactly one quoted prompt. Put `--` before a prompt that starts with a dash. The CLI sends the fixed system message `You are a helpful assistant.` before your prompt. The prompt and this message together must not exceed 16 KiB of UTF-8 text.
 
-Generated text goes to stdout as it arrives. Request details go to stderr as `key=value` lines:
+Generated text goes to stdout as it arrives, unchanged. Request details go to stderr as `key=value` lines. When both streams go to one terminal or file, and the answer does not end with a newline, the last request line starts on a new line:
 
 ```text
 request_id=ID worker_id=ID worker_hostname="HOST"

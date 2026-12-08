@@ -176,6 +176,61 @@ func TestRunTimingIncludesResolution(t *testing.T) {
 	}
 }
 
+// When stdout and stderr reach one terminal or file, the summary line starts on
+// its own line, also after an answer without a final newline. Separate outputs
+// stay unchanged: stdout holds only the model text.
+func TestRunSummaryStartsOnItsOwnLine(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, summary string
+		final               error
+	}{
+		{"complete", "hello", "finish_reason=stop", nil},
+		{"failed", "partial", "error=", status.Error(codes.Unavailable, "failed")},
+		{"newline", "line\n", "finish_reason=stop", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := func(req *meshv1.InferenceRequest) []*meshv1.InferenceEvent {
+				if tc.final != nil {
+					return []*meshv1.InferenceEvent{started(req), delta(tc.text)}
+				}
+				return []*meshv1.InferenceEvent{started(req), delta(tc.text), completed()}
+			}
+			args := []string{"run", "--config", fileConfig(t, `{}`), "--controller-address", serve(t, &streamController{events: events, final: tc.final}), "hello"}
+			open := func(name string) *os.File {
+				f, err := os.Create(filepath.Join(t.TempDir(), name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = f.Close() })
+				return f
+			}
+			read := func(f *os.File) string {
+				data, err := os.ReadFile(f.Name())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+
+			shared := open("shared")
+			Main(context.Background(), args, nil, shared, shared)
+			got := read(shared)
+			if !strings.Contains(got, strings.TrimSuffix(tc.text, "\n")+"\nrequest_id=") || strings.Contains(got, "\n\n") || !strings.Contains(got, tc.summary) {
+				t.Fatalf("shared output:\n%q", got)
+			}
+
+			out, diag := open("stdout"), open("stderr")
+			Main(context.Background(), args, nil, out, diag)
+			if got := read(out); got != tc.text {
+				t.Fatalf("stdout=%q, want only the model text", got)
+			}
+			if got := read(diag); strings.Contains(got, "\n\n") || strings.HasPrefix(got, "\n") {
+				t.Fatalf("separate stderr has an empty line:\n%q", got)
+			}
+		})
+	}
+}
+
 func TestPartialTextSurvivesFailure(t *testing.T) {
 	code, out, diag := invoke(t, &streamController{events: func(req *meshv1.InferenceRequest) []*meshv1.InferenceEvent {
 		return []*meshv1.InferenceEvent{started(req), delta("partial")}

@@ -4,6 +4,8 @@ This runbook tests the mesh across a real network: a Controller on one Mac and A
 
 The planned acceptance test uses two Apple silicon Macs. When only one Apple silicon Mac is available, this runbook puts the Controller on an Intel Mac and both Agents on the Apple silicon Mac. The Controller needs no model runtime, so an Intel Mac can run it.
 
+**Result, 9 December 2026:** all 11 checks passed with this set-up: an Intel Controller and two Agents on one M4 Pro Mac. A run with Agents on two separate Apple silicon Macs is still pending.
+
 ## What this test proves
 
 | Proved | Not proved |
@@ -138,8 +140,8 @@ Run each check and record the result. The commands run on the Apple silicon Mac 
 | 5 | Two Agents, overlapping requests | The script under [Overlapping requests](#overlapping-requests) | The first two requests return 200 from different Agents |
 | 6 | No queue | The same script, third request | HTTP 429 with `mesh_busy` while both Agents are busy |
 | 7 | Cancellation | Start a long prompt on the Controller, then press **Esc** | The outcome line shows `Canceled` and `cleanup confirmed`; the Agent returns to ready |
-| 8 | Agent loss | Start a long prompt, then press Ctrl-C twice in Agent 1's terminal | The request fails and keeps its partial answer; the Controller then shows `1 ready` |
-| 9 | Controller restart | Press Ctrl-C twice on the Intel Mac, then start the Controller again with the same command | Both Agents register again within 15 seconds, with no Agent restart |
+| 8 | Controller restart | Press Ctrl-C twice on the Intel Mac, then start the Controller again with the same command | Both Agents register again within 15 seconds, with no Agent restart |
+| 9 | Agent loss | Start a long prompt, then press Ctrl-C twice in Agent 1's terminal | The request fails and keeps its partial answer; the Controller then shows `1 ready` |
 | 10 | Explicit address | Start Agent 1 again with `mica-mesh agent --controller-address CONTROLLER_IP:50051` | The Agent joins without discovery |
 | 11 | Clean exit | Exit every role | No `llama-server` process remains: `pgrep -l llama-server` prints nothing |
 

@@ -8,7 +8,7 @@ Mica Mesh is a release candidate. The latest candidate is `0.1.0-rc.15`.
 
 - The package is unsigned. Signed distribution is pending.
 - Packages are not published for download yet. A maintainer gives you the package and its checksum.
-- A test on two physical Macs and a trial by a new operator are pending.
+- A two-Mac test passed with an Intel Controller and two Agents on one Apple silicon Mac. A test with Agents on two separate Apple silicon Macs and a trial by a new operator are pending.
 
 ## What you need
 
@@ -21,7 +21,7 @@ Mica Mesh is a release candidate. The latest candidate is `0.1.0-rc.15`.
 | Network | For two Macs: a trusted LAN that allows multicast discovery and direct TCP connections in both directions. |
 | Permissions | An administrator password to install the package. |
 
-An Intel Mac (macOS 12 or later) can run the Controller with a plain CLI built from source. CI checks this build on an Intel runner, but it has not been tested on an Intel Mac yet. See [development](development.md) to build it and the [two-Mac test](two-mac-test.md) to use it.
+An Intel Mac (macOS 12 or later) can run the Controller with a plain CLI built from source. CI checks this build on an Intel runner, and it passed the two-Mac test as the Controller. See [development](development.md) to build it and the [two-Mac test](two-mac-test.md) to use it.
 
 Mica Mesh has no authentication and does not encrypt mesh traffic. Use it only on a trusted LAN.
 

@@ -285,13 +285,13 @@ For build and test commands, see [Development](development.md). For packaging, s
 
 ## Current limits
 
-- **Platform.** An Agent needs an Apple silicon Mac, because the runtime uses Metal. The current packaged runtime is built for macOS 26.4 or later. A Controller needs no runtime. A Controller-only build for Intel Macs can be produced from source, but it is not tested on Intel hardware, and no Intel package exists.
+- **Platform.** An Agent needs an Apple silicon Mac, because the runtime uses Metal. The current packaged runtime is built for macOS 26.4 or later. A Controller needs no runtime. A Controller-only build for Intel Macs can be produced from source. It passed the two-Mac test as the Controller. No Intel package exists.
 - **One model.** The mesh serves one pinned model with a 2,048-token context and at most 512 output tokens.
 - **One Controller.** There is no failover, no leader election, and no persistent state. A Controller restart drops requests in progress.
 - **No queue.** Each Agent runs one request. Excess requests get 429 at once.
 - **Trusted LAN only.** The API and the mesh have no authentication and no TLS. Discovery identifies endpoints, not trusted peers.
 - **IPv4 only.** mDNS discovery works only on one network segment.
 - **Text only.** No tools, images, audio, or structured output.
-- **Not yet tested.** A physical two-Mac run (see [Two-Mac test](two-mac-test.md)), a signed package installation, and external OpenAI SDKs.
+- **Not yet tested.** Agents on two separate Apple silicon Macs, a signed package installation, and external OpenAI SDKs. The [two-Mac test](two-mac-test.md) passed with an Intel Controller and two Agents on one Apple silicon Mac.
 
 See also the [project README](../README.md) and [Troubleshooting](troubleshooting.md).

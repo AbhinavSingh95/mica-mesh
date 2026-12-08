@@ -142,7 +142,7 @@ If the Controller uses a port other than 50051, start each local Agent with `--l
 1. Check that the Controller runs. Type `/status` on the Controller to see its **Controller endpoint**.
 2. A Controller that runs with `--local` is not visible to LAN discovery. Give `run` and `status` its address, for example `--controller-address 127.0.0.1:50051`.
 3. On a LAN Agent, type `/controller` or press **F4**, and enter the Controller endpoint. Use the LAN address that `/status` shows, not `0.0.0.0`. For a plain Agent, use `--controller-address`.
-4. The Controller also connects back to each Agent. If `/agents` shows `Agent health check could not reach the endpoint`, allow incoming TCP from the Controller on the Agent Mac. See [firewall](#firewall) and [LAN discovery and Local Network permission](#lan-discovery-and-local-network-permission).
+4. The Controller also connects back to each Agent. If `/agents` shows `Agent health check could not reach the endpoint`, first check that the Agent still runs. If it does, allow incoming TCP from the Controller on the Agent Mac. See [firewall](#firewall) and [LAN discovery and Local Network permission](#lan-discovery-and-local-network-permission).
 5. If `/agents` shows `Agent health check found an identity mismatch`, another process answered at the Agent address. Compare the Agent ID and endpoint with `/status` on the Agent Mac.
 6. If the Agent Mac changes networks, restart the Agent. An Agent keeps the route it chose when it joined.
 

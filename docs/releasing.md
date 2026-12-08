@@ -283,12 +283,12 @@ otool -l "$MICA_INTEL/mica-mesh" | grep -A4 LC_BUILD_VERSION
 
 `file` must report `x86_64`. `otool` must report `minos 12.0`. The `intel` configuration in `.bazelrc` selects the Go `darwin_amd64` platform and keeps its output apart from the arm64 output.
 
-The binary is not packaged, because the package tool refuses non-arm64 executables. It is not signed or notarized. The Controller needs no runtime and no model. `mica-mesh version` shows `development`, because no `release.json` is installed with the binary. The binary has not yet been tested on Intel hardware.
+The binary is not packaged, because the package tool refuses non-arm64 executables. It is not signed or notarized. The Controller needs no runtime and no model. `mica-mesh version` shows `development`, because no `release.json` is installed with the binary. The binary passed the two-Mac test as the Controller on an Intel Mac.
 
 Copy the binary and its `.sha256` file to the Intel Mac. Check the hash there before you run `mica-mesh controller`. See the [CLI reference](cli.md) for the Controller commands.
 
 ## Current status
 
-All packages built so far are unsigned fixtures. No package has had Developer ID signing or notarization, and no release has been published. The signing, notarization, and stapling steps in this guide are the planned procedure. The first signed release must confirm them. The Intel Controller-only CLI has not yet been tested on Intel hardware.
+All packages built so far are unsigned fixtures. No package has had Developer ID signing or notarization, and no release has been published. The signing, notarization, and stapling steps in this guide are the planned procedure. The first signed release must confirm them. The Intel Controller-only CLI passed the two-Mac test as the Controller.
 
 For help with failed steps, see [troubleshooting](troubleshooting.md). For the components and their roles, see the [architecture](architecture.md) and the [README](../README.md).
