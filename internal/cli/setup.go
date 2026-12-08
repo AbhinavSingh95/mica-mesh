@@ -73,10 +73,21 @@ func prepareSetup(ctx context.Context, yes bool, stdin io.Reader, stderr io.Writ
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Plain output goes to logs and scripts. Write one line for each phase and
+	// each 10% step, not for each update of the guided progress bar.
+	lastPhase, lastStep := setup.Phase(""), int64(-1)
 	_, err := prepare(ctx, func(progress setup.Progress) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		step := int64(0)
+		if progress.TotalBytes > 0 {
+			step = progress.CompletedBytes * 10 / progress.TotalBytes
+		}
+		if progress.Phase == lastPhase && step == lastStep {
+			return nil
+		}
+		lastPhase, lastStep = progress.Phase, step
 		_, err := fmt.Fprintf(stderr, "%s: %d/%d bytes\n", progress.Phase, progress.CompletedBytes, progress.TotalBytes)
 		return err
 	})

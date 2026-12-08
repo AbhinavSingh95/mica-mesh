@@ -786,9 +786,13 @@ func (s *session) handle(ctx context.Context, a action) error {
 			s.options.Config.ControllerAddress = cfg.ControllerAddress
 			s.state.cfg = s.options.Config
 			s.state.discoveryProblem = ""
-			s.state.notice = "Controller selected. Connecting now."
-			if s.process != nil && s.process.reconnect != nil { // Test handles may omit it.
-				s.process.reconnect()
+			if s.process == nil {
+				s.state.notice = "Controller address saved. Use /start to connect."
+			} else {
+				s.state.notice = "Controller selected. Connecting now."
+				if s.process.reconnect != nil { // Test handles may omit it.
+					s.process.reconnect()
+				}
 			}
 		}
 		s.publish()

@@ -534,6 +534,23 @@ func TestProxyRejectsMalformedWorkerStreams(t *testing.T) {
 		})
 	}
 }
+
+// Applications receive this message. It names the limit and the recovery step,
+// and it does not pass on the Agent's own text.
+func TestProxyNamesContextLimit(t *testing.T) {
+	w := &rpcWorker{generate: func(*meshv1.InferenceRequest, grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+		return status.Error(codes.InvalidArgument, "runtime detail")
+	}}
+	s, r, c := fixture(t, w)
+	registerReady(t, s, r)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := receive(t, callInference(t, c, ctx))
+	wantCode(t, err, codes.InvalidArgument)
+	if message := status.Convert(err).Message(); !strings.Contains(message, "model context on the Agent") || !strings.Contains(message, "lower the output limit") || strings.Contains(message, "runtime detail") {
+		t.Fatalf("message=%q", message)
+	}
+}
 func TestProxyInputStatuses(t *testing.T) {
 	s, r, c := fixture(t, &rpcWorker{})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

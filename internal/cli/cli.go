@@ -37,6 +37,9 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		return writeText(ctx, stdout, stderr, usage)
 	}
 	if args[0] == "version" || args[0] == "--version" {
+		if help {
+			return writeText(ctx, stdout, stderr, commandHelp("version"))
+		}
 		if len(args) > 1 {
 			finalDiagnostic(ctx, stderr, "mica-mesh: version takes no options\n")
 			return 1
@@ -184,7 +187,7 @@ var options = []option{
 	{"--yes", "Prepare files without asking (scripts)", "setup"},
 	{"--config PATH", "JSON config (~/.config/mica-mesh/config.json)", "controller agent start status run doctor"},
 	{"--verbose", "Show check details", "doctor"},
-	{"-h, --help", "Show this help", "controller agent start status run doctor setup"},
+	{"-h, --help", "Show this help", "controller agent start status run doctor setup version"},
 }
 
 var commandSummaries = map[string]string{
@@ -225,6 +228,11 @@ Send one independent prompt. Generated text goes to stdout as it arrives.
 Request details go to stderr as key=value lines. Use -- before a prompt
 that starts with a dash.
 `,
+	"version": `Usage: mica-mesh version
+
+Print the installed version and the protocol major to stdout. Two Macs
+work together only when their protocol majors match.
+`,
 }
 
 var examples = map[string]string{
@@ -235,6 +243,7 @@ var examples = map[string]string{
 	"start":      "mica-mesh start --worker --controller-address 192.168.1.20:50051",
 	"status":     "mica-mesh status --controller-address 127.0.0.1:50051",
 	"run":        "mica-mesh run \"Name three uses for a mesh.\"\nmica-mesh run --controller-address 127.0.0.1:50051 \"Hello\" > answer.txt",
+	"version":    "mica-mesh version",
 }
 
 func commandHelp(name string) string {

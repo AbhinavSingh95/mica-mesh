@@ -443,6 +443,38 @@ func TestAgentFileCheckRejectsExplicitEmptyModel(t *testing.T) {
 	}
 }
 
+// A stopped Agent has no connection to restart. /controller saves the address,
+// and /start uses it.
+func TestStoppedAgentSavesControllerAddressForStart(t *testing.T) {
+	e := testEffects()
+	addresses := make(chan string, 1)
+	start := e.start
+	e.start = func(ctx context.Context, c config.Config, r config.Role, o app.Options) (*roleHandle, error) {
+		addresses <- c.ControllerAddress
+		return start(ctx, c, r, o)
+	}
+	o := Options{Role: config.RoleWorker, Config: config.Default()}
+	o.Config.RuntimeBinary = "/runtime"
+	o.Config.ModelPath = "/model"
+	h := startSession(t, o, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: changeAddress, value: "192.168.1.3:50051"})
+	h.await(t, func(s sessionSnapshot) bool {
+		return s.phase == idle && s.notice == "Controller address saved. Use /start to connect."
+	})
+	h.act(action{kind: startAgent})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == choosingNetwork })
+	h.act(action{kind: acceptNetwork})
+	select {
+	case got := <-addresses:
+		if got != "192.168.1.3:50051" {
+			t.Fatalf("start address=%q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("start did not use the saved address")
+	}
+}
+
 // A blocked LAN browse appeared only in /logs. The Agent screen names the cause
 // and the manual route, and a typed address connects without waiting a retry.
 func TestBlockedDiscoveryShowsRecoveryAndAddressConnectsAtOnce(t *testing.T) {

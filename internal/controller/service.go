@@ -259,7 +259,9 @@ func proxyError(ctx context.Context, err error) error {
 	}
 	switch status.Code(err) {
 	case codes.InvalidArgument:
-		return status.Error(codes.InvalidArgument, "worker rejected input or context budget")
+		// The Controller already checked the request rules, so the Agent rejects
+		// only input that does not fit the model context with the output limit.
+		return status.Error(codes.InvalidArgument, "Input plus output limit exceeds the model context on the Agent. Shorten the input or lower the output limit.")
 	case codes.NotFound:
 		return status.Error(codes.NotFound, "worker does not support the requested model")
 	case codes.ResourceExhausted:

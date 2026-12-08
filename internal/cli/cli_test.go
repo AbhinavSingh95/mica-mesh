@@ -53,6 +53,10 @@ func TestVersion(t *testing.T) {
 			t.Errorf("%v: code=%d stdout=%q stderr=%q", args, code, out.String(), errOut.String())
 		}
 	}
+	var out, errOut bytes.Buffer
+	if code := cli.Main(context.Background(), []string{"version", "--local"}, nil, &out, &errOut); code == 0 || out.Len() != 0 || !strings.Contains(errOut.String(), "version takes no options") {
+		t.Errorf("version with an option: code=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
+	}
 }
 
 func TestMistypedCommandSuggestsNearest(t *testing.T) {
