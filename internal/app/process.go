@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"sync"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
@@ -40,20 +41,36 @@ type AgentStatus struct {
 // admission/transports, joins every owner and reaps the runtime before completion.
 // Identity and service pointers are immutable once Start returns.
 type Process struct {
-	cancel            context.CancelFunc
-	done              chan struct{}
-	err               error // Written once before done closes; readers first wait for done.
-	controllerAddress string
-	worker            *worker.Service
-	workerID          string
-	hostname          string
-	mu                sync.Mutex
-	endpoint          string
-	membership        worker.MembershipStatus
+	cancel                      context.CancelFunc
+	done                        chan struct{}
+	err                         error // Written once before done closes; readers first wait for done.
+	controllerAddress           string
+	advertisedControllerAddress string
+	advertiseErr                error // Why Agents cannot discover this Controller; nil when advertised.
+	apiBaseURL                  string
+	worker                      *worker.Service
+	workerID                    string
+	hostname                    string
+	reconnect                   chan struct{} // Holds one request to end the Agent's retry delay.
+	mu                          sync.Mutex
+	endpoint                    string
+	membership                  worker.MembershipStatus
 }
 
-// ControllerAddress returns the actual endpoint, or empty for an Agent-only role.
+// ControllerAddress is the endpoint for this process's own client.
 func (p *Process) ControllerAddress() string { return p.controllerAddress }
+
+// APIBaseURL is the OpenAI-compatible base URL on this Mac. It is empty when
+// the process has no Controller.
+func (p *Process) APIBaseURL() string { return p.apiBaseURL }
+
+// AdvertisedControllerAddress is the endpoint an Agent can dial. It remains
+// available when Bonjour fails and is empty for an Agent-only process.
+func (p *Process) AdvertisedControllerAddress() string { return p.advertisedControllerAddress }
+
+// AdvertiseError reports why LAN discovery could not advertise this Controller.
+// Agents can still join by address. It is nil when advertised or not in LAN mode.
+func (p *Process) AdvertiseError() error { return p.advertiseErr }
 
 // AgentStatus returns false when this process has no Agent. No network work or
 // worker lock is held while the membership snapshot is protected.
@@ -64,7 +81,7 @@ func (p *Process) AgentStatus() (AgentStatus, bool) {
 	p.mu.Lock()
 	s := AgentStatus{WorkerID: p.workerID, Hostname: p.hostname, Endpoint: p.endpoint, Membership: p.membership}
 	p.mu.Unlock()
-	s.Report = p.worker.Report()
+	s.Report = p.worker.LocalReport()
 	return s, true
 }
 func (p *Process) observeMembership(s worker.MembershipStatus) {
@@ -74,13 +91,22 @@ func (p *Process) observeMembership(s worker.MembershipStatus) {
 }
 func (p *Process) setEndpoint(endpoint string) { p.mu.Lock(); p.endpoint = endpoint; p.mu.Unlock() }
 
+// Reconnect asks an Agent that is not joined to try again now, for example
+// after the operator selects a Controller. It never blocks.
+func (p *Process) Reconnect() {
+	select {
+	case p.reconnect <- struct{}{}:
+	default:
+	}
+}
+
 // Wait joins completion. Concurrent Wait and Close callers see the same result.
 func (p *Process) Wait() error { <-p.done; return p.err }
 
 // Close is idempotent. It requests shutdown and joins all owned work.
 func (p *Process) Close() error { p.cancel(); return p.Wait() }
 
-func (p *Process) finish(ctx context.Context, results <-chan error, owners int, servers []*grpc.Server, listeners []net.Listener, svc *controller.Service, stopAdvertisement func()) {
+func (p *Process) finish(ctx context.Context, results <-chan error, owners int, servers []*grpc.Server, listeners []net.Listener, svc *controller.Service, stopAdvertisement func(), stopAPI func() error) {
 	var result error
 	select {
 	case <-ctx.Done():
@@ -96,6 +122,9 @@ func (p *Process) finish(ctx context.Context, results <-chan error, owners int, 
 		}
 	}
 	p.cancel()
+	if stopAPI != nil {
+		result = errors.Join(result, stopAPI())
+	}
 	// Stop transports before joining owners to unblock handlers and flow control.
 	// Owned listeners retain their first close result, including a close by gRPC.
 	result = errors.Join(result, closeListeners(listeners...))
@@ -130,9 +159,9 @@ func closeListeners(listeners ...net.Listener) error {
 
 // serve suppresses expected transport shutdown only at the server boundary.
 // Runtime and membership cleanup errors must reach the process unchanged.
-func serve(ctx context.Context, server *grpc.Server, listener net.Listener) error {
+func serve(ctx context.Context, server interface{ Serve(net.Listener) error }, listener net.Listener) error {
 	err := server.Serve(listener)
-	if ctx.Err() != nil && (errors.Is(err, grpc.ErrServerStopped) || errors.Is(err, net.ErrClosed)) {
+	if ctx.Err() != nil && (errors.Is(err, grpc.ErrServerStopped) || errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed)) {
 		return nil
 	}
 	return err

@@ -37,7 +37,7 @@ func TestTwoWorkerSessionNeverUsesIdlePeerAsCleanupProof(t *testing.T) {
 		a.rt = &observedRuntime{Runtime: fakeruntime.New(), ready: make(chan struct{}), deltaGate: a.delta}
 		a.rt.CleanupGate = a.cleanup
 		a.rt.Events = []meshruntime.Event{{Kind: meshruntime.EventStarted}, {Kind: meshruntime.EventTextDelta, Text: "partial"}, {Kind: meshruntime.EventCompleted, FinishReason: "stop"}}
-		a.svc = worker.New(a.id, meshruntime.Config{Model: cfg.ModelDescriptor, Backend: "cpu"}, &meshv1.HardwareInfo{Hostname: a.id}, a.rt)
+		a.svc = worker.New(a.id, meshruntime.Config{Model: cfg.ModelDescriptor}, &meshv1.HardwareInfo{Hostname: a.id}, a.rt)
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() { done <- a.svc.RunRuntime(ctx) }()
@@ -56,7 +56,7 @@ func TestTwoWorkerSessionNeverUsesIdlePeerAsCleanupProof(t *testing.T) {
 		})
 		awaitSignal(t, a.rt.ready)
 		address, _ := serveTest(t, func(g *grpc.Server) { meshv1.RegisterWorkerServiceServer(g, a.svc) }, nil)
-		err := reg.Register(&meshv1.RegisterWorkerRequest{WorkerId: a.id, Endpoint: address, ProtocolMajor: protocol.Major, Hardware: &meshv1.HardwareInfo{Hostname: a.id}, RuntimeVersion: "fake", Backend: "cpu", Model: &meshv1.ModelDescriptor{Id: cfg.Model, Sha256: cfg.ModelDescriptor.SHA256, ContextTokens: 2048}, Capacity: 1, Report: a.svc.Report()}, time.Now())
+		err := reg.Register(&meshv1.RegisterWorkerRequest{WorkerId: a.id, Endpoint: address, ProtocolMajor: protocol.Major, Hardware: &meshv1.HardwareInfo{Hostname: a.id}, RuntimeVersion: "fake", Model: &meshv1.ModelDescriptor{Id: cfg.Model, Sha256: cfg.ModelDescriptor.SHA256, ContextTokens: 2048}, Capacity: 1, Report: a.svc.Report()}, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -89,7 +89,7 @@ func TestTwoWorkerSessionNeverUsesIdlePeerAsCleanupProof(t *testing.T) {
 	e.connect = productionEffects().connect
 	e.start = func(ctx context.Context, c config.Config, r config.Role, o app.Options) (*roleHandle, error) {
 		child, stop := context.WithCancel(ctx)
-		return &roleHandle{endpoint: address, wait: func() error { <-child.Done(); return nil }, close: func() error { stop(); return nil }}, nil
+		return &roleHandle{endpoint: address, dialAddress: address, wait: func() error { <-child.Done(); return nil }, close: func() error { stop(); return nil }}, nil
 	}
 	base := time.Now()
 	var clock atomic.Int64
@@ -144,7 +144,7 @@ func TestTwoWorkerSessionNeverUsesIdlePeerAsCleanupProof(t *testing.T) {
 	}
 	defer other.close()
 	call, stopCall := context.WithTimeout(context.Background(), time.Second)
-	err = other.generate(call, &meshv1.InferenceRequest{RequestId: uuid.NewString(), ModelId: cfg.Model, Prompt: "must not queue", MaxOutputTokens: 16}, func(*meshv1.InferenceEvent) error { return nil })
+	err = other.generate(call, &meshv1.InferenceRequest{RequestId: uuid.NewString(), ModelId: cfg.Model, Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "must not queue"}}, MaxOutputTokens: 16}, func(*meshv1.InferenceEvent) error { return nil })
 	stopCall()
 	if status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("busy admission=%v", err)

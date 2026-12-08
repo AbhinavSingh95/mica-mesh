@@ -89,7 +89,7 @@ func member(t *testing.T, s *Service, c *controlServer) *membershipRun {
 	addr := controllerServer(t, c)
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &membershipRun{cancel: cancel, done: make(chan error, 1), waits: make(chan time.Duration, 16), ticks: make(chan struct{})}
-	timing := membershipTiming{jitter: func(d time.Duration) time.Duration { return d }, wait: func(ctx context.Context, d time.Duration) error {
+	timing := membershipTiming{jitter: func(d time.Duration) time.Duration { return d }, wait: func(ctx context.Context, d time.Duration, _ <-chan struct{}) error {
 		select {
 		case r.waits <- d:
 		case <-ctx.Done():
@@ -103,7 +103,7 @@ func member(t *testing.T, s *Service, c *controlServer) *membershipRun {
 		}
 	}}
 	go func() {
-		r.done <- runMembership(ctx, s, "127.0.0.1:12345", func(context.Context) (string, error) { return addr, nil }, nil, timing)
+		r.done <- runMembership(ctx, s, "127.0.0.1:12345", func(context.Context) (string, error) { return addr, nil }, nil, nil, timing)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -298,7 +298,7 @@ func TestInvalidRegistrationResponseRetries(t *testing.T) {
 type diagnosticRuntime struct{ *fakeruntime.Runtime }
 
 func (r *diagnosticRuntime) Health(context.Context) (mesh.Health, error) {
-	return mesh.Health{State: mesh.StateUnhealthy, LastError: strings.Repeat("x", 65536) + "\xff"}, nil
+	return mesh.Health{State: mesh.StateUnhealthy, LastError: "private-runtime-detail " + strings.Repeat("x", 65536) + "\xff"}, nil
 }
 func TestRuntimeDiagnosticsFitMembershipRPC(t *testing.T) {
 	r := &diagnosticRuntime{Runtime: fakeruntime.New()}
@@ -309,6 +309,15 @@ func TestRuntimeDiagnosticsFitMembershipRPC(t *testing.T) {
 	reg := registration(t, c)
 	if reg.Report.RuntimeState != meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY || len(reg.Report.LastError) > 4096 || !utf8.ValidString(reg.Report.LastError) {
 		t.Fatal("unhealthy runtime diagnostics broke membership boundary")
+	}
+	health, err := s.Health(context.Background(), &meshv1.HealthRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, report := range []*meshv1.WorkerReport{reg.Report, health.Report} {
+		if report.LastError == "" || strings.Contains(report.LastError, "private-runtime-detail") {
+			t.Fatal("expected a public runtime failure without private details")
+		}
 	}
 }
 
@@ -340,7 +349,7 @@ func TestMembershipStatusRequiresRegistration(t *testing.T) {
 	observed := make(chan MembershipStatus, 32)
 	ticks := make(chan struct{})
 	waits := make(chan time.Duration, 8)
-	timing := membershipTiming{jitter: func(d time.Duration) time.Duration { return d }, wait: func(ctx context.Context, d time.Duration) error {
+	timing := membershipTiming{jitter: func(d time.Duration) time.Duration { return d }, wait: func(ctx context.Context, d time.Duration, _ <-chan struct{}) error {
 		waits <- d
 		select {
 		case <-ticks:
@@ -352,7 +361,7 @@ func TestMembershipStatusRequiresRegistration(t *testing.T) {
 	done := make(chan error, 1)
 	svc := New(workerID, config(), &meshv1.HardwareInfo{}, fakeruntime.New())
 	go func() {
-		done <- runMembership(ctx, svc, "127.0.0.1:12345", func(context.Context) (string, error) { return addr, nil }, func(s MembershipStatus) { observed <- s }, timing)
+		done <- runMembership(ctx, svc, "127.0.0.1:12345", func(context.Context) (string, error) { return addr, nil }, func(s MembershipStatus) { observed <- s }, nil, timing)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -405,4 +414,70 @@ registered:
 	cancel()
 	// Final callback clears the connected state and retains the attempted address.
 	state(false)
+}
+
+// The end of a request reaches the Controller at once. Waiting for the periodic
+// heartbeat kept a free Agent unavailable for up to two seconds after a cancel.
+func TestEndOfActivitySendsHeartbeatAtOnce(t *testing.T) {
+	rt := fakeruntime.New()
+	release := make(chan struct{})
+	rt.ReleaseGate = release
+	s := ready(t, rt)
+	c := control()
+	addr := controllerServer(t, c)
+	ctx, cancel := context.WithCancel(context.Background())
+	// The periodic interval never elapses here; only a wake ends a wait.
+	timing := membershipTiming{jitter: func(d time.Duration) time.Duration { return d }, wait: func(ctx context.Context, _ time.Duration, wake <-chan struct{}) error {
+		select {
+		case <-wake:
+		case <-ctx.Done():
+		}
+		return ctx.Err()
+	}}
+	done := make(chan error, 1)
+	go func() {
+		done <- runMembership(ctx, s, "127.0.0.1:12345", func(context.Context) (string, error) { return addr, nil }, nil, nil, timing)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := resultWait(t, done); err != nil {
+			t.Error(err)
+		}
+	})
+	registration(t, c)
+	generated := make(chan error, 1)
+	go func() { generated <- generate(t, s, request(), &stream{ctx: context.Background()}) }()
+	signalWait(t, rt.Admitted)
+	select {
+	case hb := <-c.heartbeat:
+		t.Fatalf("heartbeat before the request ended: %v", hb.Report)
+	default:
+	}
+	close(release)
+	if err := resultWait(t, generated); err != nil {
+		t.Fatal(err)
+	}
+	if hb := heartbeat(t, c); hb.Report.Active || hb.Report.ActiveRequestId != nil {
+		t.Fatalf("heartbeat after the request=%v", hb.Report)
+	}
+}
+
+func TestMembershipProblemNamesCauseAndRecovery(t *testing.T) {
+	for _, c := range []struct {
+		target string
+		err    error
+		want   string
+	}{
+		{"", status.Error(codes.Unavailable, "down"), ""},
+		{"192.0.2.1:50051", status.Error(codes.Unavailable, "down"), "Cannot reach the Controller at 192.0.2.1:50051. Check that it runs at this address. On macOS, also allow Local Network access"},
+		{"192.0.2.1:50051", status.Error(codes.DeadlineExceeded, "slow"), "Local Network access"},
+		{"192.0.2.1:50051", status.Error(codes.FailedPrecondition, "Install matching releases."), "The Controller rejected this Agent: Install matching releases."},
+	} {
+		if got := membershipProblem(c.target, c.err); c.want == "" && got != "" || !strings.Contains(got, c.want) {
+			t.Errorf("membershipProblem(%q, %v)=%q", c.target, c.err, got)
+		}
+	}
+	if got := membershipProblem("127.0.0.1:50051", status.Error(codes.Unavailable, "down")); strings.Contains(got, "Local Network") {
+		t.Errorf("loopback problem names Local Network: %q", got)
+	}
 }

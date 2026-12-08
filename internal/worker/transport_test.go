@@ -38,10 +38,14 @@ func workerClient(t *testing.T, svc meshv1.WorkerServiceServer) meshv1.WorkerSer
 	t.Cleanup(func() { conn.Close(); server.Stop(); <-done })
 	return meshv1.NewWorkerServiceClient(conn)
 }
+func dispatchRequest() *meshv1.DispatchRequest {
+	return &meshv1.DispatchRequest{ExpectedWorkerId: workerID, Request: request()}
+}
+
 func TestGenerateRequiresTransportLifetime(t *testing.T) {
 	rt := fakeruntime.New()
 	s := ready(t, rt)
-	if code := status.Code(s.Generate(request(), &stream{ctx: context.Background()})); code != codes.Internal {
+	if code := status.Code(s.Dispatch(dispatchRequest(), &stream{ctx: context.Background()})); code != codes.Internal {
 		t.Errorf("missing option code=%v", code)
 	}
 	if rt.Counters().Peak != 0 {
@@ -55,7 +59,7 @@ func TestRealGenerateFinalOK(t *testing.T) {
 	client := workerClient(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	call, err := client.Generate(ctx, request())
+	call, err := client.Dispatch(ctx, dispatchRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,14 +99,14 @@ type observedWorker struct {
 	once            sync.Once
 }
 
-func (s *observedWorker) Generate(r *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+func (s *observedWorker) Dispatch(r *meshv1.DispatchRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
 	first := false
 	s.once.Do(func() { first = true })
 	if !first {
-		return s.Service.Generate(r, out)
+		return s.Service.Dispatch(r, out)
 	}
 	s.seen <- out.Context()
-	err := s.Service.Generate(r, &observedStream{ServerStreamingServer: out, entered: s.entered, exited: s.exited})
+	err := s.Service.Dispatch(r, &observedStream{ServerStreamingServer: out, entered: s.entered, exited: s.exited})
 	s.done <- err
 	return err
 }
@@ -117,7 +121,7 @@ func TestSupervisorCancelsFlowControlStalledSend(t *testing.T) {
 				rt.Events = append(rt.Events, mesh.Event{Kind: mesh.EventTextDelta, Text: strings.Repeat("x", 4096)})
 			}
 			rt.Events = append(rt.Events, mesh.Event{Kind: mesh.EventCompleted, FinishReason: "stop"})
-			s := New(workerID, config(), &meshv1.HardwareInfo{}, rt)
+			s := New(workerID, config(), &meshv1.HardwareInfo{Hostname: "host"}, rt)
 			owner, cancelOwner := context.WithCancel(context.Background())
 			park := make(chan struct{}, 1)
 			supervised := make(chan error, 1)
@@ -145,7 +149,7 @@ func TestSupervisorCancelsFlowControlStalledSend(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, time.Hour)
 				defer cancel()
 			}
-			call, err := client.Generate(ctx, request())
+			call, err := client.Dispatch(ctx, dispatchRequest())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -182,7 +186,7 @@ func TestSupervisorCancelsFlowControlStalledSend(t *testing.T) {
 			if !s.Report().Active {
 				t.Fatal("cleanup lost ownership")
 			}
-			overlap, err := client.Generate(context.Background(), request())
+			overlap, err := client.Dispatch(context.Background(), dispatchRequest())
 			if err != nil {
 				t.Fatal(err)
 			}

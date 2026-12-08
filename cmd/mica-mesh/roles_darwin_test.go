@@ -25,11 +25,16 @@ func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 			var agent, controller *terminalChild
 			startAgent := func() {
 				agent = startTerminal(t, binary, []string{"agent", "--local", "--config", f.config, "--worker-listen", "127.0.0.1:0", "--controller-address", f.address}, env)
+				agent.await("Agent workspace")
+				agent.await("Ctrl-C Exit")
+				if f.launches.Load() != 0 {
+					t.Fatal("opening Agent launched runtime")
+				}
+				agent.send("/start\r")
 				agent.await("Runtime  Ready")
 			}
 			startController := func() {
-				controller = startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address}, env)
-				controller.await("Each prompt is a new request.")
+				controller = startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address, "--http-listen", "127.0.0.1:0"}, env)
 			}
 			if order == "agent-first" {
 				startAgent()
@@ -37,7 +42,7 @@ func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 				startController()
 			} else {
 				startController()
-				controller.await("0 ready")
+				controller.await("mica-mesh agent --local --controller-address " + f.address)
 				startAgent()
 			}
 			controller.await("1 ready")
@@ -116,7 +121,7 @@ func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 					t.Fatalf("plain %s output=%q diagnostic=%q error=%v", output, stdout.String(), stderr.String(), err)
 				}
 			}
-			controller.finish(nil, "\x03")
+			controller.finish(nil, "\x03\x03") // A running role exits on a second Ctrl-C.
 			if err := unix.Kill(int(pid), 0); err != nil {
 				t.Fatalf("Controller exit killed Agent runtime: %v", err)
 			}
@@ -136,7 +141,7 @@ func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 			controller.await("0 ready")
 			controller.resize(25, 7)
 			controller.await("Resize")
-			controller.finish(nil, "\x03")
+			controller.finish(nil, "\x03\x03") // A running role exits on a second Ctrl-C.
 		})
 	}
 }
@@ -146,8 +151,14 @@ func TestGuidedSIGTERMDuringGenerationJoinsRequestOnly(t *testing.T) {
 	binary := stockCLI(t)
 	env := terminalEnvironment("HOME="+t.TempDir(), "MICA_TEST_CONTROL="+f.server.URL)
 	agent := startTerminal(t, binary, []string{"agent", "--local", "--config", f.config, "--worker-listen", "127.0.0.1:0", "--controller-address", f.address}, env)
+	agent.await("Agent workspace")
+	agent.await("Ctrl-C Exit")
+	if f.launches.Load() != 0 {
+		t.Fatal("opening Agent launched runtime")
+	}
+	agent.send("/start\r")
 	agent.await("Runtime  Ready")
-	controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address}, env)
+	controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address, "--http-listen", "127.0.0.1:0"}, env)
 	controller.await("1 ready")
 	controller.send("interrupt this request\r")
 	waitTerminalEvent(t, f.partial)
@@ -180,8 +191,14 @@ func TestGuidedDiagnosisDoesNotFailOwnedPorts(t *testing.T) {
 				address = "127.0.0.1:0"
 			}
 			agent := startTerminal(t, binary, []string{"agent", "--local", "--config", f.config, "--worker-listen", address, "--controller-address", f.address, "--controller-listen", "127.0.0.1:0"}, env)
+			agent.await("Agent workspace")
+			agent.await("Ctrl-C Exit")
+			if f.launches.Load() != 0 {
+				t.Fatal("opening Agent launched runtime")
+			}
+			agent.send("/start\r")
 			agent.await("Runtime  Ready")
-			controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address, "--worker-listen", "127.0.0.1:0"}, env)
+			controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address, "--worker-listen", "127.0.0.1:0", "--http-listen", "127.0.0.1:0"}, env)
 			controller.await("1 ready")
 			pid := int(f.pid.Load())
 			for _, role := range []*terminalChild{agent, controller} {
@@ -194,7 +211,7 @@ func TestGuidedDiagnosisDoesNotFailOwnedPorts(t *testing.T) {
 					role.await("controller connection · not checked")
 				}
 				text := role.view()
-				for _, port := range []string{"Agent port", "controller port", "runtime port"} {
+				for _, port := range []string{"Agent port", "controller port", "application API port", "runtime port"} {
 					if strings.Contains(text, port+" · failed") {
 						t.Errorf("diagnosis rejected an owned port:\n%s", text)
 					}
@@ -209,8 +226,8 @@ func TestGuidedDiagnosisDoesNotFailOwnedPorts(t *testing.T) {
 			if f.launches.Load() != 1 || int(f.pid.Load()) != pid {
 				t.Fatal("diagnosis restarted the owned runtime")
 			}
-			controller.finish(nil, "\x03")
-			agent.finish(nil, "\x03")
+			controller.finish(nil, "\x03\x03") // A running role exits on a second Ctrl-C.
+			agent.finish(nil, "\x03\x03")
 			f.pid.Store(0)
 		})
 	}
@@ -235,21 +252,36 @@ func TestGuidedRuntimePortFailureCanRecover(t *testing.T) {
 	defer occupied.Close()
 	env := terminalEnvironment("HOME="+t.TempDir(), "MICA_TEST_CONTROL="+f.server.URL)
 	agent := startTerminal(t, stockCLI(t), []string{"agent", "--local", "--config", f.config, "--worker-listen", "127.0.0.1:0", "--controller-address", f.address}, env)
+	agent.await("Agent workspace")
+	agent.await("Ctrl-C Exit")
+	if f.launches.Load() != 0 {
+		t.Fatal("opening Agent launched runtime")
+	}
+	agent.send("/start\r")
 	agent.await("Runtime  Failed")
-	agent.await("/port Change runtime port")
+	agent.await("/stop, then /port to change the runtime port.")
 	// The listener belongs to this test and must remain usable throughout.
 	conn, err := net.DialTimeout("tcp4", occupied.Addr().String(), time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	conn.Close()
-	agent.send("\x1b[17~")
+	agent.send("/stop\r")
+	agent.await("Agent workspace")
+	agent.await("Ctrl-C Exit")
+	agent.send("/port\r")
 	agent.await("Runtime port")
 	_, port, err := net.SplitHostPort(freeEndpoint(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	agent.send(port + "\r")
+	agent.await("Runtime port updated")
+	agent.await("Agent workspace")
+	if f.launches.Load() != 0 {
+		t.Fatal("port edit launched runtime")
+	}
+	agent.send("/start\r")
 	agent.await("Runtime  Ready")
 	pid := int(f.pid.Load())
 	agent.finish(syscall.SIGTERM, "")
@@ -264,6 +296,12 @@ func TestGuidedSlashNavigationPreservesRequestAndRoleLifetimes(t *testing.T) {
 	binary := stockCLI(t)
 	env := terminalEnvironment("HOME="+t.TempDir(), "MICA_TEST_CONTROL="+f.server.URL)
 	agent := startTerminal(t, binary, []string{"agent", "--local", "--config", f.config, "--worker-listen", "127.0.0.1:0", "--controller-address", f.address}, env)
+	agent.await("Agent workspace")
+	agent.await("Ctrl-C Exit")
+	if f.launches.Load() != 0 {
+		t.Fatal("opening Agent launched runtime")
+	}
+	agent.send("/start\r")
 	agent.await("Runtime  Ready")
 	name := regexp.MustCompile(`[A-Z][a-z]+-[0-9a-f]{8}`).FindString(agent.view())
 	if name == "" {
@@ -274,7 +312,7 @@ func TestGuidedSlashNavigationPreservesRequestAndRoleLifetimes(t *testing.T) {
 	agent.await("LOGS")
 	agent.await("Agent listening")
 	agent.send("\x1b")
-	controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address}, env)
+	controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address, "--http-listen", "127.0.0.1:0"}, env)
 	controller.await("1 ready")
 	controller.send("/agents\r")
 	controller.await("AGENTS")

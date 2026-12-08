@@ -1,0 +1,356 @@
+# Application API
+
+This page is for developers who connect an application to Mica Mesh. The Controller serves an OpenAI-compatible Chat Completions endpoint. Your application sends a request to the Controller, and the Controller gives it to one available Agent. This page describes the endpoints, the request fields and limits, the responses, and every error.
+
+To start a Controller and an Agent, see [Getting started](getting-started.md). To learn how a request moves through the mesh, see [Architecture](architecture.md).
+
+## Summary
+
+| Item | Value |
+| --- | --- |
+| Base URL | `http://127.0.0.1:8081/v1` by default |
+| Endpoints | `POST /v1/chat/completions`, `GET /v1/models`, `GET /v1/models/{id}` |
+| Model | One model per mesh. The default ID is `qwen2.5-0.5b-instruct-q4_k_m`. |
+| Streaming | Server-sent events (SSE) with `stream: true` |
+| Authentication | None. Use the API only on loopback or a trusted LAN. |
+| State | None. Each request is independent. |
+| Queue | None. When all Agents are busy, the API returns 429 at once. |
+
+## Base URL and listener
+
+Only the Controller serves the API. An Agent does not. The Controller listens on `127.0.0.1:8081` by default, so only applications on the same Mac can connect.
+
+To accept requests from other Macs, set the listener address on the Controller. Use the flag `--http-listen HOST:PORT` or the configuration key `http_listen`:
+
+```sh
+mica-mesh controller --http-listen 192.168.1.20:8081
+```
+
+The `--local` flag forces a loopback address. If the port is in use, the Controller does not start, and the error tells you to choose another `--http-listen` port.
+
+The Controller shows the base URL in its `/status` view and in its log line `application API listening`. If you listen on all interfaces (for example `0.0.0.0:8081`), the displayed URL uses `127.0.0.1`. Applications on other Macs must use the LAN address of the Controller Mac.
+
+There is no authentication and no TLS. Any process that can reach the port can send requests. Keep the listener on loopback, or on a LAN that you trust.
+
+## Each request is independent
+
+The mesh does not store conversations. It keeps no messages after a request ends, and it never adds an earlier request to a new one. To continue a conversation, your application sends the complete conversation in `messages` with each request.
+
+Your application owns conversation history, persistent memory, retrieval, and context selection. The mesh owns Agent membership, capacity, request validation, routing, inference, streaming, and cleanup.
+
+The context of the pinned model is 2,048 tokens. This budget must hold all messages after the chat template is applied, plus the output limit that you request. Your application must select which earlier messages to send.
+
+## Endpoints
+
+### `GET /v1/models`
+
+This endpoint returns the one model that the mesh serves. Use it to check the base URL and to read the model ID.
+
+```json
+{"object":"list","data":[{"id":"qwen2.5-0.5b-instruct-q4_k_m","object":"model","created":1765200000,"owned_by":"mica-mesh"}]}
+```
+
+`created` is the time when the Controller started, in Unix seconds. `GET /v1/models/{id}` returns the same model object for the served ID. Any other ID returns 404 with code `model_not_found`.
+
+### `POST /v1/chat/completions`
+
+This endpoint runs one inference request on one Agent. The sections below describe the request and the response. Other paths return 404 with code `not_found`. A wrong method returns 405 with code `method_not_allowed` and an `Allow` header.
+
+## Request body
+
+The body must be one JSON object in UTF-8, at most 128 KiB (131,072 bytes). The API does not check the `Content-Type` header. A JSON `null` value means that the field is absent. If a key occurs two times, the last value applies.
+
+Any field that is not in the table below returns 400 with code `unsupported_parameter`. The error message names the field. This rule also applies to fields inside messages, content parts, `stream_options`, and `response_format`. The API rejects unknown fields so that your application never assumes that an option had an effect.
+
+| Field | Type | Rules | Default |
+| --- | --- | --- | --- |
+| `model` | string | Must equal the Controller model ID from `GET /v1/models`. | None. Required. |
+| `messages` | array | 1–64 messages. See [Messages](#messages). | None. Required. |
+| `max_completion_tokens` | integer | 1–512. The maximum number of output tokens. | 128 |
+| `max_tokens` | integer | The older name of `max_completion_tokens`. If you send both, they must have the same value. | 128 |
+| `stream` | boolean | `true` sends SSE chunks. | `false` |
+| `stream_options` | object | Only `include_usage` (boolean). Requires `stream: true`. | None |
+| `temperature` | number | 0–2. | 0.7 |
+| `top_p` | number | 0–1. | The runtime default |
+| `stop` | string or array | One string, or up to 4 strings. Each string is 1–256 bytes. | None |
+| `seed` | integer | 0–4294967295. | The runtime default |
+| `n` | integer | Must be 1. Send one request for each answer. | 1 |
+| `response_format` | object | Only `{"type": "text"}`. | Text |
+| `user` | string | Accepted for compatibility. Not used. | None |
+
+When a stop string matches, generation ends and `finish_reason` is `stop`.
+
+### Messages
+
+Each message is an object with these fields:
+
+| Field | Rules |
+| --- | --- |
+| `role` | `system`, `developer`, `user`, or `assistant`. The mesh sends `developer` to the model as `system`. Other roles, such as `tool`, return 400. |
+| `content` | A string, or an array of text parts `{"type": "text", "text": "..."}`. The API joins text parts with a newline. Other part types, such as images, return 400. |
+| `name` | Accepted for compatibility. Not used. |
+
+The mesh applies these rules to the list:
+
+- The list has 1–64 messages.
+- The last message has the `user` role.
+- Each message has non-empty content.
+- All content together is at most 16 KiB (16,384 bytes), after text parts are joined.
+
+Any other order of roles is accepted. If you send no system message, the model's chat template can add its own default system text.
+
+### Context budget
+
+The Agent applies the chat template to your messages and counts the tokens before it starts generation. The input tokens plus `max_completion_tokens` must fit in 2,048 tokens. The full output limit is reserved, even if the answer is shorter.
+
+If the request does not fit, the API returns 400 with code `invalid_request`. The mesh never truncates input. To fix the request, send fewer or shorter messages, or lower `max_completion_tokens`.
+
+## Responses
+
+Every response to `POST /v1/chat/completions` has an `X-Request-Id` header. See [Request ID](#request-id).
+
+### JSON response
+
+When `stream` is `false`, the API returns one JSON object with `Content-Type: application/json`. The values below are examples.
+
+```json
+{
+  "id": "chatcmpl-0b8e7a52-3f0c-4f3e-9d43-7f1f0c2f9a11",
+  "created": 1765200123,
+  "model": "qwen2.5-0.5b-instruct-q4_k_m",
+  "object": "chat.completion",
+  "choices": [
+    {"index": 0, "message": {"role": "assistant", "content": "Red."}, "finish_reason": "stop"}
+  ],
+  "usage": {"prompt_tokens": 41, "completion_tokens": 3, "total_tokens": 44}
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | `chatcmpl-` followed by the request ID |
+| `created` | The time when the Controller received the request, in Unix seconds |
+| `model` | The `model` value from the request |
+| `choices` | Always one choice, with `index` 0 |
+| `finish_reason` | `stop` when the model stopped or a stop string matched. `length` when the output limit was reached. |
+| `usage` | Token counts. See [Usage](#usage). |
+
+The API collects at most 64 KiB of answer text for a JSON response. A longer answer returns 500 with code `response_too_large`. Use `stream: true` for long answers.
+
+### Streaming response
+
+When `stream` is `true`, the API sends server-sent events with `Content-Type: text/event-stream`. Each event is one `data:` line followed by a blank line.
+
+The API sends HTTP 200 and the first chunk only when the Agent starts the request. Before that point, the mesh has admitted the request, and the Agent has checked the input and the context budget. An error before that point returns a normal HTTP error status with a JSON body, also for streaming requests.
+
+The chunks come in this order:
+
+1. One chunk with `"delta": {"role": "assistant"}`.
+2. Zero or more chunks with `"delta": {"content": "..."}`. Chunk boundaries do not match model tokens.
+3. One chunk with an empty `delta` and the `finish_reason`.
+4. With `stream_options.include_usage`, one chunk with `"choices": []` and `usage`.
+5. The line `data: [DONE]`.
+
+Every chunk has the same `id`, `created`, and `model`. An example stream:
+
+```text
+data: {"id":"chatcmpl-0b8e7a52-...","created":1765200123,"model":"qwen2.5-0.5b-instruct-q4_k_m","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-0b8e7a52-...","created":1765200123,"model":"qwen2.5-0.5b-instruct-q4_k_m","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Re"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-0b8e7a52-...","created":1765200123,"model":"qwen2.5-0.5b-instruct-q4_k_m","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"d."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-0b8e7a52-...","created":1765200123,"model":"qwen2.5-0.5b-instruct-q4_k_m","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+```
+
+The API sends the finish chunk and `[DONE]` only after the mesh confirms that the request completed. If the request fails after the first chunk, the API sends one error event and closes the stream without `[DONE]`:
+
+```text
+data: {"error":{"type":"server_error","code":"upstream_error","message":"The Agent stream failed."}}
+```
+
+If the Controller stops during a stream, the error event has the code `controller_stopping`. A stream can also end with no error event, for example when the connection breaks. **Treat any stream that ends without `[DONE]` as failed.** The text that you received is then incomplete.
+
+### Usage
+
+`usage` has `prompt_tokens`, `completion_tokens`, and `total_tokens`. The counts come from the runtime. The mesh never estimates them. If the runtime does not report both counts, the API omits `usage`. In a stream, `usage` comes only when you set `stream_options.include_usage` to `true`.
+
+### Request ID
+
+The Controller creates a UUID for each `POST /v1/chat/completions` request. It returns the UUID in the `X-Request-Id` header, also with errors. The response `id` is `chatcmpl-` followed by the same UUID.
+
+For each admitted request, the Controller and the Agent each write a `request finished` log line with this value as `request_id`. Give the request ID when you report a problem. The logs do not contain prompts or answers.
+
+## Errors
+
+An error response has a JSON body with one `error` object:
+
+```json
+{"error":{"type":"rate_limit_error","code":"mesh_busy","message":"All eligible Agents are busy. Retry later."}}
+```
+
+Use `code` to classify an error in your application. The `message` text can change.
+
+| HTTP | `type` | `code` | Meaning | What to do |
+| --- | --- | --- | --- | --- |
+| 400 | `invalid_request_error` | `invalid_request` | The body is not valid JSON, a field has the wrong type or range, the messages break a rule, or the input does not fit the context budget. The message gives the cause. | Correct the request. Do not send it again unchanged. |
+| 400 | `invalid_request_error` | `unsupported_parameter` | The request has a field that the API does not support. The message names the field. | Remove the field. |
+| 404 | `invalid_request_error` | `model_not_found` | `model` is not the Controller model ID. | Use the ID from `GET /v1/models`. |
+| 404 | `invalid_request_error` | `not_found` | The path is not an API path. | Use `/v1/chat/completions` or `/v1/models`. |
+| 405 | `invalid_request_error` | `method_not_allowed` | The method is wrong for the path. | Use `POST` for completions and `GET` for models. |
+| 413 | `invalid_request_error` | `request_too_large` | The body is larger than 128 KiB. | Send less data. |
+| 429 | `rate_limit_error` | `mesh_busy` | Healthy Agents are connected, but all of them are busy. | Wait, then retry. See [Busy Agents](#busy-agents-and-retries). |
+| 503 | `server_error` | `mesh_unavailable` | No Agent is ready. No Agent is connected, or each Agent is starting, unhealthy, or not reachable. | Start or repair an Agent. Check the Controller `/status` view or `mica-mesh status`. Then retry. |
+| 503 | `server_error` | `controller_stopping` | The Controller stopped while it handled the request. | Retry when the Controller runs again. The first request can already have run. |
+| 504 | `server_error` | `timeout` | The request reached the 300-second limit. | Lower `max_completion_tokens` or shorten the input. A retry is a new request. |
+| 500 | `server_error` | `response_too_large` | A JSON answer was larger than 64 KiB. | Use `stream: true`. |
+| 500 | `server_error` | `upstream_error` | The Agent failed, or its stream broke the mesh contract. | Check the Agent. A retry is a new request, and the first request can already have run. |
+
+After the first streaming chunk, the same error objects arrive as an SSE event, with HTTP status 200. See [Streaming response](#streaming-response).
+
+## Busy Agents and retries
+
+Each Agent runs one request at a time. The mesh has no queue. If every healthy Agent is busy, the Controller rejects the request at once with 429. With two Agents, at most two requests run at the same time.
+
+The mesh never retries a request. After the Controller sends a request to an Agent, it never sends the same request to another Agent, even if no text arrived. Your application decides what to do.
+
+After a request ends, the Agent stays busy until its runtime confirms that cleanup is complete. This also applies after you cancel a request. The Controller then checks the Agent before it sends new work to it. In local tests, this check took a fraction of a second. A request that arrives during this interval can receive 429 or 503.
+
+We recommend this policy:
+
+- For 429 and 503, wait a short time and retry. Increase the delay after each attempt, and set a maximum number of attempts. The API does not send a `Retry-After` header.
+- For 400, 404, 405, and 413, do not retry. Correct the request.
+- For 500 and 504, decide if a new request is safe for your application. The first request may have produced output.
+
+External OpenAI SDKs are not tested with Mica Mesh yet. Some SDKs retry 429 and 5xx responses automatically. If you try an SDK, check its retry setting, because each retry is a new request.
+
+## Cancellation and time limits
+
+To cancel a request, close the HTTP connection. The Controller cancels the mesh request, and the Agent stops generation. The Agent keeps its slot until runtime cleanup ends. Until then, it counts as busy.
+
+The API applies these limits:
+
+| Limit | Value |
+| --- | --- |
+| Total request lifetime | 300 seconds. Then the API returns 504 `timeout`, or an SSE error event. |
+| Read request headers | 10 seconds |
+| Read the complete request | 30 seconds |
+| Write the response | 310 seconds |
+| Idle keep-alive connection | 60 seconds |
+| Request header size | 64 KiB |
+
+When the Controller shuts down, it cancels all requests in progress. A request that has not started streaming gets HTTP 503 with code `controller_stopping`. An open stream gets an error event with the same code and closes without `[DONE]`.
+
+## Examples
+
+These examples use the default base URL and the default model.
+
+List the model:
+
+```sh
+curl http://127.0.0.1:8081/v1/models
+```
+
+Send a conversation and get one JSON answer. The `-i` option shows the headers, including `X-Request-Id`:
+
+```sh
+curl -i http://127.0.0.1:8081/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "qwen2.5-0.5b-instruct-q4_k_m",
+    "messages": [
+      {"role": "system", "content": "Answer in one word."},
+      {"role": "user", "content": "I chose red."},
+      {"role": "assistant", "content": "Understood."},
+      {"role": "user", "content": "Which colour did I choose?"}
+    ],
+    "max_completion_tokens": 16
+  }'
+```
+
+Stream an answer with token usage. The `-N` option shows each chunk when it arrives:
+
+```sh
+curl -N http://127.0.0.1:8081/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen2.5-0.5b-instruct-q4_k_m","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"Name three colours."}]}'
+```
+
+### Python with the standard library
+
+This example uses only the Python standard library. It streams each answer, keeps the conversation in the application, and sends the full conversation with the next request.
+
+```python
+import json
+import urllib.error
+import urllib.request
+
+BASE_URL = "http://127.0.0.1:8081/v1"
+MODEL = "qwen2.5-0.5b-instruct-q4_k_m"
+
+
+def chat(messages):
+    """Stream one answer to stdout and return its full text."""
+    body = json.dumps({"model": MODEL, "messages": messages, "stream": True}).encode()
+    request = urllib.request.Request(
+        BASE_URL + "/chat/completions",
+        data=body,
+        headers={"Content-Type": "application/json"},
+    )
+    parts = []
+    try:
+        with urllib.request.urlopen(request, timeout=310) as response:
+            for raw in response:
+                line = raw.decode("utf-8").strip()
+                if not line.startswith("data: "):
+                    continue
+                data = line[len("data: "):]
+                if data == "[DONE]":
+                    print()
+                    return "".join(parts)
+                event = json.loads(data)
+                if "error" in event:
+                    raise RuntimeError(event["error"]["code"] + ": " + event["error"]["message"])
+                for choice in event["choices"]:
+                    text = choice["delta"].get("content", "")
+                    print(text, end="", flush=True)
+                    parts.append(text)
+    except urllib.error.HTTPError as error:
+        detail = json.load(error)["error"]
+        raise RuntimeError(f"HTTP {error.code} {detail['code']}: {detail['message']}") from None
+    raise RuntimeError("The stream ended without [DONE]. The answer is incomplete.")
+
+
+# The application keeps the history. The mesh stores nothing between requests.
+history = [{"role": "system", "content": "Answer in one short sentence."}]
+history.append({"role": "user", "content": "Name a colour."})
+history.append({"role": "assistant", "content": chat(history)})
+history.append({"role": "user", "content": "Name another one."})
+chat(history)
+```
+
+## Not supported
+
+The API does not support these features. A request that uses one of them returns 400:
+
+- Tools, function calls, and the `tool` role.
+- Images, audio, and other non-text content parts.
+- More than one choice (`n` other than 1).
+- JSON mode and structured output (`response_format` other than text).
+- Other sampling options, such as `logprobs`, `presence_penalty`, or `frequency_penalty`.
+
+Other endpoints, such as `/v1/completions` or `/v1/embeddings`, return 404.
+
+## Compatibility status
+
+The API follows the OpenAI Chat Completions format for the fields above. It is tested with `curl` and with automated tests. External OpenAI SDKs and frameworks are not tested yet. If you use one, test it against your Controller before you rely on it.
+
+## Related pages
+
+- [Getting started](getting-started.md): install the package and start the two roles.
+- [CLI reference](cli.md): commands and flags, including `--http-listen`.
+- [Architecture](architecture.md): how the Controller, Agents, and runtime work together.
+- [Troubleshooting](troubleshooting.md): what to do when no Agent is ready.
+- [Project README](../README.md)

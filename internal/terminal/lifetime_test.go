@@ -76,7 +76,9 @@ func TestRoundedHeartbeatAgeCannotConfirmOldCleanup(t *testing.T) {
 
 func TestGuidedPreparationProgressAndResultStayOwned(t *testing.T) {
 	e := testEffects()
-	e.check = func(ctx context.Context, o Options) (Options, bool, error) { return o, true, nil }
+	e.check = func(ctx context.Context, o Options) (Options, bool, error) {
+		return o, o.Config.ModelPath != "/prepared/model", nil
+	}
 	release := make(chan struct{})
 	var once atomic.Bool
 	t.Cleanup(func() {
@@ -109,6 +111,8 @@ func TestGuidedPreparationProgressAndResultStayOwned(t *testing.T) {
 		return testEffects().start(ctx, cfg, role, options)
 	}
 	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: prepareModel})
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == awaitingConsent })
 	if prepared.Load() != 0 || started.Load() != 0 {
 		t.Fatal("effect began before consent")
@@ -121,6 +125,11 @@ func TestGuidedPreparationProgressAndResultStayOwned(t *testing.T) {
 	if once.CompareAndSwap(false, true) {
 		close(release)
 	}
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && s.modelPrepared })
+	if started.Load() != 0 {
+		t.Fatal("preparation started runtime")
+	}
+	h.act(action{kind: startAgent})
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == running && s.agent.Report != nil })
 	if prepared.Load() != 1 || started.Load() != 1 {
 		t.Fatal("preparation or startup was replayed")

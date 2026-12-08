@@ -20,7 +20,7 @@ func TestSetupRequiresConsentBeforeEffects(t *testing.T) {
 	}
 }
 func TestCommandSpecificHelp(t *testing.T) {
-	for _, command := range []string{"setup", "doctor", "start", "run", "status"} {
+	for _, command := range []string{"setup", "doctor", "start", "run", "status", "version"} {
 		t.Run(command, func(t *testing.T) {
 			var out, diag bytes.Buffer
 			if code := Main(context.Background(), []string{command, "--help"}, nil, &out, &diag); code != 0 || !strings.HasPrefix(out.String(), "Usage: mica-mesh "+command) {
@@ -67,6 +67,35 @@ func TestSetupProgressUsesStderr(t *testing.T) {
 	})
 	if err != nil || !strings.Contains(diag.String(), "12/20") || !strings.Contains(diag.String(), "prepared") {
 		t.Fatalf("err=%v diagnostic=%q", err, diag.String())
+	}
+}
+
+// A large download sends many progress updates. Plain setup writes one line
+// for each phase and each 10% step.
+func TestSetupProgressWritesTenPercentSteps(t *testing.T) {
+	var diag bytes.Buffer
+	err := prepareSetup(context.Background(), true, nil, &diag, setup.Layout{DataRoot: t.TempDir()}, func(ctx context.Context, emit func(setup.Progress) error) (setup.Installation, error) {
+		const total = 1000
+		if err := emit(setup.Progress{Phase: setup.Checking, TotalBytes: total}); err != nil {
+			return setup.Installation{}, err
+		}
+		for completed := int64(0); completed <= total; completed += 5 {
+			if err := emit(setup.Progress{Phase: setup.Downloading, CompletedBytes: completed, TotalBytes: total}); err != nil {
+				return setup.Installation{}, err
+			}
+		}
+		return setup.Installation{}, emit(setup.Progress{Phase: setup.Verifying, CompletedBytes: total, TotalBytes: total})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(diag.String(), "downloading: "); got != 11 {
+		t.Fatalf("downloading lines=%d, want 11:\n%s", got, diag.String())
+	}
+	for _, want := range []string{"checking: 0/1000 bytes", "downloading: 500/1000 bytes", "downloading: 1000/1000 bytes", "verifying: 1000/1000 bytes"} {
+		if !strings.Contains(diag.String(), want+"\n") {
+			t.Fatalf("missing %q:\n%s", want, diag.String())
+		}
 	}
 }
 func TestSetupFailedPromptHasNoEffects(t *testing.T) {

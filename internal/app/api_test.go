@@ -1,0 +1,156 @@
+package app
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/AbhinavSingh95/mica-mesh/internal/client"
+	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	mesh "github.com/AbhinavSingh95/mica-mesh/internal/runtime"
+	"github.com/AbhinavSingh95/mica-mesh/internal/testutil/fakeruntime"
+	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
+)
+
+func postAPI(t *testing.T, url, body string) (*http.Response, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return http.DefaultClient.Do(req)
+}
+
+// startAPIMesh starts a Controller with its API and one registered Agent. It
+// waits until the API admits a request and returns the request URL.
+func startAPIMesh(t *testing.T, rt *fakeruntime.Runtime) (*Process, string) {
+	t.Helper()
+	controller, err := Start(context.Background(), localConfig(), config.RoleController, Options{Network: Local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := controller.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.HasPrefix(controller.APIBaseURL(), "http://127.0.0.1:") || strings.HasSuffix(controller.APIBaseURL(), ":0/v1") {
+		t.Fatalf("API base URL = %q", controller.APIBaseURL())
+	}
+	agent := startLocalTest(t, config.RoleWorker, controller.ControllerAddress(), rt, localListener(t, "127.0.0.1:0"))
+	waitAgent(t, agent, func(s AgentStatus) bool { return s.Membership.Registered })
+	// The Controller confirms Agent readiness asynchronously.
+	c, err := client.New(controller.ControllerAddress())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		status, err := c.Status(ctx)
+		cancel()
+		if err == nil && len(status.Workers) == 1 && status.Workers[0].State == meshv1.WorkerState_WORKER_STATE_READY {
+			return controller, controller.APIBaseURL() + "/chat/completions"
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Agent not ready: %v %v", status, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The application API takes the Controller admission path. Supplied messages
+// reach the Agent runtime unchanged, and each request stands alone.
+func TestApplicationAPIUsesMeshPath(t *testing.T) {
+	rt := fakeruntime.New()
+	rt.Events = []mesh.Event{{Kind: mesh.EventStarted}, {Kind: mesh.EventTextDelta, Text: "Red"}, {Kind: mesh.EventCompleted, FinishReason: "stop"}}
+	_, url := startAPIMesh(t, rt)
+	model := localConfig().Model
+	r, err := postAPI(t, url, `{"model":"`+model+`","max_completion_tokens":8,"messages":[{"role":"system","content":"Answer in one word."},{"role":"user","content":"I chose red."},{"role":"assistant","content":"Understood."},{"role":"user","content":"Which color?"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Choices []struct{ Message struct{ Content string } }
+	}
+	err = json.NewDecoder(r.Body).Decode(&body)
+	r.Body.Close()
+	if err != nil || r.StatusCode != http.StatusOK || len(body.Choices) != 1 || body.Choices[0].Message.Content != "Red" {
+		t.Fatalf("status=%d body=%+v error=%v", r.StatusCode, body, err)
+	}
+	if r, err = postAPI(t, url, `{"model":"`+model+`","messages":[{"role":"user","content":"Name a fruit."}]}`); err != nil || r.StatusCode != http.StatusOK {
+		t.Fatalf("second request: %v %v", r, err)
+	}
+	r.Body.Close()
+	received := rt.Received()
+	want := [][]mesh.Message{
+		{{Role: mesh.RoleSystem, Content: "Answer in one word."}, {Role: mesh.RoleUser, Content: "I chose red."}, {Role: mesh.RoleAssistant, Content: "Understood."}, {Role: mesh.RoleUser, Content: "Which color?"}},
+		{{Role: mesh.RoleUser, Content: "Name a fruit."}},
+	}
+	if len(received) != 2 || !slices.Equal(received[0].Messages, want[0]) || !slices.Equal(received[1].Messages, want[1]) {
+		t.Fatalf("runtime requests = %+v", received)
+	}
+	if received[0].MaxOutputTokens != 8 || received[1].MaxOutputTokens != 128 {
+		t.Fatalf("output limits = %d, %d", received[0].MaxOutputTokens, received[1].MaxOutputTokens)
+	}
+}
+
+// Controller shutdown ends an open stream without a success terminator and
+// releases the Agent's runtime work.
+func TestControllerShutdownEndsAPIStream(t *testing.T) {
+	rt := fakeruntime.New()
+	release := make(chan struct{})
+	defer close(release)
+	rt.ReleaseGate = release
+	controller, url := startAPIMesh(t, rt)
+	r, err := postAPI(t, url, `{"model":"`+localConfig().Model+`","stream":true,"messages":[{"role":"user","content":"Wait."}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	stream := bufio.NewReader(r.Body)
+	if line, err := stream.ReadString('\n'); err != nil || !strings.Contains(line, `"role":"assistant"`) {
+		t.Fatalf("first frame = %q, %v", line, err)
+	}
+	if err := controller.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if rest, _ := io.ReadAll(stream); strings.Contains(string(rest), "[DONE]") {
+		t.Fatalf("stream completed after shutdown: %q", rest)
+	}
+	select {
+	case <-rt.Released:
+	case <-time.After(8 * time.Second):
+		t.Fatal("runtime work was not released")
+	}
+}
+
+// An occupied API port fails startup and releases the Controller listener.
+func TestOccupiedAPIPortReleasesController(t *testing.T) {
+	busy := localListener(t, "127.0.0.1:0")
+	defer busy.Close()
+	free := localListener(t, "127.0.0.1:0")
+	address := free.Addr().String()
+	free.Close()
+	cfg := localConfig()
+	cfg.ControllerListen = address
+	cfg.HTTPListen = busy.Addr().String()
+	if _, err := Start(context.Background(), cfg, config.RoleController, Options{Network: Local}); err == nil || !strings.Contains(err.Error(), "--http-listen") {
+		t.Fatalf("occupied API port: %v", err)
+	}
+	again, err := net.Listen("tcp4", address)
+	if err != nil {
+		t.Fatalf("Controller listener not released: %v", err)
+	}
+	again.Close()
+}

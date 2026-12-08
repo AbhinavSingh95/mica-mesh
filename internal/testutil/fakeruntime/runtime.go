@@ -4,6 +4,7 @@ package fakeruntime
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -27,6 +28,7 @@ type Runtime struct {
 
 	mu           sync.Mutex
 	counters     Counters
+	received     []mesh.Request
 	health       mesh.Health
 	capabilities mesh.Capabilities
 	stopCancel   context.CancelFunc
@@ -69,7 +71,7 @@ func (r *Runtime) Start(ctx context.Context, cfg mesh.Config) error {
 		return err
 	}
 	r.health.State = mesh.StateReady
-	r.capabilities = mesh.Capabilities{Model: cfg.Model, Backend: cfg.Backend, RuntimeVersion: "fake", Capacity: 1}
+	r.capabilities = mesh.Capabilities{Model: cfg.Model, RuntimeVersion: "fake", Capacity: 1}
 	return nil
 }
 
@@ -114,14 +116,23 @@ func (r *Runtime) Capabilities() mesh.Capabilities {
 // Counters returns exact synchronized totals.
 func (r *Runtime) Counters() Counters { r.mu.Lock(); defer r.mu.Unlock(); return r.counters }
 
+// Received returns the admitted requests in arrival order. Callers must not
+// mutate the returned message slices.
+func (r *Runtime) Received() []mesh.Request {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.received)
+}
+
 // Generate holds active ownership through cleanup and invokes emit synchronously.
 // Gates make admission, first event, release, and cleanup observable without sleeps.
-func (r *Runtime) Generate(ctx context.Context, _ mesh.Request, emit func(mesh.Event) error) (err error) {
+func (r *Runtime) Generate(ctx context.Context, req mesh.Request, emit func(mesh.Event) error) (err error) {
 	r.mu.Lock()
 	if r.health.State != mesh.StateReady || r.stopped {
 		r.mu.Unlock()
 		return mesh.ErrUnavailable
 	}
+	r.received = append(r.received, req)
 	if r.counters.Active == 0 {
 		r.idle = make(chan struct{})
 	}

@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
@@ -48,6 +49,25 @@ type Service struct {
 	pending     map[string]bool
 	queue       []string
 	wake        chan struct{}
+	logged      map[string]agentLog // Last logged state of each retained Agent; sweep owns it.
+}
+
+// agentLog is the part of an Agent's state worth a log line. Ready, busy and
+// probing alternate on every request, so they share the "available" health.
+type agentLog struct {
+	health string
+	ready  bool // The Controller has confirmed readiness at least once.
+}
+
+func agentHealth(state meshv1.WorkerState) string {
+	switch state {
+	case meshv1.WorkerState_WORKER_STATE_UNHEALTHY:
+		return "unhealthy"
+	case meshv1.WorkerState_WORKER_STATE_UNAVAILABLE:
+		return "unavailable"
+	default:
+		return "available"
+	}
 }
 
 // New uses the already configured registry. Run owns sweeps and queued probes;
@@ -57,7 +77,7 @@ func New(id string, registry *Registry) *Service {
 	idle := make(chan struct{})
 	close(idle)
 	return &Service{id: id, registry: registry, ctx: ctx, cancel: cancel, active: make(map[Reservation]context.CancelFunc), idle: idle,
-		connections: make(map[connectionKey]*workerConnection), pending: make(map[string]bool), wake: make(chan struct{}, 1)}
+		connections: make(map[connectionKey]*workerConnection), pending: make(map[string]bool), wake: make(chan struct{}, 1), logged: make(map[string]agentLog)}
 }
 
 // RegisterWorker records membership before queueing an independent reverse probe.
@@ -107,14 +127,14 @@ func (s *Service) GetClusterStatus(ctx context.Context, _ *meshv1.GetClusterStat
 
 // RunInference makes one dispatch and proxies incrementally with backpressure.
 // Completed is retained until the upstream stream terminates with gRPC OK.
-func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) (result error) {
 	ctx := out.Context()
 	cancel, ok := protocol.GenerationCancel(ctx)
 	if !ok {
 		return status.Error(codes.Internal, "generation transport lifetime is not configured")
 	}
 	defer cancel()
-	if err := protocol.ValidateRequest(req, s.registry.model.ID); err != nil {
+	if _, err := protocol.ValidateRequest(req, s.registry.model.ID); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -135,6 +155,15 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 	}
 	s.active[reservation] = cancel
 	s.mu.Unlock()
+	var terminal *meshv1.Completed
+	begin := time.Now()
+	defer func() {
+		attrs := []any{"request_id", req.RequestId, "worker_id", reservation.WorkerID, "result", status.Code(result).String(), "duration_ms", time.Since(begin).Milliseconds()}
+		if terminal != nil && terminal.OutputTokens != nil {
+			attrs = append(attrs, "output_tokens", *terminal.OutputTokens)
+		}
+		slog.Info("request finished", attrs...)
+	}()
 	defer func() {
 		// This cancel also unblocks the inbound transport Send, unlike a handler-only context.
 		cancel()
@@ -153,13 +182,13 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 		return proxyError(ctx, err)
 	}
 	defer s.releaseConnection(connection)
-	upstream, err := meshv1.NewWorkerServiceClient(connection.conn).Generate(ctx, req,
+	dispatch := &meshv1.DispatchRequest{ExpectedWorkerId: reservation.WorkerID, Request: req}
+	upstream, err := meshv1.NewWorkerServiceClient(connection.conn).Dispatch(ctx, dispatch,
 		grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes))
 	if err != nil {
 		return proxyError(ctx, err)
 	}
 	started := false
-	var terminal *meshv1.Completed
 	for {
 		event, err := upstream.Recv()
 		if err == io.EOF {
@@ -189,18 +218,18 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 		switch payload := event.Payload.(type) {
 		case *meshv1.InferenceEvent_Started:
 			e := payload.Started
-			if started || e == nil || e.RequestId != req.RequestId || e.WorkerId != reservation.WorkerID || e.ModelId != req.ModelId {
+			if started || !protocol.ValidStartedWorker(e) || e.RequestId != req.RequestId || e.WorkerId != reservation.WorkerID || e.ModelId != req.ModelId {
 				return status.Error(codes.Internal, "invalid worker stream identity or order")
 			}
 			started = true
 		case *meshv1.InferenceEvent_TextDelta:
 			e := payload.TextDelta
-			if !started || e == nil || !utf8.ValidString(e.Text) || len(e.Text) > 4096 {
+			if !started || !protocol.ValidTextDelta(e.GetText()) {
 				return status.Error(codes.Internal, "invalid worker text delta")
 			}
 		case *meshv1.InferenceEvent_Completed:
 			e := payload.Completed
-			if !started || e == nil || (e.FinishReason != "stop" && e.FinishReason != "length") || (e.InputTokens != nil && *e.InputTokens < 0) || (e.OutputTokens != nil && *e.OutputTokens < 0) {
+			if !started || !protocol.ValidCompleted(e) {
 				return status.Error(codes.Internal, "invalid worker completion")
 			}
 			// Retain only supported terminal metadata, not an entire wire message
@@ -230,11 +259,15 @@ func proxyError(ctx context.Context, err error) error {
 	}
 	switch status.Code(err) {
 	case codes.InvalidArgument:
-		return status.Error(codes.InvalidArgument, "worker rejected input or context budget")
+		// The Controller already checked the request rules, so the Agent rejects
+		// only input that does not fit the model context with the output limit.
+		return status.Error(codes.InvalidArgument, "Input plus output limit exceeds the model context on the Agent. Shorten the input or lower the output limit.")
 	case codes.NotFound:
 		return status.Error(codes.NotFound, "worker does not support the requested model")
 	case codes.ResourceExhausted:
 		return status.Error(codes.ResourceExhausted, "worker generation resource limit exceeded")
+	case codes.Unimplemented:
+		return status.Error(codes.Unavailable, "Agent does not support dispatch. Use matching releases on Controller and Agent.")
 	case codes.Unavailable:
 		return status.Error(codes.Unavailable, "worker unavailable")
 	case codes.Canceled:
@@ -342,8 +375,39 @@ func (s *Service) sweep(now time.Time) {
 		}
 	}
 	live := make(map[string]string)
+	type event struct {
+		level   slog.Level
+		message string
+		attrs   []any
+	}
+	var events []event
 	for _, row := range s.registry.Snapshot(now) {
 		live[row.WorkerId] = row.Endpoint
+		previous, known := s.logged[row.WorkerId]
+		next := agentLog{health: agentHealth(row.State), ready: previous.ready || row.State == meshv1.WorkerState_WORKER_STATE_READY}
+		attrs := []any{"worker_id", row.WorkerId, "host", row.GetHardware().GetHostname(), "endpoint", row.Endpoint}
+		switch {
+		case !known:
+			events = append(events, event{slog.LevelInfo, "Agent registered", attrs})
+		case next.health != previous.health && next.health == "available":
+			events = append(events, event{slog.LevelInfo, "Agent available again", attrs})
+		case next.health != previous.health:
+			attrs = append(attrs, "heartbeat_age_ms", row.HeartbeatAgeMilliseconds)
+			if row.LastError != "" {
+				attrs = append(attrs, "error", row.LastError)
+			}
+			events = append(events, event{slog.LevelWarn, "Agent " + next.health, attrs})
+		}
+		if next.ready && !previous.ready {
+			events = append(events, event{slog.LevelInfo, "Agent ready", attrs})
+		}
+		s.logged[row.WorkerId] = next
+	}
+	for workerID := range s.logged {
+		if _, ok := live[workerID]; !ok {
+			delete(s.logged, workerID)
+			events = append(events, event{slog.LevelInfo, "Agent removed", []any{"worker_id", workerID}})
+		}
 	}
 	// Keep queued work bounded by retained membership even if probes fall behind
 	// repeated process restarts. One already-running probe stays timeout-bound.
@@ -370,6 +434,9 @@ func (s *Service) sweep(now time.Time) {
 		}
 	}
 	s.mu.Unlock()
+	for _, e := range events {
+		slog.Log(context.Background(), e.level, e.message, e.attrs...)
+	}
 	for _, cancel := range cancels {
 		cancel()
 	}
@@ -387,8 +454,16 @@ func (s *Service) acquireConnection(workerID, endpoint string) (*workerConnectio
 	key := connectionKey{workerID, endpoint}
 	c := s.connections[key]
 	if c == nil {
+		// Heartbeats drive bounded reverse probes. Limit transport backoff and
+		// stalled handshakes so a retained connection cannot hide a recovered
+		// worker behind gRPC's default 120-second/20-second waits.
+		transportBackoff := backoff.DefaultConfig
+		transportBackoff.MaxDelay = time.Second
 		// NewClient does not do network I/O; the first cancellable RPC connects.
-		conn, err := grpc.NewClient(endpoint, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, err := grpc.NewClient(endpoint,
+			grpc.WithNoProxy(), // Mesh peers connect directly; proxy settings are for downloads.
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+			grpc.WithConnectParams(grpc.ConnectParams{Backoff: transportBackoff, MinConnectTimeout: 2 * time.Second}))
 		if err != nil {
 			return nil, err
 		}

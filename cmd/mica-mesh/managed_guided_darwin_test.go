@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -108,8 +110,12 @@ func TestStockGuidedAgentConsentHasNoEffects(t *testing.T) {
 			binary, home, root := consentBundle(t)
 			proxy := newHeldSetupProxy(t)
 			p := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
+			p.await("Agent workspace")
+			p.await("Ctrl-C Exit")
+			p.await("Enter Prepare files")
+			p.send("\r")
 			p.await("Y Prepare")
-			for _, text := range []string{"qwen2.5-0.5b-instruct-q4_k_m", "491400032", "https://huggingface.co/", "Store:"} {
+			for _, text := range []string{"qwen2.5-0.5b-instruct-q4_k_m", "491400032", "https://huggingface.co/", "/model.gguf"} {
 				if !strings.Contains(p.text(), text) {
 					t.Fatalf("consent missing %q:\n%s", text, p.text())
 				}
@@ -118,11 +124,12 @@ func TestStockGuidedAgentConsentHasNoEffects(t *testing.T) {
 				p.finish(syscall.SIGTERM, "")
 			} else {
 				if ending == "decline" {
-					p.send("n")
+					p.send("\rn") // Enter must not approve the download.
 				} else {
 					p.send("\x03")
 				}
-				p.await("Choose a role")
+				p.await("Agent workspace")
+				p.await("Ctrl-C Exit")
 				p.finish(nil, "\x03")
 			}
 			select {
@@ -147,6 +154,9 @@ func TestStockGuidedSetupCancelReleasesLockAndStaging(t *testing.T) {
 			binary, home, _ := consentBundle(t)
 			proxy := newHeldSetupProxy(t)
 			p := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
+			p.await("Agent workspace")
+			p.await("Ctrl-C Exit")
+			p.send("/setup\r")
 			p.await("Y Prepare")
 			p.send("y")
 			proxy.await(t)
@@ -154,7 +164,8 @@ func TestStockGuidedSetupCancelReleasesLockAndStaging(t *testing.T) {
 				p.finish(syscall.SIGTERM, "")
 			} else {
 				p.send("\x03")
-				p.await("Choose a role")
+				p.await("Agent workspace")
+				p.await("Ctrl-C Exit")
 				p.finish(nil, "\x03")
 			}
 			waitTerminalEvent(t, proxy.ended)
@@ -162,6 +173,9 @@ func TestStockGuidedSetupCancelReleasesLockAndStaging(t *testing.T) {
 			// A second real process must pass the same non-waiting lock and reach
 			// the proxy. Receipt inspection alone would not prove lock release.
 			retry := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
+			retry.await("Agent workspace")
+			retry.await("Ctrl-C Exit")
+			retry.send("/setup\r")
 			retry.await("Y Prepare")
 			retry.send("y")
 			proxy.await(t)
@@ -177,10 +191,13 @@ func TestStockGuidedSetupFailureKeepsRecoveryScreen(t *testing.T) {
 	proxy := newHeldSetupProxy(t)
 	proxy.reject.Store(true)
 	p := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
+	p.await("Agent workspace")
+	p.await("Ctrl-C Exit")
+	p.send("/setup\r")
 	p.await("Y Prepare")
 	p.send("y")
 	proxy.await(t)
-	p.await("Failed")
+	p.await("Model setup failed")
 	p.await("/retry")
 	noActivatedSetup(t, home)
 	p.clear()
@@ -188,10 +205,192 @@ func TestStockGuidedSetupFailureKeepsRecoveryScreen(t *testing.T) {
 	p.await("Y Prepare")
 	p.send("y")
 	proxy.await(t)
-	p.await("Failed")
+	p.await("Model setup failed")
 	p.finish(syscall.SIGTERM, "")
 	noActivatedSetup(t, home)
 	if strings.Contains(p.text(), fmt.Sprintf("%s[31m", "\x1b")) {
 		t.Fatal("NO_COLOR produced colored failure output")
+	}
+}
+
+func TestStockGuidedAgentSavedProfileAcrossStoppedSessions(t *testing.T) {
+	f := manualTerminalRuntime(t)
+	binary := stockCLI(t)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := terminalEnvironment("HOME="+home, "MICA_TEST_CONTROL="+f.server.URL)
+	args := []string{"agent", "--local", "--config", f.config, "--worker-listen", "127.0.0.1:0", "--controller-address", f.address}
+	first := startTerminal(t, binary, args, env)
+	first.await("Agent workspace")
+	first.await("Ctrl-C Exit")
+	if f.launches.Load() != 0 {
+		t.Fatal("prepared Agent launched runtime on entry")
+	}
+	first.send("/profile\r")
+	first.await("Hardware profile saved.")
+	root := filepath.Join(home, "Library", "Application Support", "Mica Mesh")
+	path := filepath.Join(root, setup.HardwareProfileFilename)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	profile, err := setup.LoadHardwareProfile(ctx, root)
+	cancel()
+	if err != nil || profile.Hardware == nil || profile.CapturedAt.IsZero() {
+		t.Fatalf("profile was not saved: %+v %v", profile, err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("profile permissions: %v %v", info, err)
+	}
+	if f.launches.Load() != 0 {
+		t.Fatal("profile launched runtime")
+	}
+	first.finish(nil, "/quit\r")
+	second := startTerminal(t, binary, args, env)
+	second.await("Agent workspace")
+	second.await("Saved ")
+	second.await("Ctrl-C Exit")
+	second.send("/model\r")
+	second.await("MODEL")
+	second.await("Not checked in this session")
+	second.finish(nil, "/quit\r")
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(saved) {
+		t.Fatalf("opening a session changed saved profile: %v", err)
+	}
+	if f.launches.Load() != 0 || f.pid.Load() != 0 {
+		t.Fatal("inspection started runtime")
+	}
+	if _, err := os.Stat(filepath.Join(root, "models")); !os.IsNotExist(err) {
+		t.Fatalf("inspection created model storage: %v", err)
+	}
+}
+
+func TestStockGuidedDoctorBeforeSetup(t *testing.T) {
+	for _, state := range []string{"fresh", "prepared", "damaged package"} {
+		t.Run(state, func(t *testing.T) {
+			binary, home, root := consentBundle(t)
+			layout := setup.Layout{DataRoot: filepath.Join(home, "Library", "Application Support", "Mica Mesh"), ReleaseRoot: root}
+			switch state {
+			case "prepared":
+				writeDoctorInstallation(t, layout)
+			case "damaged package":
+				if err := os.Remove(filepath.Join(root, "release.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			proxy := newHeldSetupProxy(t)
+			p := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
+			p.await("Ctrl-C Exit")
+			p.send("/doctor\r")
+			p.await("Role  Stopped")
+			p.await("data folder · passed")
+			switch state {
+			case "fresh":
+				p.await("managed files · failed")
+				p.await("Use /setup")
+				if strings.Contains(p.view(), "reinstall") {
+					t.Error("missing preparation was reported as package damage")
+				}
+			case "prepared":
+				p.await("managed files · passed")
+				p.await("model file · passed")
+			case "damaged package":
+				p.await("Install the native package")
+			}
+			p.finish(nil, "/quit\r")
+			if state != "prepared" {
+				entries, err := os.ReadDir(home)
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("diagnosis changed home: %v %v", entries, err)
+				}
+			}
+		})
+	}
+}
+
+// A changed package can keep its version, so its setup receipt no longer
+// matches. Guided /setup offers the consent that replaces the receipt.
+func TestStockGuidedSetupOffersConsentForStaleReceipt(t *testing.T) {
+	binary, home, root := consentBundle(t)
+	layout := setup.Layout{DataRoot: filepath.Join(home, "Library", "Application Support", "Mica Mesh"), ReleaseRoot: root}
+	writeDoctorInstallation(t, layout)
+	names, err := filepath.Glob(filepath.Join(layout.DataRoot, "installations", "*.json"))
+	if err != nil || len(names) != 1 {
+		t.Fatalf("receipts = %v, %v", names, err)
+	}
+	data, err := os.ReadFile(names[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	record["runtime_commit"] = strings.Repeat("0", 40)
+	if data, err = json.Marshal(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(names[0], data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	proxy := newHeldSetupProxy(t)
+	p := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
+	p.await("Enter Prepare files")
+	p.send("\r")
+	p.await("Y Prepare")
+	p.send("n")
+	p.await("Agent workspace")
+	p.await("Ctrl-C Exit")
+	p.finish(nil, "\x03")
+	select {
+	case host := <-proxy.requests:
+		t.Fatalf("download before consent: %s", host)
+	default:
+	}
+	if after, err := os.ReadFile(names[0]); err != nil || string(after) != string(data) {
+		t.Fatalf("declined consent changed the receipt: %v", err)
+	}
+}
+
+// A stopped diagnosis reads the installation receipt and checks the model size.
+// A sparse file exercises the installed CLI without a download or a runtime.
+func writeDoctorInstallation(t *testing.T, layout setup.Layout) {
+	t.Helper()
+	release, err := setup.LoadRelease(context.Background(), layout.ReleaseRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := setup.ModelDownload(layout)
+	if err := os.MkdirAll(filepath.Dir(model.Path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Create(model.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(file.Truncate(model.SizeBytes), file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	record := map[string]any{
+		"schema": 1, "version": release.Version, "architecture": release.Architecture,
+		"backend": release.Backend, "runtime_version": release.RuntimeVersion,
+		"runtime_commit": release.RuntimeCommit, "files": release.Files, "verified_at": time.Now().UTC(),
+		"model": map[string]any{"id": model.ID, "size_bytes": model.SizeBytes, "sha256": filepath.Base(filepath.Dir(model.Path)), "context_tokens": 2048},
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(layout.DataRoot, "installations", release.Version+"-"+release.Architecture+".json")
+	if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, data, 0600); err != nil {
+		t.Fatal(err)
 	}
 }

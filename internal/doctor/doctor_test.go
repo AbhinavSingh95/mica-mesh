@@ -18,6 +18,7 @@ func TestDoctorRoleScopesChecks(t *testing.T) {
 	for _, role := range []Role{Controller, Client} {
 		cfg := config.Default()
 		cfg.ControllerListen = freeAddress(t)
+		cfg.HTTPListen = freeAddress(t)
 		report, err := Run(context.Background(), cfg, setup.Layout{}, role, Options{Mode: Preflight})
 		if err != nil || len(report.Checks) == 0 {
 			t.Fatalf("%s report=%+v err=%v", role, report, err)
@@ -62,6 +63,7 @@ func doctorFixture(t *testing.T) config.Config {
 	t.Helper()
 	cfg := config.Default()
 	cfg.WorkerListen = freeAddress(t)
+	cfg.HTTPListen = freeAddress(t)
 	cfg.RuntimeBinary = filepath.Join(t.TempDir(), "server")
 	cfg.ModelPath = filepath.Join(t.TempDir(), "model")
 	for _, p := range []string{cfg.RuntimeBinary, cfg.ModelPath} {
@@ -114,8 +116,9 @@ func TestDiagnosisDistinguishesActivePortsFromStartupConflicts(t *testing.T) {
 			defer listener.Close()
 			cfg.WorkerListen = listener.Addr().String()
 			cfg.ControllerListen = listener.Addr().String()
+			cfg.HTTPListen = listener.Addr().String()
 			cfg.RuntimePort = listener.Addr().(*net.TCPAddr).Port
-			ports := []string{"controller port"}
+			ports := []string{"controller port", "application API port"}
 			if role == Agent {
 				ports = []string{"Agent port", "runtime port"}
 			}
@@ -204,13 +207,14 @@ func TestDoctorProbeAlwaysReaps(t *testing.T) {
 			if !cancelStart && err != nil {
 				t.Fatal(err)
 			}
-			if cancelStart && !errors.Is(err, context.Canceled) {
-				found := false
-				for _, c := range report.Checks {
-					found = found || c.State == Failed
+			if cancelStart {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("canceled diagnosis returned %v", err)
 				}
-				if !found {
-					t.Fatalf("canceled probe passed: %+v %v", report, err)
+				for _, c := range report.Checks {
+					if c.State == Failed {
+						t.Fatalf("canceled diagnosis recommended a repair: %+v", c)
+					}
 				}
 			}
 		})

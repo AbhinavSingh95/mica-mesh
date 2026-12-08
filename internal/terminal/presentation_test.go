@@ -3,6 +3,7 @@ package terminal
 import (
 	"fmt"
 	"image/color"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -10,12 +11,51 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/charmbracelet/x/ansi"
 )
+
+func TestAgentWorkspaceShowsStorageAndCompactNextAction(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.profilePath = filepath.Join("/private/owned-data", setup.HardwareProfileFilename)
+	if text := ansi.Strip(m.statusView()); !strings.Contains(text, "Managed directory") || !strings.Contains(text, "/private/owned-data") {
+		t.Fatalf("status does not identify owned storage: %s", text)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	text := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Enter Prepare files", "/setup", "Stopped", "/ Commands"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("compact workspace hides %q: %s", want, text)
+		}
+	}
+}
+
+func TestProfileAndModelDetailsKeepUnknownsAndEscapeExternalText(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.profile = setup.HardwareProfile{Schema: 1, OS: "darwin", CapturedAt: time.Unix(1, 0), Hardware: &meshv1.HardwareInfo{Hostname: "host\x1b[2J", Architecture: "arm64"}}
+	m.state.profilePath = "/owned/profile.json"
+	profile := ansi.Strip(m.profileView())
+	for _, want := range []string{"Unknown", "arm64", "/owned/profile.json", "inventory", "/setup"} {
+		if !strings.Contains(profile, want) {
+			t.Errorf("profile missing %q: %s", want, profile)
+		}
+	}
+	if strings.Contains(m.profileView(), "\x1b[2J") {
+		t.Fatal("profile retained terminal control bytes")
+	}
+	model := ansi.Strip(m.modelView())
+	if !strings.Contains(model, "Not checked") || strings.Contains(model, "Runtime  Ready") {
+		t.Fatalf("model details imply unverified readiness: %s", model)
+	}
+	m.state.modelPrepared = true
+	if !strings.Contains(ansi.Strip(m.modelView()), "readiness is checked at /start") {
+		t.Fatal("model details do not distinguish files from runtime readiness")
+	}
+}
 
 func TestRoleChromeAdaptsColorWithoutChangingMeaning(t *testing.T) {
 	for _, role := range []config.Role{0, config.RoleController, config.RoleWorker} {
@@ -94,6 +134,7 @@ func TestDownloadProgressReportsMeasuredBytes(t *testing.T) {
 
 func TestActivityChangesOnlyWhileWorkIsPending(t *testing.T) {
 	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = checking
 	m.state.now = time.Unix(100, 0)
 	before := m.View().Content
 	m.state.now = m.state.now.Add(250 * time.Millisecond)
@@ -111,7 +152,7 @@ func TestActivityChangesOnlyWhileWorkIsPending(t *testing.T) {
 }
 
 func TestStyledEditorCursorTracksUnicodeAndResize(t *testing.T) {
-	for _, size := range [][2]int{{40, 12}, {52, 18}, {80, 24}, {110, 32}} {
+	for _, size := range [][2]int{{40, 12}, {52, 18}, {80, 24}, {110, 32}, {240, 60}} {
 		m := readyScreen()
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		m.prompt.SetValue("hello 世界")
@@ -176,7 +217,7 @@ func TestDiagnosisKeepsCurrentHealthAndExpiresOldStatus(t *testing.T) {
 }
 
 func TestRolePanelsFitSmallAndLargeTerminals(t *testing.T) {
-	for _, size := range [][2]int{{40, 12}, {52, 18}, {60, 24}, {80, 24}, {110, 32}} {
+	for _, size := range [][2]int{{40, 12}, {52, 18}, {60, 24}, {80, 24}, {110, 32}, {240, 60}} {
 		for _, role := range []config.Role{config.RoleController, config.RoleWorker} {
 			for _, panel := range []string{"roles", "network", "consent", "download", "help", "diagnosis", "edit", "running", "failed"} {
 				t.Run(fmt.Sprintf("%v/%v/%s", size, role, panel), func(t *testing.T) {
@@ -228,7 +269,7 @@ func TestEditorCursorFollowsWrappedAndMultilineText(t *testing.T) {
 	for _, value := range []string{strings.Repeat("世界", 50) + "END", "first line\nsecond line\nEND"} {
 		m := readyScreen()
 		m.Update(tea.PasteMsg{Content: value})
-		for _, size := range [][2]int{{80, 24}, {40, 12}, {110, 32}} {
+		for _, size := range [][2]int{{80, 24}, {40, 12}, {110, 32}, {240, 60}} {
 			m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 			v := m.View()
 			if v.Cursor == nil {
@@ -264,5 +305,253 @@ func TestCompactControllerKeepsStreamingTextAndHistory(t *testing.T) {
 		if !strings.Contains(seen, want) {
 			t.Fatalf("compact history skipped %q:\n%s", want, seen)
 		}
+	}
+}
+
+func TestComposerGrowsWithInputAndKeepsOnePromptMarker(t *testing.T) {
+	m := readyScreen()
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	if m.prompt.Height() != 1 {
+		t.Fatalf("empty composer uses %d rows, want one", m.prompt.Height())
+	}
+	m.Update(tea.PasteMsg{Content: "first line\nsecond line\nthird line"})
+	if m.prompt.Height() != 3 || strings.Count(ansi.Strip(m.prompt.View()), "›") != 1 {
+		t.Fatalf("composer did not grow cleanly: %s", m.prompt.View())
+	}
+	// A viewport limit must not become a hidden input limit.
+	m.prompt.SelectAll()
+	for _, value := range []string{strings.Repeat("line\n", 30) + "END", strings.Repeat("\n", promptLimit)} {
+		m.prompt.SelectAll()
+		m.Update(tea.PasteMsg{Content: value})
+		if m.prompt.Value() != value || m.prompt.Height() > 5 {
+			t.Fatalf("composer paste: got %d bytes, want %d; height %d", len(m.prompt.Value()), len(value), m.prompt.Height())
+		}
+	}
+	m.prompt.SelectAll()
+	m.Update(tea.PasteMsg{Content: "short"})
+	if m.prompt.Height() != 1 || !strings.Contains(ansi.Strip(m.View().Content), "Ctrl-J") {
+		t.Fatal("composer did not shrink or explain multiline input")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 8, Height: 8})
+	m.prompt.SelectAll()
+	m.Update(tea.PasteMsg{Content: strings.Repeat("x", promptLimit/2)})
+	m.Update(tea.PasteMsg{Content: strings.Repeat("\n", promptLimit/2)})
+	if len(m.prompt.Value()) != promptLimit {
+		t.Fatal("resize changed the accepted prompt budget")
+	}
+}
+
+func TestWideLayoutUsesAvailableWidth(t *testing.T) {
+	for _, width := range []int{160, 240} {
+		m := readyScreen()
+		m.Update(tea.WindowSizeMsg{Width: width, Height: 40})
+		m.Update(tea.PasteMsg{Content: "hello 世界"})
+		v := m.View()
+		lines := strings.Split(ansi.Strip(v.Content), "\n")
+		foundDivider := false
+		for _, line := range lines {
+			if strings.HasPrefix(strings.TrimSpace(line), "──") {
+				foundDivider = true
+				if len([]rune(strings.TrimSpace(line))) != width-4 || strings.Index(line, "─") != 2 {
+					t.Fatalf("layout does not use available width with fixed margins: %q", line)
+				}
+			}
+		}
+		if !foundDivider {
+			t.Fatal("layout lost its divider")
+		}
+		if v.Cursor == nil {
+			t.Fatal("wide layout lost its cursor")
+		}
+		line := lines[v.Cursor.Y]
+		index := strings.Index(line, "hello 世界")
+		if index < 0 || v.Cursor.X != lipgloss.Width(line[:index]+"hello 世界") {
+			t.Fatal("layout moved the cursor away from the input")
+		}
+	}
+}
+
+func TestControlsStayOnOneLineWhenTheyFit(t *testing.T) {
+	for _, width := range []int{80, 120, 240} {
+		for _, command := range []string{"logs", "status", "doctor", "agents", "help", "menu", "roles"} {
+			t.Run(fmt.Sprintf("%d/%s", width, command), func(t *testing.T) {
+				m := readyScreen()
+				m.Update(tea.WindowSizeMsg{Width: width, Height: 32})
+				controls := []string{"PgUp/PgDn Scroll", "/ Commands", "Esc Back", "Ctrl-C"}
+				switch command {
+				case "menu":
+					m.menu = true
+					controls = []string{"↑/↓ Select", "Tab Complete", "Enter Open", "Esc Back"}
+				case "roles":
+					m.state.phase = picking
+					controls = []string{"↑/↓ Select", "Enter Open", "F1 Help", "Ctrl-C"}
+				default:
+					m.activateCommand(command)
+					if command == "logs" {
+						controls = append(controls, "End Live")
+					}
+				}
+				text := ansi.Strip(m.View().Content)
+				for _, line := range strings.Split(text, "\n") {
+					if !strings.Contains(line, controls[0]) {
+						continue
+					}
+					for _, control := range controls {
+						if !strings.Contains(line, control) {
+							t.Fatalf("control %q moved off the footer line: %s", control, text)
+						}
+					}
+					return
+				}
+				t.Fatalf("footer controls missing: %s", text)
+			})
+		}
+	}
+}
+
+func TestTranscriptSeparatesIndependentRequests(t *testing.T) {
+	m := readyScreen()
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 40})
+	m.records = []record{{id: "one", prompt: "FIRST PROMPT", response: "FIRST ANSWER", done: true}, {id: "two", prompt: "SECOND PROMPT", response: "SECOND ANSWER", done: true}}
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	positions := map[string]int{}
+	for i, line := range lines {
+		for _, text := range []string{"FIRST PROMPT", "FIRST ANSWER", "SECOND PROMPT"} {
+			if strings.Contains(line, text) {
+				positions[text] = i
+			}
+		}
+	}
+	if len(positions) != 3 || positions["FIRST ANSWER"]-positions["FIRST PROMPT"] < 2 || positions["SECOND PROMPT"]-positions["FIRST ANSWER"] < 3 {
+		t.Fatalf("requests have no visual separation: %s", m.View().Content)
+	}
+}
+
+func TestAgentStatusGroupsOperationalDetails(t *testing.T) {
+	m := readyScreen()
+	m.state.role = config.RoleWorker
+	m.state.agent.Hostname = "studio-mac"
+	m.state.agent.WorkerID = "test-agent"
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	m.activateCommand("status")
+	text := ansi.Strip(m.View().Content)
+	for _, want := range []string{"IDENTITY", "MODEL", "CONNECTIONS", "studio-mac", "test-agent", "Runtime address", "Controller address"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("status lost group or detail %q: %s", want, text)
+		}
+	}
+}
+
+func TestAgentWorkspaceHomeExplainsNextStep(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = idle
+	text := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Agent workspace", "Stopped", "/setup", "/profile", "optional", "/ Commands"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("workspace missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Waiting for Controller") || strings.Contains(text, "Runtime address") {
+		t.Fatalf("stopped Agent looks like a running service:\n%s", text)
+	}
+}
+
+func TestWaitingAgentShowsControllerCommandForItsNetwork(t *testing.T) {
+	for _, tc := range []struct {
+		mode          app.NetworkMode
+		address, want string
+	}{{app.Local, "", "mica-mesh controller --local"}, {app.LAN, "", "mica-mesh controller"}, {app.LAN, "10.0.0.8:55000", "10.0.0.8:55000"}} {
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker, Network: tc.mode})
+		m.state.phase = running
+		m.state.cfg.ControllerAddress = tc.address
+		m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+		text := ansi.Strip(m.View().Content)
+		if !strings.Contains(text, tc.want) || tc.mode == app.LAN && strings.Contains(text, "--local") {
+			t.Errorf("waiting Agent lost its connection instructions:\n%s", text)
+		}
+	}
+}
+
+func TestAgentShowsSelectedControllerOnCompactScreen(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = running
+	m.state.agent.WorkerID = "00000000-0000-0000-0000-000000000001"
+	m.state.candidates = []discovery.Candidate{
+		{InstanceID: "11111111-1111-1111-1111-111111111111", Hostname: "first-mac", Address: "10.0.0.1:50051"},
+		{InstanceID: "22222222-2222-2222-2222-222222222222", Hostname: "second-mac", Address: "10.0.0.2:50051"},
+	}
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "› second-mac") {
+		t.Fatalf("the selected Controller is off screen:\n%s", text)
+	}
+}
+
+func TestAgentWithDiscoveredControllerDoesNotSuggestStartingAnother(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = running
+	m.state.candidates = []discovery.Candidate{{Hostname: "controller", Address: "10.0.0.1:50051"}}
+	m.state.agent.Membership.ControllerAddress = "10.0.0.1:50051"
+	if text := ansi.Strip(m.View().Content); strings.Contains(text, "mica-mesh controller") || !strings.Contains(text, "Connecting") {
+		t.Fatalf("unexpected startup instructions while connecting:\n%s", text)
+	}
+}
+
+func TestModelPreparationFinishesWithoutAnnouncingStartup(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = preparing
+	m.state.progress.Phase = setup.Complete
+	text := ansi.Strip(m.View().Content)
+	if !strings.Contains(text, "Files verified") || strings.Contains(text, "Starting runtime") {
+		t.Fatalf("completed setup misreports startup:\n%s", text)
+	}
+}
+
+func TestWorkspaceBrandingIsQuietAndResponsive(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = idle
+	if !strings.Contains(ansi.Strip(m.View().Content), "MICA MESH") {
+		t.Fatal("standard workspace has no mesh wordmark")
+	}
+	m.activateCommand("logs")
+	if strings.Contains(ansi.Strip(m.View().Content), "MICA MESH") {
+		t.Fatal("wordmark crowds the log view")
+	}
+	m.openPanel(homePanel)
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	v := m.View()
+	if strings.Contains(ansi.Strip(v.Content), "MICA MESH") || !strings.Contains(ansi.Strip(v.Content), "/ Commands") || lipgloss.Height(v.Content) > 12 {
+		t.Fatalf("compact workspace lost controls or kept decorative rows:\n%s", ansi.Strip(v.Content))
+	}
+}
+
+func TestAgentsShowEffectiveStateReasonAndNextAction(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		state                 meshv1.WorkerState
+		runtime               meshv1.RuntimeState
+		reason, label, action string
+	}{
+		{"reverse probe", meshv1.WorkerState_WORKER_STATE_UNHEALTHY, meshv1.RuntimeState_RUNTIME_STATE_READY, "Health probe failed. Check inbound TCP on the Agent Mac.", "Unhealthy", "inbound TCP"},
+		{"wrong identity", meshv1.WorkerState_WORKER_STATE_UNHEALTHY, meshv1.RuntimeState_RUNTIME_STATE_READY, "Health probe identity mismatch. Check the Agent ID.", "Unhealthy", "Agent ID"},
+		{"loading", meshv1.WorkerState_WORKER_STATE_STARTING, meshv1.RuntimeState_RUNTIME_STATE_STARTING, "", "Starting", "model"},
+		{"reserved", meshv1.WorkerState_WORKER_STATE_BUSY, meshv1.RuntimeState_RUNTIME_STATE_READY, "", "Busy", "request"},
+		{"expired", meshv1.WorkerState_WORKER_STATE_UNAVAILABLE, meshv1.RuntimeState_RUNTIME_STATE_READY, "", "Expired", "reconnect"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := readyScreen()
+			w := m.state.status.Workers[0]
+			w.Endpoint = "192.0.2.3:50052"
+			w.State, w.Report.RuntimeState, w.LastError = tc.state, tc.runtime, tc.reason
+			text := ansi.Strip(m.agentsView())
+			if strings.Contains(text, "inbound TCP") != (tc.name == "reverse probe") {
+				t.Errorf("wrong inbound TCP guidance: %s", text)
+			}
+			for _, want := range []string{w.Endpoint, tc.reason, tc.label, tc.action} {
+				if !strings.Contains(text, want) {
+					t.Errorf("Agent details omit %q: %s", want, text)
+				}
+			}
+		})
 	}
 }

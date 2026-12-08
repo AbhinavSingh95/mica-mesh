@@ -15,19 +15,11 @@ func runDoctor(ctx context.Context, c command, stderr io.Writer) error {
 	if c.doctorRole == doctor.Agent && (c.assets.RuntimeBinary && !filepath.IsAbs(c.cfg.RuntimeBinary) || c.assets.ModelPath && !filepath.IsAbs(c.cfg.ModelPath)) {
 		return errors.New("explicit runtime and model paths must be absolute; correct --runtime-binary or --model-path, then run doctor again")
 	}
-	var layout setup.Layout
-	var err error
-	if c.doctorRole == doctor.Agent && (!c.assets.RuntimeBinary || !c.assets.ModelPath) {
-		layout, err = installedLayout()
-		if err != nil {
-			return err
-		}
-	}
 	mode := doctor.Preflight
 	if c.probe {
 		mode = doctor.Probe
 	}
-	report, runErr := doctor.Run(ctx, c.cfg, layout, c.doctorRole, doctor.Options{Mode: mode})
+	report, runErr := doctor.Run(ctx, c.cfg, setup.Layout{}, c.doctorRole, doctor.Options{Mode: mode})
 	failed := false
 	for _, check := range report.Checks {
 		if _, err := fmt.Fprintf(stderr, "%s: %s\n", check.State, check.Name); err != nil {
@@ -51,6 +43,6 @@ func runDoctor(ctx context.Context, c command, stderr io.Writer) error {
 	if failed {
 		return errors.New("doctor found a failed check; follow the listed recovery action")
 	}
-	_, err = fmt.Fprintln(stderr, "Local checks complete. Port availability can change. No controller connection was tested.")
+	_, err := fmt.Fprintln(stderr, "Local checks complete. Port availability can change. No controller connection was tested.")
 	return err
 }

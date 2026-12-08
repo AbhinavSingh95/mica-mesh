@@ -5,7 +5,10 @@ go_library(
     srcs = ["config.go"],
     importpath = "github.com/AbhinavSingh95/mica-mesh/internal/config",
     visibility = ["//:__subpackages__"],
-    deps = ["//internal/runtime"],
+    deps = [
+        "//internal/runtime",
+        "@org_golang_x_sys//unix",
+    ],
 )
 
 go_test(
@@ -15,6 +18,7 @@ go_test(
     deps = [
         ":config",
         "//internal/runtime",
+        "@org_golang_x_sys//unix",
     ],
 )
 

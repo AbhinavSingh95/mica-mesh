@@ -109,7 +109,7 @@ func TestRegistrationRetryOverridesAccumulatedTransportBackoff(t *testing.T) {
 	signalWait(t, runtimeReady)
 	memberCtx, stopMember := context.WithCancel(ctx)
 	r := &membershipRun{cancel: stopMember, done: make(chan error, 1), waits: make(chan time.Duration, 16), ticks: make(chan struct{})}
-	timing := membershipTiming{jitter: func(d time.Duration) time.Duration { return d }, wait: func(ctx context.Context, d time.Duration) error {
+	timing := membershipTiming{jitter: func(d time.Duration) time.Duration { return d }, wait: func(ctx context.Context, d time.Duration, _ <-chan struct{}) error {
 		if listener.failures.Load() < 4 {
 			// Accelerate the application clock while preserving real network
 			// backoff. Keep retries paced; no spin or sleep guesses a phase.
@@ -133,7 +133,7 @@ func TestRegistrationRetryOverridesAccumulatedTransportBackoff(t *testing.T) {
 			if s.Registered {
 				joined <- struct{}{}
 			}
-		}, timing)
+		}, nil, timing)
 	}()
 	t.Cleanup(func() {
 		stopMember()
@@ -186,7 +186,7 @@ func TestMembershipCancellationJoinsPendingReconnect(t *testing.T) {
 	svc := New(workerID, config(), &meshv1.HardwareInfo{}, fakeruntime.New())
 	done := make(chan error, 1)
 	go func() {
-		done <- RunMembership(ctx, svc, "127.0.0.1:12345", func(context.Context) (string, error) { return listener.Addr().String(), nil }, nil)
+		done <- RunMembership(ctx, svc, "127.0.0.1:12345", func(context.Context) (string, error) { return listener.Addr().String(), nil }, nil, nil)
 	}()
 	select {
 	case <-listener.rejected:
@@ -211,7 +211,7 @@ func TestMembershipRecoversFromStalledHandshake(t *testing.T) {
 	svc := New(workerID, config(), &meshv1.HardwareInfo{}, fakeruntime.New())
 	done := make(chan error, 1)
 	go func() {
-		done <- RunMembership(ctx, svc, "127.0.0.1:12345", func(context.Context) (string, error) { return listener.Addr().String(), nil }, nil)
+		done <- RunMembership(ctx, svc, "127.0.0.1:12345", func(context.Context) (string, error) { return listener.Addr().String(), nil }, nil, nil)
 	}()
 	t.Cleanup(func() {
 		cancel()

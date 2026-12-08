@@ -28,6 +28,8 @@ const (
 	running
 	stopping
 	failed
+	idle
+	profiling
 )
 
 type cleanupState uint8
@@ -44,6 +46,7 @@ type actionKind uint8
 const (
 	chooseRole actionKind = iota
 	acceptNetwork
+	useLocalNetwork
 	consent
 	retry
 	returnToPicker
@@ -53,6 +56,11 @@ const (
 	changeAddress
 	changePort
 	submit
+	profileMachine
+	prepareModel
+	startAgent
+	stopAgent
+	cancelOperation
 )
 
 type action struct {
@@ -71,33 +79,42 @@ func newControls() controls {
 
 type requestView struct {
 	id, prompt, workerID, hostname, finish, failure string
+	outputTokens                                    int64
 	started, firstText, ended, canceled             time.Time
 	joined                                          bool
 	cleanup                                         cleanupState
 	text                                            *textQueue
 }
 type sessionSnapshot struct {
-	network                   app.NetworkMode
-	role                      config.Role
-	phase                     flow
-	cfg                       config.Config
-	endpoint, version, notice string
-	diagnosis                 string
-	status                    *meshv1.GetClusterStatusResponse
-	statusAt, now             time.Time
-	statusError               bool
-	agent                     app.AgentStatus
-	candidates                []discovery.Candidate
-	interfaces                []discovery.InterfaceAddress
-	progress                  setup.Progress
-	download                  setup.Download
-	request                   requestView
-	submissions               uint64
+	canChooseLocal             bool
+	network                    app.NetworkMode
+	role                       config.Role
+	phase                      flow
+	cfg                        config.Config
+	endpoint, version, notice  string
+	apiBaseURL                 string
+	discoveryProblem           string
+	diagnosis                  string
+	status                     *meshv1.GetClusterStatusResponse
+	statusAt, now              time.Time
+	statusError                bool
+	agent                      app.AgentStatus
+	candidates                 []discovery.Candidate
+	interfaces                 []discovery.InterfaceAddress
+	progress                   setup.Progress
+	download                   setup.Download
+	request                    requestView
+	profile                    setup.HardwareProfile
+	profilePath, profileNotice string
+	operationBusy              bool
+	modelPrepared              bool
+	submissions                uint64
 }
 type observationMsg struct{}
 type record struct {
 	id, prompt, response, worker, finish, failure string
 	omitted                                       bool
+	outputTokens                                  int64 // Zero when the Agent did not report a count.
 	first, total                                  time.Duration
 	cleanup                                       cleanupState
 	done                                          bool
@@ -126,17 +143,89 @@ type screen struct {
 	pendingSubmission        uint64
 	previousRequest          string
 	clearedRequest           string
+	exitArmed                bool // A first Ctrl-C asked to exit a running role.
+	exitArmedAt              time.Time
+	waitNotice               string // The refused-Enter hint, dropped once Enter can send.
+	motionAt                 time.Time
+	ticking                  bool   // One animation tick is pending.
+	recall                   int    // Prompts back from the newest record; zero edits the draft.
+	draft                    string // The unsent draft, kept while recalling.
+	shiftEnter               bool   // The terminal reports Shift-Enter apart from Enter.
 }
+
+type motionMsg time.Time
+
+// moving reports whether the view shows progress that animates.
+func (m *screen) moving() bool {
+	switch m.state.phase {
+	case checking, profiling, preparing, starting, stopping:
+		return true
+	}
+	if m.requestBusy() || m.state.operationBusy {
+		return true
+	}
+	return m.state.role == config.RoleWorker && m.state.phase == running && !m.state.agent.Membership.Registered
+}
+
+// motion schedules the next animation frame. At most one tick is pending, and
+// none is scheduled once the work ends.
+func (m *screen) motion() tea.Cmd {
+	if m.ticking || !m.moving() {
+		return nil
+	}
+	m.ticking = true
+	return tea.Tick(motionFrame, func(t time.Time) tea.Msg { return motionMsg(t) })
+}
+
+// recallPrompt steps through earlier test prompts, newest first, so a check
+// can be sent again. It copies visible text only; no request context is kept.
+func (m *screen) recallPrompt(older bool) bool {
+	next := m.recall - 1
+	if older {
+		next = m.recall + 1
+	}
+	if next < 0 || next > len(m.records) {
+		return false
+	}
+	if m.recall == 0 {
+		m.draft = m.prompt.Value()
+	}
+	m.recall = next
+	if next == 0 {
+		m.prompt.SetValue(m.draft)
+	} else {
+		m.prompt.SetValue(m.records[len(m.records)-next].prompt)
+	}
+	m.prompt.CursorEnd()
+	return true
+}
+
+// exitConfirmWindow bounds the second Ctrl-C that exits a running role.
+const exitConfirmWindow = 3 * time.Second
 
 func newScreen(o Options) *screen {
 	phase := picking
-	if o.Role != 0 {
+	if o.Role == config.RoleWorker {
+		phase = idle
+	} else if o.Role != 0 {
 		phase = checking
 	}
-	m := &screen{state: sessionSnapshot{network: o.Network, role: o.Role, phase: phase, cfg: o.Config, version: "development", now: time.Now()}, width: 80, height: 24, prompt: newPrompt(), progress: progress.New(progress.WithoutPercentage()), controls: newControls()}
+	m := &screen{state: sessionSnapshot{network: o.Network, role: o.Role, phase: phase, cfg: o.Config, version: o.displayVersion(), now: time.Now()}, width: 80, height: 24, prompt: newPrompt(), progress: progress.New(progress.WithoutPercentage()), controls: newControls()}
+	m.prompt.DynamicHeight = true
+	m.prompt.MinHeight = 1
+	// Bubbles counts the existing wrapped row again when budgeting a paste.
+	// Leave room for both counts; updatePrompt enforces the 16 KiB byte limit.
+	// This positive setting also keeps MaxHeight from limiting logical lines.
+	m.prompt.MaxContentHeight = 2 * (promptLimit + 1)
+	m.prompt.SetPromptFunc(2, func(info textarea.PromptInfo) string {
+		if info.LineNumber == 0 {
+			return "› "
+		}
+		return "  "
+	})
 	m.command = newPrompt()
 	m.command.Prompt = "/"
-	m.command.Placeholder = "Type a command"
+	m.command.Placeholder = "command" // Reads as "/command" after the prompt.
 	m.command.SetHeight(1)
 	m.setTheme(true)
 	m.resizeEditor()
@@ -145,12 +234,12 @@ func newScreen(o Options) *screen {
 func (m *screen) Init() tea.Cmd { return tea.RequestBackgroundColor }
 
 func (m *screen) resizeEditor() {
-	width := max(1, m.width-4)
+	width := m.contentWidth()
 	if m.roomy() {
 		width = max(1, width-4) // Border and one padding cell on each side.
 	}
+	m.prompt.MaxHeight = min(5, max(1, m.height-18))
 	m.prompt.SetWidth(width)
-	m.prompt.SetHeight(min(3, max(1, m.height-24)))
 	// Refresh wrapped viewport content before Bubbles positions the cursor.
 	// Size setters alone retain the old scroll bounds. A nil update starts no
 	// effects because this editor has no virtual cursor or viewport animation.
@@ -158,7 +247,7 @@ func (m *screen) resizeEditor() {
 	m.command.SetWidth(width)
 	m.command.SetHeight(1)
 	m.command, _ = m.command.Update(nil)
-	m.progress.SetWidth(min(40, max(1, m.width-8)))
+	m.progress.SetWidth(min(40, max(1, m.contentWidth()-4)))
 }
 func (m *screen) requestBusy() bool {
 	r := m.state.request
@@ -174,6 +263,24 @@ func (m *screen) canSubmit() bool {
 		}
 	}
 	return false
+}
+
+// canEdit allows drafting the next prompt while sending waits for an Agent or
+// for the current request. A submitted prompt stays frozen until it is accepted.
+func (m *screen) canEdit() bool {
+	return m.state.role == config.RoleController && m.state.phase == running && m.state.request.id != "pending"
+}
+
+// submitWait says why Enter cannot send the draft now.
+func (m *screen) submitWait() string {
+	switch {
+	case m.requestBusy() && m.state.request.cleanup == cleanupChecking:
+		return "Wait for the Agent to confirm cleanup, then press Enter."
+	case m.requestBusy():
+		return "Wait for the answer to finish, or press Ctrl-C to cancel it."
+	default:
+		return "Wait for a ready Agent, then press Enter."
+	}
 }
 func (m *screen) send(a action) bool {
 	select {
@@ -192,8 +299,13 @@ func notifyModel(ch chan struct{}) {
 }
 func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
+	case motionMsg:
+		m.ticking = false
+		m.motionAt = time.Time(v)
 	case tea.BackgroundColorMsg:
 		m.setTheme(v.IsDark())
+	case tea.KeyboardEnhancementsMsg:
+		m.shiftEnter = v.SupportsKeyDisambiguation()
 	case tea.WindowSizeMsg:
 		m.width, m.height = v.Width, v.Height
 		m.resizeEditor()
@@ -217,18 +329,14 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pendingSubmission == 0 {
 			m.consume()
 		}
-		if previous.role != m.state.role || previous.phase != m.state.phase {
-			m.selection = 0
+		if m.notice != "" && m.notice == m.waitNotice && m.canSubmit() {
+			m.notice = ""
 		}
+		m.updateSelection(previous)
 		if previous.role != m.state.role {
 			m.openPanel(homePanel)
 			m.prompt.Reset()
 		}
-		choices := len(m.state.candidates)
-		if m.state.phase == choosingNetwork {
-			choices = len(m.state.interfaces)
-		}
-		m.selection = min(m.selection, max(0, choices-1))
 	case diagnosticsMsg:
 		if m.console != nil {
 			if !m.logsPaused {
@@ -243,14 +351,15 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		key := v.String()
 		if key == "ctrl+c" {
-			m.interrupt()
+			m.ctrlC()
 			break
 		}
+		m.exitArmed = false
 		if m.menu {
 			m.menuKey(v)
 			break
 		}
-		if key == "/" && !m.editing && (m.panelKind != homePanel || m.state.role != config.RoleController || m.prompt.Value() == "" || m.requestBusy()) {
+		if key == "/" && !m.editing && (m.panelKind != homePanel || !m.canEdit() || m.prompt.Value() == "") {
 			m.menu = true
 			m.menuSelection = 0
 			m.command.Reset()
@@ -263,7 +372,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if key == "pgup" || key == "pgdown" {
 			step := max(1, m.height-10)
-			history := m.state.role == config.RoleController && m.panelKind == homePanel && !m.editing && m.state.phase != awaitingConsent && m.state.phase != choosingNetwork
+			history := m.state.role == config.RoleController && m.panelKind == homePanel && !m.editing && m.state.phase != awaitingConsent && m.state.phase != choosingNetwork && !m.showAgentHandoff()
 			if history {
 				_, _, _, rows := m.controllerLayout(max(0, m.height-4))
 				step = max(1, rows)
@@ -287,6 +396,10 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				m.activateCommand("help")
 			}
+			break
+		}
+		if key == "esc" && m.panelKind == homePanel && !m.editing && m.requestBusy() {
+			m.interrupt() // Esc cancels the running request, as the status line says.
 			break
 		}
 		if key == "esc" {
@@ -362,42 +475,70 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.state.phase != choosingNetwork {
 			choices = len(m.state.candidates)
 		}
-		if m.state.phase == choosingNetwork || m.state.role == config.RoleWorker && choices > 1 && !m.state.agent.Membership.Registered {
+		if m.state.phase == choosingNetwork || m.state.phase == running && m.state.role == config.RoleWorker && choices > 1 && !m.state.agent.Membership.Registered {
 			switch key {
+			case "l", "L":
+				if m.state.phase == choosingNetwork && m.state.canChooseLocal {
+					m.send(action{kind: useLocalNetwork})
+				}
 			case "up":
 				m.selection = max(0, m.selection-1)
 			case "down", "tab":
 				m.selection = min(max(0, choices-1), m.selection+1)
-			case "enter":
+			case "enter", "n", "N":
 				if m.state.phase == choosingNetwork {
+					// Enter also selects a role or submits /start. It can retry discovery, but cannot open LAN access.
+					confirmKey := "n"
+					if choices == 0 {
+						confirmKey = "enter"
+					}
+					if strings.ToLower(key) != confirmKey {
+						break
+					}
 					if choices > 1 {
 						m.send(action{kind: chooseInterface, value: m.state.interfaces[m.selection].IPv4})
 					} else {
 						m.send(action{kind: acceptNetwork})
 					}
-				} else if choices > 0 {
+				} else if key == "enter" && choices > 0 {
 					m.send(action{kind: chooseController, value: m.state.candidates[m.selection].Address})
 				}
 			}
 			break
 		}
 		if m.state.phase == awaitingConsent {
-			if key == "y" || key == "enter" {
+			if key == "y" || key == "Y" {
 				m.send(action{kind: consent})
 			}
-			if key == "n" {
-				m.send(action{kind: returnToPicker})
+			if key == "n" || key == "N" {
+				m.send(action{kind: cancelOperation})
 			}
 			break
 		}
-		if m.state.role == config.RoleController && m.canSubmit() {
+		if m.state.role == config.RoleWorker && m.state.phase == idle && !m.state.operationBusy && !v.IsRepeat {
+			switch {
+			case key == "enter" && !m.state.modelPrepared:
+				m.activateCommand("setup")
+			case key == "s" || key == "S":
+				m.activateCommand("start")
+			}
+			break
+		}
+		if m.canEdit() {
+			// Up on the first line and Down on the last line recall earlier prompts.
+			if key == "up" && m.prompt.Line() == 0 && m.recallPrompt(true) || key == "down" && m.prompt.Line() == m.prompt.LineCount()-1 && m.recallPrompt(false) {
+				break
+			}
 			if key == "enter" {
 				prompt := m.prompt.Value()
-				if strings.TrimSpace(prompt) == "" {
+				switch {
+				case strings.TrimSpace(prompt) == "":
 					m.notice = "Enter a prompt first."
-					break
-				}
-				if m.send(action{kind: submit, value: prompt}) {
+				case !m.canSubmit():
+					m.notice = m.submitWait()
+					m.waitNotice = m.notice
+				case m.send(action{kind: submit, value: prompt}):
+					m.recall, m.draft = 0, ""
 					m.pendingSubmission = m.state.submissions + 1
 					m.previousRequest = m.state.request.id
 					m.state.request = requestView{id: "pending"}
@@ -412,14 +553,14 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.notice = ""
 			}
 		} else if key == "enter" && m.state.role == config.RoleController {
-			m.notice = "Wait for a ready Agent before sending a prompt."
+			m.notice = "Wait for a ready Agent, then press Enter."
 		}
 	case tea.PasteMsg:
 		if m.menu {
 			m.updateCommand(v)
 			break
 		}
-		if m.editing || m.panelKind == homePanel && m.canSubmit() {
+		if m.editing || m.panelKind == homePanel && m.canEdit() {
 			var accepted bool
 			m.prompt, accepted = updatePrompt(m.prompt, v)
 			if !accepted {
@@ -429,10 +570,49 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	}
-	return m, nil
+	return m, m.motion()
+}
+
+func (m *screen) updateSelection(previous sessionSnapshot) {
+	if previous.role != m.state.role || previous.phase != m.state.phase {
+		m.selection = 0
+		return
+	}
+	switch m.state.phase {
+	case choosingNetwork:
+		m.selection = min(m.selection, max(0, len(m.state.interfaces)-1))
+	case running:
+		// Discovery can insert, remove, or readdress a Controller between keys.
+		if m.selection < len(previous.candidates) {
+			id := previous.candidates[m.selection].InstanceID
+			for i, candidate := range m.state.candidates {
+				if candidate.InstanceID == id {
+					m.selection = i
+					return
+				}
+			}
+		}
+		m.selection = min(m.selection, max(0, len(m.state.candidates)-1))
+	}
 }
 func (m *screen) rejectEdit() {
 	m.notice = "Input rejected. A prompt can contain at most 16 KiB of UTF-8 text."
+}
+
+// ctrlC cancels an active request. A running role exits only on a second press
+// within exitConfirmWindow, so a late press after a short answer cannot stop the
+// Controller and its application API by accident. Other states keep one press.
+func (m *screen) ctrlC() {
+	if m.requestBusy() || m.state.phase != running || m.exitArmed && m.state.now.Sub(m.exitArmedAt) < exitConfirmWindow {
+		m.exitArmed = false
+		m.interrupt()
+		return
+	}
+	m.exitArmed, m.exitArmedAt = true, m.state.now
+	m.notice = "Press Ctrl-C again to exit. Exiting stops the Controller and the application API."
+	if m.state.role == config.RoleWorker {
+		m.notice = "Press Ctrl-C again to exit. Use /stop to stop serving and keep this workspace."
+	}
 }
 func (m *screen) interrupt() {
 	if m.requestBusy() && m.state.request.cleanup == cleanupChecking {
@@ -463,7 +643,7 @@ func (m *screen) consume() {
 	if r.workerID != "" {
 		rec.worker = agentName(r.workerID)
 	}
-	rec.finish = r.finish
+	rec.finish, rec.outputTokens = r.finish, r.outputTokens
 	rec.failure = cleanText(r.failure)
 	rec.cleanup = r.cleanup
 	rec.done = r.joined && r.cleanup != cleanupChecking
@@ -534,4 +714,9 @@ func confirmsCleanup(w *meshv1.WorkerInfo, id string, canceled, started time.Tim
 	elapsed := uint64(started.Sub(canceled) / time.Millisecond)
 	return elapsed > 0 && w.HeartbeatAgeMilliseconds < elapsed
 }
-func duration(d time.Duration) string { return fmt.Sprintf("%.1f s", max(0, d.Seconds())) }
+func duration(d time.Duration) string {
+	if d < time.Second {
+		return fmt.Sprintf("%d ms", max(0, d.Milliseconds()))
+	}
+	return fmt.Sprintf("%.1f s", d.Seconds())
+}

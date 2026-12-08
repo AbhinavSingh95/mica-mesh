@@ -172,7 +172,7 @@ func TestStartLoggingFailureReapsRuntime(t *testing.T) {
 			workerAddress := workerListener.Addr().String()
 			_ = workerListener.Close()
 			cfg := filepath.Join(t.TempDir(), "config.json")
-			body, err := json.Marshal(map[string]any{"runtime_binary": runtimeBinary, "model_path": model, "backend": "cpu", "runtime_port": port, "worker_listen": workerAddress, "controller_address": "127.0.0.1:1", "model_descriptor": map[string]any{"id": "test-model", "sha256": hex.EncodeToString(digest[:]), "context_tokens": 2048}})
+			body, err := json.Marshal(map[string]any{"runtime_binary": runtimeBinary, "model_path": model, "runtime_port": port, "worker_listen": workerAddress, "controller_address": "127.0.0.1:1", "model_descriptor": map[string]any{"id": "test-model", "sha256": hex.EncodeToString(digest[:]), "context_tokens": 2048}})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -9,12 +9,153 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/charmbracelet/x/ansi"
 )
 
 func typeKeys(m *screen, text string) {
 	for _, r := range text {
 		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+}
+
+func requireAction(t *testing.T, m *screen, want action) {
+	t.Helper()
+	select {
+	case got := <-m.controls.actions:
+		if got != want {
+			t.Fatalf("action = %+v; want %+v", got, want)
+		}
+	default:
+		t.Fatalf("missing action %+v", want)
+	}
+}
+
+func TestDownloadConsentRequiresYesOrNo(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = awaitingConsent
+	for _, repeat := range []bool{false, true} {
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter, IsRepeat: repeat})
+	}
+	select {
+	case a := <-m.controls.actions:
+		t.Fatalf("Enter authorized an action at the download prompt: %+v", a)
+	default:
+	}
+	for _, key := range []string{"n", "N"} {
+		typeKeys(m, key)
+		requireAction(t, m, action{kind: cancelOperation})
+	}
+	for _, key := range []string{"y", "Y"} {
+		typeKeys(m, key)
+		requireAction(t, m, action{kind: consent})
+	}
+}
+
+func TestStoppedAgentShortcutRunsVisibleAction(t *testing.T) {
+	for _, tc := range []struct {
+		command, label string
+		key            tea.KeyPressMsg
+		prepared       bool
+		want           actionKind
+	}{
+		{"setup", "Enter Prepare files", tea.KeyPressMsg{Code: tea.KeyEnter}, false, prepareModel},
+		{"start", "S Start serving", tea.KeyPressMsg{Code: 's', Text: "s"}, true, startAgent},
+		// A returning Agent has not checked its files yet; /start checks them.
+		{"start", "S Start serving", tea.KeyPressMsg{Code: 's', Text: "s"}, false, startAgent},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+			m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+			m.state.modelPrepared = tc.prepared
+			text := ansi.Strip(m.View().Content)
+			for _, want := range []string{tc.label, "/" + tc.command, "/ Commands", "Ctrl-C", "Stopped"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("compact Agent hides %q:\n%s", want, text)
+				}
+			}
+			m.Update(tc.key)
+			m.Update(tc.key)
+			requireAction(t, m, action{kind: tc.want})
+			tc.key.IsRepeat = true
+			m.Update(tc.key)
+			if len(m.controls.actions) != 0 {
+				t.Fatal("repeat event dispatched another action")
+			}
+		})
+	}
+}
+
+func TestHeldEnterCannotAdvanceFromSetupToStart(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.mailbox = newMailbox()
+	typeKeys(m, "/setup")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireAction(t, m, action{kind: prepareModel})
+	next := m.state
+	next.modelPrepared = true
+	m.mailbox.publish(next)
+	m.Update(observationMsg{})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.controls.actions) != 0 {
+		t.Fatal("holding Enter through setup started the runtime")
+	}
+	typeKeys(m, "S")
+	requireAction(t, m, action{kind: startAgent})
+}
+
+func TestAgentShortcutsOnlyRunOnIdleHome(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.modelPrepared = true
+	for _, phase := range []flow{checking, preparing, starting, stopping, profiling, failed, running} {
+		m.state.phase = phase
+		typeKeys(m, "s")
+		if len(m.controls.actions) != 0 {
+			t.Fatalf("start shortcut ran during phase %v", phase)
+		}
+	}
+	m.state.phase = idle
+	m.state.operationBusy = true
+	typeKeys(m, "s")
+	m.state.operationBusy = false
+	m.activateCommand("help")
+	typeKeys(m, "s")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	typeKeys(m, "/s")
+	if !m.menu || m.command.Value() != "s" || len(m.controls.actions) != 0 {
+		t.Fatal("a busy screen, detail panel, or command search ran the start shortcut")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m.activateCommand("port")
+	typeKeys(m, "s")
+	if !m.editing || m.prompt.Value() != "s" || len(m.controls.actions) != 0 {
+		t.Fatal("start shortcut intercepted an edit")
+	}
+}
+
+func TestStoppedAgentIgnoresOldDiscoveryChoices(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = awaitingConsent
+	m.state.candidates = make([]discovery.Candidate, 2)
+	typeKeys(m, "y")
+	select {
+	case a := <-m.controls.actions:
+		if a.kind != consent {
+			t.Fatalf("consent dispatched discovery action: %v", a.kind)
+		}
+	default:
+		t.Fatal("old discovery choices swallowed consent")
+	}
+}
+
+func TestCommandNameTakesPriorityOverDescription(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	for _, query := range []string{"model", "mod", "start", "sta", "stop"} {
+		m.command.SetValue(query)
+		matches := m.matchingCommands()
+		if len(matches) == 0 || !strings.HasPrefix(matches[0].name, query) {
+			t.Fatalf("%q did not prioritize the command name: %v", query, matches)
+		}
 	}
 }
 
@@ -75,7 +216,7 @@ func TestHomeLeavesDetailedAddressesBehindStatus(t *testing.T) {
 	}
 	typeKeys(m, "/status")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if text = ansi.Strip(m.View().Content); !strings.Contains(text, "Runtime address") || !strings.Contains(text, "Agent listen") || !strings.Contains(text, "Host  studio-mac") {
+	if text = ansi.Strip(m.View().Content); !strings.Contains(text, "Runtime address") || !strings.Contains(text, "Agent listen") || !strings.Contains(text, "Host") || !strings.Contains(text, "studio-mac") {
 		t.Fatalf("status lost role details: %s", text)
 	}
 }
@@ -201,10 +342,21 @@ func TestLogsPauseWhileReadingAndResumeLatestOutput(t *testing.T) {
 		t.Fatalf("logs did not start at the latest output: %s", text)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
-	before := m.View().Content
+	// Compare the log rows only: the footer correctly changes to "Ctrl-C Cancel"
+	// once a request is active.
+	logRows := func() string {
+		var rows []string
+		for _, row := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+			if strings.Contains(row, "log line") || strings.Contains(row, "newest line") {
+				rows = append(rows, row)
+			}
+		}
+		return strings.Join(rows, "\n")
+	}
+	before := logRows()
 	fmt.Fprintln(m.console.Diagnostics(), "newest line")
 	m.Update(diagnosticsMsg{})
-	if m.View().Content != before {
+	if logRows() != before {
 		t.Fatal("new output moved the paused log view")
 	}
 	// Admission can arrive after a user has already opened and paused logs.
@@ -213,7 +365,7 @@ func TestLogsPauseWhileReadingAndResumeLatestOutput(t *testing.T) {
 	next.request = requestView{id: "new-request", prompt: "test prompt"}
 	m.mailbox.publish(next)
 	m.Update(observationMsg{})
-	if m.View().Content != before {
+	if logRows() != before {
 		t.Fatal("request observation moved the paused log view")
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
@@ -273,5 +425,117 @@ func TestCompactLogsKeepControlsWithInputRejection(t *testing.T) {
 	text := ansi.Strip(v.Content)
 	if !strings.Contains(text, "Input rejected.") || !strings.Contains(text, "Esc Back") || !strings.Contains(text, "Ctrl-C") || lipgloss.Height(v.Content) > 12 {
 		t.Fatalf("compact logs lost feedback or controls: %s", text)
+	}
+}
+
+func TestAgentWorkspaceCommandsAreDiscoverable(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = idle
+	for _, name := range []string{"profile", "model", "setup", "start", "stop", "cancel", "logs", "doctor", "help"} {
+		found := false
+		for _, command := range m.commands() {
+			if command.name == name {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("Agent workspace has no /%s command", name)
+		}
+	}
+	m.state.role = config.RoleController
+	for _, command := range m.commands() {
+		if command.name == "setup" || command.name == "profile" || command.name == "start" || command.name == "stop" {
+			t.Errorf("Controller exposes Agent operation /%s", command.name)
+		}
+	}
+}
+
+func TestAgentWorkspaceActionsStayExplicit(t *testing.T) {
+	for name, kind := range map[string]actionKind{"profile": profileMachine, "setup": prepareModel, "start": startAgent} {
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+		m.state.phase = idle
+		typeKeys(m, "/"+name)
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		select {
+		case action := <-m.controls.actions:
+			if action.kind != kind {
+				t.Errorf("/%s dispatched %v instead of %v", name, action.kind, kind)
+			}
+		default:
+			t.Errorf("/%s did not dispatch its explicit operation", name)
+		}
+	}
+}
+
+func TestAgentCannotSetupStartOrChangePortWhileServing(t *testing.T) {
+	for _, name := range []string{"setup", "start", "port"} {
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+		m.state.phase = running
+		typeKeys(m, "/"+name)
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if len(m.controls.actions) != 0 || m.editing || !strings.Contains(m.notice, "/stop") {
+			t.Errorf("/%s needs a clear /stop recovery without a side effect: %q", name, m.notice)
+		}
+	}
+}
+
+// A Ctrl-C pressed just after a short answer must not stop the Controller and
+// its application API. A running role exits only on a second, prompt press.
+func TestRunningRoleExitsOnSecondCtrlC(t *testing.T) {
+	ctrlC := tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+	for _, role := range []config.Role{config.RoleController, config.RoleWorker} {
+		m := readyScreen()
+		m.state.role = role
+		m.Update(ctrlC)
+		if len(m.controls.interrupt) != 0 || !strings.Contains(m.notice, "Press Ctrl-C again to exit.") {
+			t.Fatalf("role %v: first Ctrl-C exited or gave no warning: %q", role, m.notice)
+		}
+		typeKeys(m, "x")
+		m.Update(ctrlC)
+		if len(m.controls.interrupt) != 0 {
+			t.Fatalf("role %v: another key did not disarm exit", role)
+		}
+		m.state.now = m.state.now.Add(exitConfirmWindow)
+		m.Update(ctrlC)
+		if len(m.controls.interrupt) != 0 {
+			t.Fatalf("role %v: a late second press exited", role)
+		}
+		m.Update(ctrlC)
+		if len(m.controls.interrupt) != 1 {
+			t.Fatalf("role %v: second Ctrl-C did not exit", role)
+		}
+	}
+	m := readyScreen()
+	m.Update(interruptMsg{}) // SIGINT from another process exits at once.
+	if len(m.controls.interrupt) != 1 {
+		t.Fatal("SIGINT needed confirmation")
+	}
+}
+
+// Typing must not be lost while sending waits for an Agent or an answer.
+func TestControllerDraftSurvivesWhileSendingWaits(t *testing.T) {
+	m := readyScreen()
+	m.state.status = nil // No current Agent capacity.
+	typeKeys(m, "next ")
+	m.Update(tea.PasteMsg{Content: "prompt"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.prompt.Value() != "next prompt" || len(m.controls.actions) != 0 || m.notice != "Wait for a ready Agent, then press Enter." {
+		t.Fatalf("draft=%q actions=%d notice=%q", m.prompt.Value(), len(m.controls.actions), m.notice)
+	}
+	m = readyScreen()
+	m.state.request = requestView{id: "active", started: time.Now()}
+	typeKeys(m, "a/b")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.prompt.Value() != "a/b" || m.menu || len(m.controls.actions) != 0 || !strings.Contains(m.notice, "Ctrl-C to cancel") {
+		t.Fatalf("busy draft=%q menu=%v notice=%q", m.prompt.Value(), m.menu, m.notice)
+	}
+	// The hint ends with the answer; the draft stays for the next Enter.
+	m.mailbox = newMailbox()
+	next := m.state
+	next.request.joined = true
+	m.mailbox.publish(next)
+	m.Update(observationMsg{})
+	if m.notice != "" || m.prompt.Value() != "a/b" {
+		t.Fatalf("finished draft=%q notice=%q", m.prompt.Value(), m.notice)
 	}
 }

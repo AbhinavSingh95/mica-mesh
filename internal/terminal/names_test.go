@@ -26,6 +26,7 @@ func TestAgentNamesKeepIdentityAcrossViewsAndReconnects(t *testing.T) {
 		}
 	}
 	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = running
 	m.state.agent.WorkerID = a.WorkerId
 	if !strings.Contains(ansi.Strip(m.View().Content), first) {
 		t.Fatal("Agent and Controller disagree about the display name")

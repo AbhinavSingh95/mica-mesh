@@ -19,7 +19,7 @@ type timedSender struct {
 	done chan error
 }
 
-func (s *timedSender) Generate(_ *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+func (s *timedSender) Dispatch(_ *meshv1.DispatchRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
 	cancel, ok := GenerationCancel(out.Context())
 	if ok {
 		defer cancel()
@@ -51,7 +51,7 @@ func TestTransportDeadlineUnblocksRealSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { conn.Close(); server.Stop(); <-served }()
-	_, err = meshv1.NewWorkerServiceClient(conn).Generate(context.Background(), &meshv1.InferenceRequest{})
+	_, err = meshv1.NewWorkerServiceClient(conn).Dispatch(context.Background(), &meshv1.DispatchRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}

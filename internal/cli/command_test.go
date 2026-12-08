@@ -414,12 +414,12 @@ func TestVisitedAssetFlagsPreservePresence(t *testing.T) {
 			t.Fatalf("empty flag error = %v", err)
 		}
 	}
-	c, err := parse([]string{"start", "--worker", "--config", fileConfig(t, `{"backend":"metal","runtime_binary":"","model_path":""}`), "--backend", "cpu", "--runtime-binary", "/manual/server", "--model-path", "/manual/model"})
+	c, err := parse([]string{"start", "--worker", "--config", fileConfig(t, `{"runtime_binary":"","model_path":""}`), "--runtime-binary", "/manual/server", "--model-path", "/manual/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := resolveWorkerConfig(context.Background(), c)
-	if err != nil || c.assets != (config.AssetFields{RuntimeBinary: true, ModelPath: true, Backend: true}) || cfg.Backend != "cpu" || cfg.RuntimeBinary != "/manual/server" || cfg.ModelPath != "/manual/model" {
+	if err != nil || c.assets != (config.AssetFields{RuntimeBinary: true, ModelPath: true}) || cfg.RuntimeBinary != "/manual/server" || cfg.ModelPath != "/manual/model" {
 		t.Fatalf("flag overrides = %+v, %v", c, err)
 	}
 }
@@ -434,32 +434,6 @@ func TestWorkerMissingManagedFilesIsNotPrepared(t *testing.T) {
 	var unavailable *setup.ErrNotPrepared
 	if !errors.As(err, &unavailable) {
 		t.Fatalf("missing managed files error = %v", err)
-	}
-}
-
-func TestManagedLayoutFollowsExecutableLink(t *testing.T) {
-	root := t.TempDir()
-	executable := filepath.Join(root, "bundle", "bin", "mica-mesh")
-	if err := os.MkdirAll(filepath.Dir(executable), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(executable, []byte("fixture"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(root, "mica-mesh")
-	if err := os.Symlink(executable, link); err != nil {
-		t.Fatal(err)
-	}
-	layout, err := managedLayout(link, root)
-	wantRoot, wantErr := filepath.EvalSymlinks(filepath.Join(root, "bundle"))
-	if wantErr != nil {
-		t.Fatal(wantErr)
-	}
-	if err != nil || layout.ReleaseRoot != wantRoot || layout.DataRoot != filepath.Join(root, "Library", "Application Support", "Mica Mesh") {
-		t.Fatalf("layout = %+v, %v", layout, err)
-	}
-	if _, err := managedLayout(filepath.Join(root, "missing"), root); err == nil {
-		t.Fatal("accepted missing executable")
 	}
 }
 
@@ -494,17 +468,17 @@ func TestLocalDefaultsUseDistinctFixedPorts(t *testing.T) {
 }
 func TestLocalIgnoresStoredRemoteTarget(t *testing.T) {
 	for _, role := range []string{"controller", "agent"} {
-		c, err := parse([]string{role, "--local", "--config", fileConfig(t, `{"controller_address":"192.0.2.2:8000","controller_listen":"192.0.2.3:8001","worker_listen":"192.0.2.3:8002","advertise_address":"192.0.2.3","runtime_port":8081}`), "--worker-listen", "127.0.0.1:0", "--controller-listen", "127.0.0.1:0"})
+		c, err := parse([]string{role, "--local", "--config", fileConfig(t, `{"controller_address":"192.0.2.2:8000","controller_listen":"192.0.2.3:8001","worker_listen":"192.0.2.3:8002","http_listen":"192.0.2.3:8003","advertise_address":"192.0.2.3","runtime_port":8081}`), "--worker-listen", "127.0.0.1:0", "--controller-listen", "127.0.0.1:0"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.cfg.WorkerListen != "127.0.0.1:0" || c.cfg.ControllerListen != "127.0.0.1:0" || c.cfg.RuntimePort != 8081 || strings.Contains(c.cfg.ControllerAddress, "192.") || strings.Contains(c.cfg.AdvertiseAddress, "192.") {
+		if c.cfg.WorkerListen != "127.0.0.1:0" || c.cfg.ControllerListen != "127.0.0.1:0" || c.cfg.HTTPListen != "127.0.0.1:8081" || c.cfg.RuntimePort != 8081 || strings.Contains(c.cfg.ControllerAddress, "192.") || strings.Contains(c.cfg.AdvertiseAddress, "192.") {
 			t.Fatalf("config=%+v", c.cfg)
 		}
 	}
 }
 func TestLocalRejectsExplicitNonLoopbackFlags(t *testing.T) {
-	for _, flag := range []string{"controller-address", "controller-listen", "worker-listen", "advertise-address"} {
+	for _, flag := range []string{"controller-address", "controller-listen", "worker-listen", "http-listen", "advertise-address"} {
 		value := "192.0.2.1:50051"
 		if flag == "advertise-address" {
 			value = "192.0.2.1"
@@ -537,11 +511,14 @@ func (r forbiddenRoleInput) Read([]byte) (int, error) {
 func TestPlainRolesNeverPromptOrDownload(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	for _, role := range []string{"controller", "agent"} {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if role == "controller" {
+			cancel() // The Controller otherwise serves until shutdown.
+		}
 		var out, diag bytes.Buffer
-		args := []string{role, "--plain", "--local", "--config", fileConfig(t, `{}`), "--controller-listen", "127.0.0.1:0", "--worker-listen", "127.0.0.1:0"}
+		args := []string{role, "--plain", "--local", "--config", fileConfig(t, `{}`), "--controller-listen", "127.0.0.1:0", "--worker-listen", "127.0.0.1:0", "--http-listen", "127.0.0.1:0"}
 		code := Main(ctx, args, forbiddenRoleInput{t}, &out, &diag)
+		cancel()
 		if role == "controller" && code != 0 {
 			t.Fatalf("Controller requires assets: %s", diag.String())
 		}

@@ -11,12 +11,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	goruntime "runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/runtime"
+	"golang.org/x/sys/unix"
 )
 
 // Config contains command settings, with roles supplied separately by start flags.
@@ -25,10 +25,10 @@ type Config struct {
 	ControllerAddress string        `json:"controller_address"`
 	ControllerListen  string        `json:"controller_listen"`
 	WorkerListen      string        `json:"worker_listen"`
+	HTTPListen        string        `json:"http_listen"` // Controller application API.
 	AdvertiseAddress  string        `json:"advertise_address"`
 	RuntimeBinary     string        `json:"runtime_binary"`
 	ModelPath         string        `json:"model_path"`
-	Backend           string        `json:"backend"`
 	Model             string        `json:"model"`
 	RuntimePort       int           `json:"runtime_port"`
 	MaxOutputTokens   int           `json:"max_output_tokens"`
@@ -45,15 +45,11 @@ const (
 	RoleWorker     Role = 1 << 1
 )
 
-// Default returns independent defaults for the demo model and native backend.
+// Default returns independent defaults for the demo model.
 func Default() Config {
-	backend := "cpu"
-	if goruntime.GOOS == "darwin" && goruntime.GOARCH == "arm64" {
-		backend = "metal"
-	}
 	return Config{
-		ControllerListen: "0.0.0.0:50051", WorkerListen: "0.0.0.0:50052",
-		RuntimePort: 8080, Backend: backend, Model: "qwen2.5-0.5b-instruct-q4_k_m",
+		ControllerListen: "0.0.0.0:50051", WorkerListen: "0.0.0.0:50052", HTTPListen: "127.0.0.1:8081",
+		RuntimePort: 8080, Model: "qwen2.5-0.5b-instruct-q4_k_m",
 		MaxOutputTokens: 128, Timeout: 300 * time.Second,
 		ModelDescriptor: runtime.Model{
 			ID:            "qwen2.5-0.5b-instruct-q4_k_m",
@@ -63,11 +59,24 @@ func Default() Config {
 	}
 }
 
+// LocalDefaults selects the standard connection settings for a same-Mac session.
+// Explicit CLI flags can override these settings before ValidateLocal.
+func (c *Config) LocalDefaults(role Role) {
+	c.ControllerListen = "127.0.0.1:50051"
+	c.WorkerListen = "127.0.0.1:50052"
+	c.HTTPListen = "127.0.0.1:8081"
+	c.AdvertiseAddress = ""
+	c.ControllerAddress = ""
+	if role == RoleWorker {
+		c.ControllerAddress = c.ControllerListen
+	}
+}
+
 // This fixed schema needs little space; bound input before parsing to 64 KiB.
 const maxConfigBytes = 64 * 1024
 
 // AssetFields records explicit asset settings, including empty values.
-type AssetFields struct{ RuntimeBinary, ModelPath, Backend bool }
+type AssetFields struct{ RuntimeBinary, ModelPath bool }
 
 // Loaded keeps configuration values and their asset field presence.
 type Loaded struct {
@@ -80,14 +89,23 @@ type Loaded struct {
 // have been applied, so typed file values (including zero) can be overridden.
 func Load(path string, required bool) (Loaded, error) {
 	cfg := Default()
-	file, err := os.Open(path)
+	// Nonblocking open lets descriptor validation reject FIFOs without waiting
+	// for another process. Inspect the opened file to avoid a path-check race.
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		if !required && errors.Is(err, os.ErrNotExist) {
 			return Loaded{Config: cfg}, nil
 		}
 		return Loaded{}, fmt.Errorf("read configuration %q: %w", path, err)
 	}
-	data, readErr := io.ReadAll(io.LimitReader(file, maxConfigBytes+1))
+	info, readErr := file.Stat()
+	if readErr == nil && !info.Mode().IsRegular() {
+		readErr = errors.New("configuration must be a regular file; select a JSON file")
+	}
+	var data []byte
+	if readErr == nil {
+		data, readErr = io.ReadAll(io.LimitReader(file, maxConfigBytes+1))
+	}
 	if err := errors.Join(readErr, file.Close()); err != nil {
 		return Loaded{}, fmt.Errorf("read configuration %q: %w", path, err)
 	}
@@ -153,8 +171,6 @@ func scanConfig(data []byte, assets *AssetFields) error {
 					assets.RuntimeBinary = true
 				case strings.EqualFold(name, "model_path"):
 					assets.ModelPath = true
-				case strings.EqualFold(name, "backend"):
-					assets.Backend = true
 				}
 				key = false
 				continue
@@ -198,6 +214,7 @@ func validate(cfg Config, roles Role, local bool) error {
 	}{
 		{"controller_listen", cfg.ControllerListen},
 		{"worker_listen", cfg.WorkerListen},
+		{"http_listen", cfg.HTTPListen},
 	} {
 		var err error
 		if local {
@@ -234,9 +251,6 @@ func validate(cfg Config, roles Role, local bool) error {
 	}
 	if cfg.RuntimePort < 1 || cfg.RuntimePort > 65535 {
 		return errors.New("runtime_port must be between 1 and 65535")
-	}
-	if cfg.Backend != "metal" && cfg.Backend != "cpu" {
-		return errors.New("backend must be metal or cpu")
 	}
 	if cfg.Model == "" {
 		return errors.New("model must not be empty")

@@ -1,0 +1,11 @@
+# Keeps the pinned workflow actions current. Go and Bazel dependencies are
+# updated by hand with the pinned tools; see docs/development.md.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

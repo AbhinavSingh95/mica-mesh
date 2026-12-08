@@ -11,22 +11,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
 
-func fixtureBinary(arch string, metal bool) []byte {
-	cpu := uint32(macho.CpuAmd64)
-	if arch == "arm64" {
-		cpu = uint32(macho.CpuArm64)
-	}
+func fixtureBinary(cpu macho.Cpu, metal bool) []byte {
 	var b bytes.Buffer
 	ncmd, cmdsize := uint32(0), uint32(0)
 	if metal {
 		ncmd, cmdsize = 1, 152
 	}
-	_ = binary.Write(&b, binary.LittleEndian, []uint32{macho.Magic64, cpu, 0, uint32(macho.TypeExec), ncmd, cmdsize, 0, 0})
+	_ = binary.Write(&b, binary.LittleEndian, []uint32{macho.Magic64, uint32(cpu), 0, uint32(macho.TypeExec), ncmd, cmdsize, 0, 0})
 	if metal {
 		_ = binary.Write(&b, binary.LittleEndian, []uint32{uint32(macho.LoadCmdSegment64), 152})
 		var name [16]byte
@@ -50,18 +45,13 @@ func fixtureBinary(arch string, metal bool) []byte {
 func releaseFixture(t *testing.T) (string, Release) {
 	t.Helper()
 	root := t.TempDir()
-	arch := runtime.GOARCH
-	backend := "cpu"
-	if arch == "arm64" {
-		backend = "metal"
-	}
-	r := Release{Schema: 1, Version: "0.1.0", Architecture: arch, RuntimeVersion: "0.5.0", RuntimeCommit: "7fe450e19305b828c199d602c23a8337aaa1f03b", Backend: backend, TestedOS: []string{"fixture"}}
+	r := Release{Schema: 1, Version: "0.1.0", Architecture: "arm64", RuntimeVersion: "0.5.0", RuntimeCommit: "7fe450e19305b828c199d602c23a8337aaa1f03b", Backend: "metal", TestedOS: []string{"fixture"}}
 	for _, f := range []struct {
 		path, purpose string
 		data          []byte
 	}{
-		{"bin/mica-mesh", "cli", fixtureBinary(arch, false)},
-		{"runtime/" + arch + "/llama-server", "runtime", fixtureBinary(arch, backend == "metal")},
+		{"bin/mica-mesh", "cli", fixtureBinary(macho.CpuArm64, false)},
+		{"runtime/arm64/llama-server", "runtime", fixtureBinary(macho.CpuArm64, true)},
 		{"licenses/llama.cpp.txt", "license", []byte("MIT fixture")},
 		{"licenses/third-party.txt", "license", []byte("aggregate fixture")},
 	} {
@@ -102,6 +92,51 @@ func TestReleaseValid(t *testing.T) {
 		t.Fatalf("release = %+v, err = %v", got, err)
 	}
 }
+
+func TestReleaseBuildFacts(t *testing.T) {
+	root, legacy := releaseFixture(t)
+	original, err := os.ReadFile(filepath.Join(root, "release.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(original, &fields); err != nil {
+		t.Fatal(err)
+	}
+	delete(fields, "tested_os")
+	fields["schema"] = 2
+	fields["source_revision"] = strings.Repeat("a", 40)
+	fields["runtime_build_os"] = "27.0.1"
+	fields["runtime_deployment_target"] = "26.4"
+	save := func() {
+		t.Helper()
+		data, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "release.json"), data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	if _, err := LoadRelease(context.Background(), root); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"source_revision", "runtime_build_os", "runtime_deployment_target"} {
+		value := fields[key]
+		delete(fields, key)
+		save()
+		rejectRelease(t, root)
+		fields[key] = value
+	}
+	fields["tested_os"] = []string{}
+	save()
+	rejectRelease(t, root)
+	fields["schema"] = 1
+	fields["tested_os"] = legacy.TestedOS
+	save()
+	rejectRelease(t, root)
+}
 func TestReleaseRejectsEscapingPath(t *testing.T) {
 	for _, path := range []string{"../outside", "/outside", "runtime/../outside", "runtime//file", "./file", "runtime/./file", "runtime\\file"} {
 		t.Run(path, func(t *testing.T) {
@@ -113,7 +148,7 @@ func TestReleaseRejectsEscapingPath(t *testing.T) {
 	}
 }
 func TestReleaseRejectsLinks(t *testing.T) {
-	for _, target := range []string{"release.json", "runtime", "runtime/" + runtime.GOARCH + "/llama-server"} {
+	for _, target := range []string{"release.json", "runtime", "runtime/arm64/llama-server"} {
 		t.Run(target, func(t *testing.T) {
 			root, _ := releaseFixture(t)
 			p := filepath.Join(root, target)
@@ -199,20 +234,18 @@ func TestReleaseRequiresCompleteRuntime(t *testing.T) {
 		}
 		rejectRelease(t, root)
 	})
-	if runtime.GOARCH == "arm64" {
-		t.Run("missing embedded metal", func(t *testing.T) {
-			root, r := releaseFixture(t)
-			data := fixtureBinary("arm64", false)
-			if err := os.WriteFile(filepath.Join(root, r.Files[1].Path), data, 0755); err != nil {
-				t.Fatal(err)
-			}
-			r.Files[1].SizeBytes = int64(len(data))
-			sum := sha256.Sum256(data)
-			r.Files[1].SHA256 = fmt.Sprintf("%x", sum)
-			writeRelease(t, root, r)
-			rejectRelease(t, root)
-		})
-	}
+	t.Run("missing embedded metal", func(t *testing.T) {
+		root, r := releaseFixture(t)
+		data := fixtureBinary(macho.CpuArm64, false)
+		if err := os.WriteFile(filepath.Join(root, r.Files[1].Path), data, 0755); err != nil {
+			t.Fatal(err)
+		}
+		r.Files[1].SizeBytes = int64(len(data))
+		sum := sha256.Sum256(data)
+		r.Files[1].SHA256 = fmt.Sprintf("%x", sum)
+		writeRelease(t, root, r)
+		rejectRelease(t, root)
+	})
 }
 func TestReleaseArchitectureMismatch(t *testing.T) {
 	root, r := releaseFixture(t)
@@ -220,11 +253,7 @@ func TestReleaseArchitectureMismatch(t *testing.T) {
 	writeRelease(t, root, r)
 	rejectRelease(t, root)
 	root, r = releaseFixture(t)
-	other := "arm64"
-	if runtime.GOARCH == "arm64" {
-		other = "amd64"
-	}
-	data := fixtureBinary(other, false)
+	data := fixtureBinary(macho.CpuAmd64, false)
 	sum := sha256.Sum256(data)
 	r.Files[0].SHA256 = fmt.Sprintf("%x", sum)
 	r.Files[0].SizeBytes = int64(len(data))
@@ -236,7 +265,7 @@ func TestReleaseArchitectureMismatch(t *testing.T) {
 }
 func TestReleaseChecksIdentity(t *testing.T) {
 	for _, edit := range []func(*Release){
-		func(r *Release) { r.RuntimeVersion = "0.5.1" }, func(r *Release) { r.RuntimeCommit = strings.Repeat("0", 40) }, func(r *Release) { r.Backend = "other" }, func(r *Release) { r.Schema = 2 }, func(r *Release) { r.Version = "../outside" }, func(r *Release) { r.TestedOS = nil },
+		func(r *Release) { r.RuntimeVersion = "0.5.1" }, func(r *Release) { r.RuntimeCommit = strings.Repeat("0", 40) }, func(r *Release) { r.Backend = "other" }, func(r *Release) { r.Schema = 3 }, func(r *Release) { r.Version = "../outside" }, func(r *Release) { r.TestedOS = nil },
 		func(r *Release) { r.Files[1].SHA256 = strings.Repeat("0", 64) }, func(r *Release) { r.Files[1].SizeBytes++ }, func(r *Release) { r.Files[1].Purpose = "license" },
 	} {
 		root, r := releaseFixture(t)
@@ -259,7 +288,7 @@ func TestReleaseRejectsExternalDependencies(t *testing.T) {
 	for _, command := range []uint32{0xc, 0x80000018, 0x8000001f, 0x80000023, 0x20, 0x8000001c} {
 		t.Run(fmt.Sprintf("command%x", command), func(t *testing.T) {
 			root, r := releaseFixture(t)
-			data := fixtureBinary(runtime.GOARCH, false)
+			data := fixtureBinary(macho.CpuArm64, false)
 			name := []byte("/opt/homebrew/lib/unsafe.dylib\x00")
 			fixed := 24
 			if command == 0x8000001c {
@@ -288,7 +317,7 @@ func TestReleaseRejectsExternalDependencies(t *testing.T) {
 
 func TestReleaseRejectsMalformedSymbolTable(t *testing.T) {
 	root, r := releaseFixture(t)
-	data := fixtureBinary(runtime.GOARCH, false)
+	data := fixtureBinary(macho.CpuArm64, false)
 	binary.LittleEndian.PutUint32(data[16:20], 1)
 	binary.LittleEndian.PutUint32(data[20:24], 24)
 	load := make([]byte, 24)

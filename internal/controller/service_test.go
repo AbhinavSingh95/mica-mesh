@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func idleReport() *meshv1.WorkerReport {
 	return &meshv1.WorkerReport{RuntimeState: meshv1.RuntimeState_RUNTIME_STATE_READY}
 }
 func inference() *meshv1.InferenceRequest {
-	return &meshv1.InferenceRequest{RequestId: serviceID(101), ModelId: "configured-model", Prompt: "hello", MaxOutputTokens: 128}
+	return &meshv1.InferenceRequest{RequestId: serviceID(101), ModelId: "configured-model", Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "hello"}}, MaxOutputTokens: 128}
 }
 func started(req *meshv1.InferenceRequest) *meshv1.InferenceEvent {
 	return &meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: req.RequestId, WorkerId: serviceID(1), WorkerHostname: "worker", ModelId: req.ModelId}}}
@@ -71,8 +72,9 @@ func (w *rpcWorker) Health(ctx context.Context, _ *meshv1.HealthRequest) (*meshv
 	}
 	return &meshv1.HealthResponse{WorkerId: serviceID(1), Report: idleReport()}, nil
 }
-func (w *rpcWorker) Generate(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+func (w *rpcWorker) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
 	w.calls.Add(1)
+	req := dispatch.Request
 	if w.generate != nil {
 		return w.generate(req, out)
 	}
@@ -114,7 +116,7 @@ func fixture(t *testing.T, w *rpcWorker) (*Service, *meshv1.RegisterWorkerReques
 		}
 	})
 	conn, _ := serverConn(t, func(s *grpc.Server) { meshv1.RegisterControllerServiceServer(s, svc) })
-	registration := &meshv1.RegisterWorkerRequest{WorkerId: serviceID(1), Endpoint: endpoint, ProtocolMajor: 1, Hardware: &meshv1.HardwareInfo{Hostname: "worker"}, Model: &meshv1.ModelDescriptor{Id: m.ID, Sha256: m.SHA256, ContextTokens: 4096}, Capacity: 1, Report: idleReport()}
+	registration := &meshv1.RegisterWorkerRequest{WorkerId: serviceID(1), Endpoint: endpoint, ProtocolMajor: protocol.Major, Hardware: &meshv1.HardwareInfo{Hostname: "worker"}, Model: &meshv1.ModelDescriptor{Id: m.ID, Sha256: m.SHA256, ContextTokens: 4096}, Capacity: 1, Report: idleReport()}
 	return svc, registration, meshv1.NewControllerServiceClient(conn)
 }
 func registerReady(t *testing.T, s *Service, r *meshv1.RegisterWorkerRequest) {
@@ -302,6 +304,33 @@ func TestNoRedispatchAfterGenerate(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatchToMajorOneEndpoint(t *testing.T) {
+	var legacyCalls atomic.Int32
+	_, endpoint := serverConn(t, func(g *grpc.Server) {
+		// Expose Health and the original, unbound Generate method at this address.
+		// Health can succeed, but this endpoint cannot verify a dispatch target.
+		legacy := meshv1.WorkerService_ServiceDesc
+		legacy.Streams = []grpc.StreamDesc{{StreamName: "Generate", ServerStreams: true, Handler: func(any, grpc.ServerStream) error {
+			legacyCalls.Add(1)
+			return nil
+		}}}
+		g.RegisterService(&legacy, &rpcWorker{})
+	})
+	s, r, c := fixture(t, &rpcWorker{})
+	r.Endpoint = endpoint
+	registerReady(t, s, r)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	events, err := receive(t, callInference(t, c, ctx))
+	wantCode(t, err, codes.Unavailable)
+	if !strings.Contains(err.Error(), "matching releases") {
+		t.Errorf("missing recovery action for an incompatible Agent: %v", err)
+	}
+	if legacyCalls.Load() != 0 || len(events) != 0 {
+		t.Fatalf("legacy generation calls=%d, events=%v", legacyCalls.Load(), events)
+	}
+}
 func TestCompletedRequiresUpstreamFinalOK(t *testing.T) {
 	w := &rpcWorker{generate: func(r *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
 		out.Send(started(r))
@@ -453,6 +482,10 @@ func TestStaleProbeDuringConcurrentRequest(t *testing.T) {
 
 func TestProxyRejectsMalformedWorkerStreams(t *testing.T) {
 	negative := int64(-1)
+	emptyHost, longHost, invalidHost := started(inference()), started(inference()), started(inference())
+	emptyHost.GetStarted().WorkerHostname = ""
+	longHost.GetStarted().WorkerHostname = strings.Repeat("x", 1025)
+	invalidHost.GetStarted().WorkerHostname = "\xff"
 	cases := []struct {
 		name   string
 		events []*meshv1.InferenceEvent
@@ -460,11 +493,16 @@ func TestProxyRejectsMalformedWorkerStreams(t *testing.T) {
 		{"delta before Started", []*meshv1.InferenceEvent{delta("text")}},
 		{"completion before Started", []*meshv1.InferenceEvent{completed()}},
 		{"duplicate Started", []*meshv1.InferenceEvent{started(inference()), started(inference())}},
-		{"wrong worker identity", []*meshv1.InferenceEvent{{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: inference().RequestId, WorkerId: serviceID(2), ModelId: inference().ModelId}}}}},
-		{"wrong request identity", []*meshv1.InferenceEvent{{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: serviceID(102), WorkerId: serviceID(1), ModelId: inference().ModelId}}}}},
-		{"wrong model", []*meshv1.InferenceEvent{{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: inference().RequestId, WorkerId: serviceID(1), ModelId: "other"}}}}},
+		{"empty hostname", []*meshv1.InferenceEvent{emptyHost, completed()}},
+		{"oversized hostname", []*meshv1.InferenceEvent{longHost, completed()}},
+		{"invalid UTF-8 hostname", []*meshv1.InferenceEvent{invalidHost, completed()}},
+		{"empty delta", []*meshv1.InferenceEvent{started(inference()), delta(""), completed()}},
+		{"invalid UTF-8 delta", []*meshv1.InferenceEvent{started(inference()), delta("\xff"), completed()}},
+		{"wrong worker identity", []*meshv1.InferenceEvent{{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: inference().RequestId, WorkerId: serviceID(2), WorkerHostname: "worker", ModelId: inference().ModelId}}}}},
+		{"wrong request identity", []*meshv1.InferenceEvent{{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: serviceID(102), WorkerId: serviceID(1), WorkerHostname: "worker", ModelId: inference().ModelId}}}}},
+		{"wrong model", []*meshv1.InferenceEvent{{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: inference().RequestId, WorkerId: serviceID(1), WorkerHostname: "worker", ModelId: "other"}}}}},
 		{"absent payload", []*meshv1.InferenceEvent{{}}},
-		{"oversized delta", []*meshv1.InferenceEvent{started(inference()), delta(strings.Repeat("x", 4097))}},
+		{"oversized delta", []*meshv1.InferenceEvent{started(inference()), delta(strings.Repeat("x", 4097)), completed()}},
 		{"unknown finish reason", []*meshv1.InferenceEvent{started(inference()), {Payload: &meshv1.InferenceEvent_Completed{Completed: &meshv1.Completed{FinishReason: "other"}}}}},
 		{"negative usage", []*meshv1.InferenceEvent{started(inference()), {Payload: &meshv1.InferenceEvent_Completed{Completed: &meshv1.Completed{FinishReason: "stop", InputTokens: &negative}}}}},
 		{"duplicate completion", []*meshv1.InferenceEvent{started(inference()), completed(), completed()}},
@@ -496,6 +534,23 @@ func TestProxyRejectsMalformedWorkerStreams(t *testing.T) {
 		})
 	}
 }
+
+// Applications receive this message. It names the limit and the recovery step,
+// and it does not pass on the Agent's own text.
+func TestProxyNamesContextLimit(t *testing.T) {
+	w := &rpcWorker{generate: func(*meshv1.InferenceRequest, grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+		return status.Error(codes.InvalidArgument, "runtime detail")
+	}}
+	s, r, c := fixture(t, w)
+	registerReady(t, s, r)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := receive(t, callInference(t, c, ctx))
+	wantCode(t, err, codes.InvalidArgument)
+	if message := status.Convert(err).Message(); !strings.Contains(message, "model context on the Agent") || !strings.Contains(message, "lower the output limit") || strings.Contains(message, "runtime detail") {
+		t.Fatalf("message=%q", message)
+	}
+}
 func TestProxyInputStatuses(t *testing.T) {
 	s, r, c := fixture(t, &rpcWorker{})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -507,8 +562,8 @@ func TestProxyInputStatuses(t *testing.T) {
 	}{
 		{"empty cluster", func(*meshv1.InferenceRequest) {}, codes.Unavailable},
 		{"unknown model", func(r *meshv1.InferenceRequest) { r.ModelId = "other" }, codes.NotFound},
-		{"empty prompt", func(r *meshv1.InferenceRequest) { r.Prompt = "" }, codes.InvalidArgument},
-		{"large prompt", func(r *meshv1.InferenceRequest) { r.Prompt = strings.Repeat("x", 16*1024+1) }, codes.InvalidArgument},
+		{"empty prompt", func(r *meshv1.InferenceRequest) { r.Messages[0].Content = "" }, codes.InvalidArgument},
+		{"large prompt", func(r *meshv1.InferenceRequest) { r.Messages[0].Content = strings.Repeat("x", 16*1024+1) }, codes.InvalidArgument},
 		{"UUID", func(r *meshv1.InferenceRequest) { r.RequestId = "bad" }, codes.InvalidArgument},
 		{"output limit", func(r *meshv1.InferenceRequest) { r.MaxOutputTokens = 513 }, codes.InvalidArgument},
 	} {
@@ -525,7 +580,7 @@ func TestProxyInputStatuses(t *testing.T) {
 	}
 	registerReady(t, s, r)
 	req := inference()
-	req.Prompt = strings.Repeat("x", 16*1024)
+	req.Messages[0].Content = strings.Repeat("x", 16*1024)
 	call, err := c.RunInference(ctx, req)
 	if err != nil {
 		t.Fatal(err)
@@ -952,5 +1007,130 @@ func TestDeletedMembershipPrunesPendingProbes(t *testing.T) {
 	s.mu.Unlock()
 	if queued != 0 || pending != 0 {
 		t.Fatalf("deleted workers retained queued probes: %d/%d", queued, pending)
+	}
+}
+
+// stalledWorkerListener interrupts an established connection and withholds the
+// next HTTP/2 handshake. Later sockets reach the same healthy worker immediately.
+type stalledWorkerListener struct {
+	net.Listener
+	mu       sync.Mutex
+	active   []net.Conn
+	holdNext bool
+	held     chan struct{}
+}
+
+func (l *stalledWorkerListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		l.mu.Lock()
+		l.active = append(l.active, conn)
+		hold := l.holdNext
+		l.holdNext = false
+		l.mu.Unlock()
+		if hold {
+			close(l.held)
+			continue
+		}
+		return conn, nil
+	}
+}
+
+func (l *stalledWorkerListener) interrupt() {
+	l.mu.Lock()
+	l.holdNext = true
+	active := l.active
+	l.active = nil
+	l.mu.Unlock()
+	for _, conn := range active {
+		_ = conn.Close()
+	}
+}
+
+func TestReverseProbeRecoversFromStalledHandshake(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := &stalledWorkerListener{Listener: listener, held: make(chan struct{})}
+	w := &rpcWorker{}
+	server := grpc.NewServer(protocol.GenerationServerOption())
+	meshv1.RegisterWorkerServiceServer(server, w)
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(gate) }()
+	t.Cleanup(func() {
+		server.Stop()
+		await(t, served)
+		// The withheld socket never reaches grpc.Server, so this fixture owns it.
+		gate.mu.Lock()
+		active := gate.active
+		gate.active = nil
+		gate.mu.Unlock()
+		for _, conn := range active {
+			_ = conn.Close()
+		}
+	})
+	model := serviceModel()
+	s := New(serviceID(50), NewRegistry(model))
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	registration := &meshv1.RegisterWorkerRequest{WorkerId: serviceID(1), Endpoint: gate.Addr().String(), ProtocolMajor: protocol.Major,
+		Hardware: &meshv1.HardwareInfo{Hostname: "worker"}, Model: &meshv1.ModelDescriptor{Id: model.ID, Sha256: model.SHA256, ContextTokens: 4096}, Capacity: 1, Report: idleReport()}
+	registerReady(t, s, registration)
+	connection, err := s.acquireConnection(registration.WorkerId, registration.Endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.releaseConnection(connection)
+	state := connection.conn.GetState()
+	gate.interrupt()
+	disconnected, stopWaiting := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stopWaiting()
+	if !connection.conn.WaitForStateChange(disconnected, state) {
+		t.Fatal("reverse channel did not observe the interrupted socket")
+	}
+	// This probe starts the retained channel's reconnect. Its one-second RPC
+	// deadline must not leave an independent twenty-second handshake in progress.
+	s.probeWorker(registration.WorkerId)
+	await(t, gate.held)
+	if got := s.registry.Snapshot(time.Now())[0].State; got != meshv1.WorkerState_WORKER_STATE_UNHEALTHY {
+		t.Fatalf("failed reverse probe left worker state %v", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("healthy worker stayed unavailable behind a stalled reverse handshake")
+		case <-ticker.C:
+			if _, err := s.Heartbeat(ctx, &meshv1.HeartbeatRequest{WorkerId: registration.WorkerId, Report: idleReport()}); err != nil {
+				t.Fatal(err)
+			}
+			// Drive the same bounded reverse probe that Heartbeat queues, without
+			// waiting for an unobservable background queue phase.
+			s.probeWorker(registration.WorkerId)
+			rows := s.registry.Snapshot(time.Now())
+			if len(rows) != 1 || rows[0].WorkerId != registration.WorkerId {
+				t.Fatalf("recovery changed worker membership: %v", rows)
+			}
+			if rows[0].State == meshv1.WorkerState_WORKER_STATE_READY {
+				reservation, err := s.registry.Reserve(model.ID, inference().RequestId, time.Now())
+				if err != nil {
+					t.Fatalf("recovered worker was not eligible: %v", err)
+				}
+				if !s.registry.Release(reservation) {
+					t.Fatal("could not release recovered worker reservation")
+				}
+				return
+			}
+		}
 	}
 }

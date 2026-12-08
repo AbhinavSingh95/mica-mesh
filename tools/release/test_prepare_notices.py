@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from tools.release.capture_notice_inputs import capture_links, capture_modules, module_patches
 from tools.release.prepare_notices import prepare_notices
 
 
@@ -100,6 +101,42 @@ class NoticeTests(unittest.TestCase):
         )
         self.assertEqual(set(index['binaries']), {'cli', 'helper'})
         self.assertNotIn('func F()', text)
+
+    def test_archived_sources_resolve_relative_to_manifest(self):
+        self.config.update({'project_root': 'project', 'sdk_root': 'sdk',
+                            'link_params': {'cli': 'link.params', 'helper': 'link.params'},
+                            'metadata_inputs': {'uuid.metadata.json': 'metadata.json'},
+                            'modules': [{'root': 'module', 'metadata': 'metadata.json'}]})
+        self.call()
+        self.assertIn('full original module notice', (self.output / 'notices.txt').read_text())
+
+    def test_capture_uses_current_link_actions_and_resolved_sources(self):
+        self.output.mkdir()
+        external = self.root / 'external'
+        external.mkdir()
+        self.source.rename(external / 'uuid')
+        self.purl.write_text(json.dumps({'purl': 'pkg:golang/github.com/google/uuid@v1.6.0',
+                                         'label': '@@uuid//:package_metadata'}))
+        graph = {'targets': [], 'actions': []}
+        for label, filename in [('//cmd/mica-mesh:mica-mesh', 'cli'),
+                                ('//tools/release/installer:installer', 'helper')]:
+            graph['targets'].append({'id': filename, 'label': label})
+            args = ['-o', filename, '-sdk', 'sdk', '-package_metadata',
+                    'github.com/google/uuid=metadata.json']
+            graph['actions'].append({'targetId': filename, 'mnemonic': 'GoLink', 'arguments': args})
+        links, paths, sdk = capture_links(graph, self.root, self.root, self.output)
+        self.assertEqual(sdk, self.sdk)
+        self.assertIn('github.com/google/uuid=metadata.json', (self.output / links['helper']).read_text())
+        self.assertEqual((self.output / 'mica-mesh').read_bytes(), self.cli.read_bytes())
+        self.assertEqual((self.output / 'installer').read_bytes(), self.helper.read_bytes())
+        patches = module_patches('go_deps.module_override(path="github.com/google/uuid", '
+                                 'patches=["//third_party/patches:fixture.patch"])')
+        metadata, modules = capture_modules(paths, self.root, self.root, self.output, patches)
+        self.assertEqual((self.output / metadata['metadata.json']).read_bytes(), self.purl.read_bytes())
+        self.assertEqual(len(modules), 1)
+        self.assertEqual(modules[0]['patches'], ['project/third_party/patches/fixture.patch'])
+        self.assertEqual((self.output / modules[0]['root'] / 'LICENSE').read_text(),
+                         'full original module notice\n')
 
     def test_missing_notice_version_mismatch_and_uncovered_helper_fail(self):
         for failure in ('empty', 'version', 'helper'):

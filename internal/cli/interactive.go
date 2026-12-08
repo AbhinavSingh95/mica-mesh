@@ -8,6 +8,7 @@ import (
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	"github.com/AbhinavSingh95/mica-mesh/internal/terminal"
 )
 
@@ -29,7 +30,7 @@ func guidedOptions(args []string) (terminal.Options, error) {
 	if err != nil {
 		return terminal.Options{}, err
 	}
-	options := terminal.Options{Config: config.Default(), Network: app.LAN}
+	options := terminal.Options{Config: config.Default(), Network: app.LAN, Version: setup.InstalledVersion()}
 	if len(args) == 0 || args[0] == "ui" && len(args) == 1 {
 		home, err := os.UserHomeDir()
 		if err != nil {

@@ -54,6 +54,7 @@ go_test(
         "lifetime_darwin_test.go",
         "main_test.go",
         "managed_guided_darwin_test.go",
+        "mixed_assets_darwin_test.go",
         "output_test.go",
         "plain_signal_darwin_test.go",
         "roles_darwin_test.go",

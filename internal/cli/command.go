@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -33,18 +35,18 @@ type command struct {
 
 func parse(args []string) (command, error) {
 	c := command{name: args[0]}
-	if c.name != "controller" && c.name != "agent" && c.name != "start" && c.name != "status" && c.name != "run" && c.name != "setup" && c.name != "doctor" {
-		return c, fmt.Errorf("unknown command %q; use --help for usage", c.name)
+	if !slices.Contains([]string{"controller", "agent", "start", "status", "run", "setup", "doctor"}, c.name) {
+		return c, unknownCommand(c.name)
 	}
 	f := flag.NewFlagSet(c.name, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	if c.name == "setup" {
 		f.BoolVar(&c.yes, "yes", false, "prepare files without asking")
 		if err := f.Parse(args[1:]); err != nil {
-			return c, err
+			return c, fmt.Errorf("%w; see mica-mesh setup --help", err)
 		}
 		if f.NArg() != 0 {
-			return c, errors.New("unexpected positional arguments")
+			return c, fmt.Errorf("unexpected argument %q; see mica-mesh setup --help", f.Arg(0))
 		}
 		return c, nil
 	}
@@ -56,10 +58,10 @@ func parse(args []string) (command, error) {
 	f.StringVar(&values.ControllerAddress, "controller-address", values.ControllerAddress, "controller HOST:PORT")
 	f.StringVar(&values.ControllerListen, "controller-listen", values.ControllerListen, "controller bind address")
 	f.StringVar(&values.WorkerListen, "worker-listen", values.WorkerListen, "worker bind address")
+	f.StringVar(&values.HTTPListen, "http-listen", values.HTTPListen, "Controller application API address")
 	f.StringVar(&values.AdvertiseAddress, "advertise-address", values.AdvertiseAddress, "local IPv4 address")
 	f.StringVar(&values.RuntimeBinary, "runtime-binary", values.RuntimeBinary, "absolute llama-server path")
 	f.StringVar(&values.ModelPath, "model-path", values.ModelPath, "absolute GGUF path")
-	f.StringVar(&values.Backend, "backend", values.Backend, "cpu or metal")
 	f.StringVar(&values.Model, "model", values.Model, "model ID")
 	f.IntVar(&values.RuntimePort, "runtime-port", values.RuntimePort, "loopback runtime port")
 	f.IntVar(&values.MaxOutputTokens, "max-output-tokens", values.MaxOutputTokens, "output limit")
@@ -80,7 +82,7 @@ func parse(args []string) (command, error) {
 		f.BoolVar(&workerRole, "worker", false, "worker role")
 	}
 	if err := f.Parse(args[1:]); err != nil {
-		return c, err
+		return c, fmt.Errorf("%w; see mica-mesh %s --help", err, c.name)
 	}
 	if c.name == "doctor" {
 		c.doctorRole = doctor.Role(doctorRole)
@@ -97,7 +99,7 @@ func parse(args []string) (command, error) {
 		}
 		c.prompt = f.Arg(0)
 	} else if f.NArg() != 0 {
-		return c, errors.New("unexpected positional arguments")
+		return c, fmt.Errorf("unexpected argument %q; see mica-mesh %s --help", f.Arg(0), c.name)
 	}
 	if controllerRole {
 		c.roles |= config.RoleController
@@ -127,13 +129,7 @@ func parse(args []string) (command, error) {
 	}
 	cfg := loaded.Config
 	if c.local {
-		cfg.ControllerListen = "127.0.0.1:50051"
-		cfg.WorkerListen = "127.0.0.1:50052"
-		cfg.AdvertiseAddress = ""
-		cfg.ControllerAddress = ""
-		if c.roles == config.RoleWorker {
-			cfg.ControllerAddress = "127.0.0.1:50051"
-		}
+		cfg.LocalDefaults(c.roles)
 	}
 	controllerTargetVisited := false
 	f.Visit(func(v *flag.Flag) {
@@ -145,6 +141,8 @@ func parse(args []string) (command, error) {
 			cfg.ControllerListen = values.ControllerListen
 		case "worker-listen":
 			cfg.WorkerListen = values.WorkerListen
+		case "http-listen":
+			cfg.HTTPListen = values.HTTPListen
 		case "advertise-address":
 			cfg.AdvertiseAddress = values.AdvertiseAddress
 		case "runtime-binary":
@@ -153,9 +151,6 @@ func parse(args []string) (command, error) {
 		case "model-path":
 			loaded.Assets.ModelPath = true
 			cfg.ModelPath = values.ModelPath
-		case "backend":
-			loaded.Assets.Backend = true
-			cfg.Backend = values.Backend
 		case "model":
 			cfg.Model = values.Model
 		case "runtime-port":
@@ -196,35 +191,69 @@ func resolveWorkerConfig(ctx context.Context, c command) (config.Config, error) 
 		c.assets.ModelPath && !filepath.IsAbs(c.cfg.ModelPath) {
 		return c.cfg, c.validate(c.cfg, c.roles)
 	}
-	executable, err := os.Executable()
+	layout, err := (setup.Layout{}).Resolve(!c.assets.ModelPath)
 	if err != nil {
-		return c.cfg, &setup.ErrNotPrepared{Cause: fmt.Errorf("find installed executable: %w", err)}
+		return c.cfg, err // Each Resolve error names its own recovery step.
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return c.cfg, &setup.ErrNotPrepared{Cause: fmt.Errorf("find managed data home: %w", err)}
-	}
-	layout, err := managedLayout(executable, home)
-	if err != nil {
-		return c.cfg, &setup.ErrNotPrepared{Cause: err}
-	}
-	cfg, err := setup.ResolveManaged(ctx, c.cfg, c.assets, layout)
+	cfg, _, err := setup.ResolveManaged(ctx, c.cfg, c.assets, layout)
 	if err != nil {
 		return cfg, err
 	}
 	return cfg, c.validate(cfg, c.roles)
 }
 
-// managedLayout resolves the installed CLI link before selecting its bundle.
-func managedLayout(executable, home string) (setup.Layout, error) {
-	resolved, err := filepath.EvalSymlinks(executable)
-	if err != nil {
-		return setup.Layout{}, fmt.Errorf("resolve installed CLI path: %w; reinstall the native package", err)
+// unknownCommand suggests the nearest command when the name looks like a typo.
+func unknownCommand(name string) error {
+	best, distance := "", 3 // Suggest only one or two edits away.
+	for _, known := range []string{"controller", "agent", "setup", "doctor", "start", "status", "run", "version"} {
+		if d := editDistance(name, known); d < distance {
+			best, distance = known, d
+		}
 	}
-	return setup.Layout{
-		ReleaseRoot: filepath.Dir(filepath.Dir(resolved)),
-		DataRoot:    filepath.Join(home, "Library", "Application Support", "Mica Mesh"),
-	}, nil
+	if best != "" {
+		return fmt.Errorf("unknown command %q; did you mean %q? Use --help for usage", name, best)
+	}
+	return fmt.Errorf("unknown command %q; use --help for usage", name)
+}
+
+// editDistance counts single-byte insertions, deletions, substitutions and
+// swaps of adjacent bytes, so "stauts" is one edit from "status".
+func editDistance(a, b string) int {
+	d := make([][]int, len(a)+1)
+	for i := range d {
+		d[i] = make([]int, len(b)+1)
+		d[i][0] = i
+	}
+	for j := range d[0] {
+		d[0][j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			d[i][j] = min(d[i-1][j]+1, d[i][j-1]+1, d[i-1][j-1]+cost)
+			if i > 1 && j > 1 && a[i-1] == b[j-2] && a[i-2] == b[j-1] {
+				d[i][j] = min(d[i][j], d[i-2][j-2]+1)
+			}
+		}
+	}
+	return d[len(a)][len(b)]
+}
+
+// explainController adds a recovery step when no Controller answered. Errors
+// that the Controller sent keep their own text.
+func explainController(err error) error {
+	var unreachable *client.UnreachableError
+	if !errors.As(err, &unreachable) {
+		return err
+	}
+	next := "Check that the Controller runs, or set --controller-address HOST:PORT"
+	if host, _, splitErr := net.SplitHostPort(unreachable.Address); splitErr == nil && !net.ParseIP(host).IsLoopback() {
+		next += ". On another Mac, check the LAN and allow Local Network access for this terminal app"
+	}
+	return fmt.Errorf("%w. %s", err, next)
 }
 
 func resolveController(address string) func(context.Context) (string, error) {
@@ -244,12 +273,13 @@ func runInference(ctx context.Context, cfg config.Config, prompt string, stdout,
 	defer func() {
 		cancel()
 		release()
+		err = explainController(err)
 		if err != nil {
 			finalDiagnostic(ctx, stderr, "request_id=%s time_to_first_text=%s duration=%s error=%v\n", id, firstText, time.Since(begin), err)
 		}
 	}()
-	req := &meshv1.InferenceRequest{RequestId: id, ModelId: cfg.Model, Prompt: prompt, MaxOutputTokens: int32(cfg.MaxOutputTokens)}
-	if err := protocol.ValidateRequest(req, cfg.Model); err != nil {
+	req := client.PromptRequest(id, cfg.Model, prompt, cfg.MaxOutputTokens)
+	if _, err := protocol.ValidateRequest(req, cfg.Model); err != nil {
 		return err
 	}
 	target, err := resolve(ctx)
@@ -261,7 +291,7 @@ func runInference(ctx context.Context, cfg config.Config, prompt string, stdout,
 		return err
 	}
 	defer func() { err = errors.Join(err, mesh.Close()) }()
-	var finishReason string
+	var finishReason, tokens string
 	if err := mesh.Generate(ctx, req, func(event *meshv1.InferenceEvent) error {
 		switch p := event.Payload.(type) {
 		case *meshv1.InferenceEvent_Started:
@@ -284,12 +314,15 @@ func runInference(ctx context.Context, cfg config.Config, prompt string, stdout,
 		case *meshv1.InferenceEvent_Completed:
 			// Keep only the value needed after final transport success.
 			finishReason = p.Completed.FinishReason
+			if n := p.Completed.OutputTokens; n != nil {
+				tokens = fmt.Sprintf(" output_tokens=%d", *n)
+			}
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(stderr, "request_id=%s time_to_first_text=%s duration=%s finish_reason=%s\n", id, firstText, time.Since(begin), finishReason); err != nil {
+	if _, err := fmt.Fprintf(stderr, "request_id=%s time_to_first_text=%s duration=%s finish_reason=%s%s\n", id, firstText, time.Since(begin), finishReason, tokens); err != nil {
 		return fmt.Errorf("write completion diagnostics: %w", err)
 	}
 	return nil
@@ -363,7 +396,7 @@ func clusterStatusWithResolver(ctx context.Context, stdout io.Writer, resolve fu
 		default:
 			state = meshv1.WorkerState_WORKER_STATE_UNAVAILABLE
 		}
-		if _, err := fmt.Fprintf(stdout, "worker_id=%q %s endpoint=%q state=%s runtime_state=%s active=%t active_request_id=%q reserved_request_id=%q capacity=%d model_id=%q backend=%q runtime_version=%q heartbeat_age_ms=%d error=%q\n", row.GetWorkerId(), hardwareStatus(row.GetHardware()), row.GetEndpoint(), state, row.GetReport().GetRuntimeState(), row.GetReport().GetActive(), row.GetReport().GetActiveRequestId(), row.GetReservedRequestId(), row.GetCapacity(), row.GetModel().GetId(), row.GetBackend(), row.GetRuntimeVersion(), row.GetHeartbeatAgeMilliseconds(), row.GetLastError()); err != nil {
+		if _, err := fmt.Fprintf(stdout, "worker_id=%q %s endpoint=%q state=%s runtime_state=%s active=%t active_request_id=%q reserved_request_id=%q capacity=%d model_id=%q runtime_version=%q heartbeat_age_ms=%d error=%q\n", row.GetWorkerId(), hardwareStatus(row.GetHardware()), row.GetEndpoint(), state, row.GetReport().GetRuntimeState(), row.GetReport().GetActive(), row.GetReport().GetActiveRequestId(), row.GetReservedRequestId(), row.GetCapacity(), row.GetModel().GetId(), row.GetRuntimeVersion(), row.GetHeartbeatAgeMilliseconds(), row.GetLastError()); err != nil {
 			return err
 		}
 	}

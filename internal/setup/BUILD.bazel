@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "download.go",
         "manager.go",
+        "profile.go",
         "receipt.go",
         "release.go",
         "resolve.go",
@@ -13,6 +14,7 @@ go_library(
     visibility = ["//:__subpackages__"],
     deps = [
         "//internal/config",
+        "//protocol/mesh/v1:mesh",
         "@org_golang_x_sys//unix",
     ],
 )
@@ -22,6 +24,8 @@ go_test(
     size = "small",
     srcs = [
         "manager_test.go",
+        "mixed_assets_test.go",
+        "profile_test.go",
         "receipt_test.go",
         "release_test.go",
         "resolve_test.go",
@@ -29,6 +33,7 @@ go_test(
     embed = [":setup"],
     deps = [
         "//internal/config",
+        "//protocol/mesh/v1:mesh",
         "@org_golang_x_sys//unix",
     ],
 )

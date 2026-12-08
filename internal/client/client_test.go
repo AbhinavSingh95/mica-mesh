@@ -66,7 +66,7 @@ func serve(t *testing.T, s *controller) (*Client, *countedListener) {
 	return client, counted
 }
 func request() *meshv1.InferenceRequest {
-	return &meshv1.InferenceRequest{RequestId: "550e8400-e29b-41d4-a716-446655440001", ModelId: "test-model", Prompt: "hello", MaxOutputTokens: 128}
+	return &meshv1.InferenceRequest{RequestId: "550e8400-e29b-41d4-a716-446655440001", ModelId: "test-model", Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "hello"}}, MaxOutputTokens: 128}
 }
 func started(req *meshv1.InferenceRequest) *meshv1.InferenceEvent {
 	return &meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_Started{Started: &meshv1.Started{RequestId: req.RequestId, ModelId: req.ModelId, WorkerId: "550e8400-e29b-41d4-a716-446655440002", WorkerHostname: "test-host"}}}
@@ -94,7 +94,7 @@ func budget(t *testing.T) context.Context {
 
 func TestEventOrderRequiresFinalOK(t *testing.T) {
 	// Omitting any validator or treating Completed as final success must fail a case.
-	for _, name := range []string{"valid", "empty-answer", "length", "missing-start", "early-complete", "empty", "unknown", "duplicate-start", "duplicate-complete", "late-text", "missing-complete", "empty-text", "oversized-text", "wrong-request", "wrong-model", "bad-worker", "empty-host", "oversized-host", "bad-reason", "negative-input", "negative-output", "completed-with-error"} {
+	for _, name := range []string{"valid", "empty-answer", "length", "missing-start", "early-complete", "empty", "unknown", "duplicate-start", "duplicate-complete", "late-text", "missing-complete", "empty-text", "oversized-text", "invalid-utf8-text", "wrong-request", "wrong-model", "bad-worker", "empty-host", "oversized-host", "invalid-utf8-host", "bad-reason", "negative-input", "negative-output", "completed-with-error"} {
 		t.Run(name, func(t *testing.T) {
 			req := request()
 			first, last := started(req), completed()
@@ -125,6 +125,8 @@ func TestEventOrderRequiresFinalOK(t *testing.T) {
 				events[1] = delta("")
 			case "oversized-text":
 				events[1] = delta(strings.Repeat("x", 4097))
+			case "invalid-utf8-text":
+				events[1] = delta("\xff")
 			case "wrong-request":
 				first.GetStarted().RequestId = uuid.NewString()
 			case "wrong-model":
@@ -135,6 +137,8 @@ func TestEventOrderRequiresFinalOK(t *testing.T) {
 				first.GetStarted().WorkerHostname = ""
 			case "oversized-host":
 				first.GetStarted().WorkerHostname = strings.Repeat("x", 1025)
+			case "invalid-utf8-host":
+				first.GetStarted().WorkerHostname = "\xff"
 			case "bad-reason":
 				last.GetCompleted().FinishReason = "other"
 			case "negative-input":
@@ -319,11 +323,11 @@ func TestRequestValidationBeforeDispatch(t *testing.T) {
 			case "bad-id":
 				req.RequestId = "bad"
 			case "empty-prompt":
-				req.Prompt = ""
+				req.Messages[0].Content = ""
 			case "oversized-prompt":
-				req.Prompt = strings.Repeat("x", 16385)
+				req.Messages[0].Content = strings.Repeat("x", 16385)
 			case "invalid-utf8":
-				req.Prompt = string([]byte{255})
+				req.Messages[0].Content = string([]byte{255})
 			case "zero-output":
 				req.MaxOutputTokens = 0
 			case "oversized-output":
@@ -344,5 +348,46 @@ func TestStatusRejectsMalformedIdentity(t *testing.T) {
 	}})
 	if _, err := c.Status(budget(t)); err == nil {
 		t.Fatal("malformed status identity accepted")
+	}
+}
+
+// An address with no listener is unreachable. A Controller's own Unavailable
+// status keeps its text, because the Controller answered.
+func TestUnreachableControllerIsNamed(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closed, err := New(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closed.Close() })
+	ignore := func(*meshv1.InferenceEvent) error { return nil }
+	var unreachable *UnreachableError
+	if _, err := closed.Status(budget(t)); !errors.As(err, &unreachable) || unreachable.Address != address || status.Code(unreachable.Err) != codes.Unavailable {
+		t.Fatalf("Status error = %v, want unreachable %s", err, address)
+	}
+	if err := closed.Generate(budget(t), request(), ignore); !errors.As(err, &unreachable) {
+		t.Fatalf("Generate error = %v, want unreachable", err)
+	}
+
+	answered, _ := serve(t, &controller{
+		generate: func(*meshv1.InferenceRequest, grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+			return status.Error(codes.Unavailable, "no reachable ready worker is available")
+		},
+		status: func(context.Context) (*meshv1.GetClusterStatusResponse, error) {
+			return nil, status.Error(codes.Unavailable, "controller is stopping")
+		},
+	})
+	if _, err := answered.Status(budget(t)); errors.As(err, &unreachable) || status.Convert(err).Message() != "controller is stopping" {
+		t.Fatalf("answered Status error = %v, want the Controller status", err)
+	}
+	if err := answered.Generate(budget(t), request(), ignore); errors.As(err, &unreachable) || status.Convert(err).Message() != "no reachable ready worker is available" {
+		t.Fatalf("answered Generate error = %v, want the Controller status", err)
 	}
 }

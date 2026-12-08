@@ -7,3 +7,7 @@ build --@protobuf//bazel/toolchains:prefer_prebuilt_protoc
 build:race --@rules_go//go/config:race
 
 test --test_output=errors
+
+# Intel Macs run the Controller role only; the Agent runtime needs Apple silicon.
+build:intel --platforms=@rules_go//go/toolchain:darwin_amd64
+build:intel --experimental_platform_in_output_dir

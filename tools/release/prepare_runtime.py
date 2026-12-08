@@ -179,8 +179,8 @@ def inspect_native(binary, run):
 
 def inventory(payload, architecture, inspect):
     """Verify the static embedded payload and inventory its exact regular files."""
-    if architecture not in ("arm64", "amd64"):
-        raise ValueError("Unsupported architecture. Use a native target Mac.")
+    if architecture != "arm64":
+        raise ValueError("Unsupported architecture. Use an Apple silicon Mac.")
     expected = {"runtime/" + architecture + "/llama-server": "runtime",
                 "licenses/llama.cpp.txt": "license",
                 "licenses/third-party.txt": "license"}
@@ -204,10 +204,9 @@ def inventory(payload, architecture, inspect):
     if not binary.stat().st_mode & 0o111:
         raise ValueError("Runtime is not executable. Check the native build.")
     info = inspect(binary)
-    native_arch = "arm64" if architecture == "arm64" else "x86_64"
-    if info["architecture"] != native_arch:
+    if info["architecture"] != "arm64":
         raise ValueError("Runtime architecture differs from the native target.")
-    if architecture == "arm64" and info["metal_bytes"] <= 0:
+    if info["metal_bytes"] <= 0:
         raise ValueError("Embedded Metal resources are missing. Check the build settings.")
     for name in info["libraries"] + info["rpaths"]:
         if not system_path(name):
@@ -249,25 +248,22 @@ def prepare(source, output, cmake, deployment_target, run=None):
     source, output, cmake = Path(source).absolute(), Path(output).absolute(), Path(cmake).absolute()
     if output.exists() or output.is_symlink():
         raise ValueError("Output already exists. Preserve it and choose a fresh directory.")
-    if platform.system() != "Darwin" or platform.machine() not in ("arm64", "x86_64"):
-        raise ValueError("Build on a native arm64 or Intel Mac.")
-    # sysctl -i ignores the absent translation key on a native Intel system.
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        raise ValueError("Build on an Apple silicon Mac.")
     if run(["/usr/sbin/sysctl", "-in", "sysctl.proc_translated"]).strip() == "1":
         raise ValueError("This process uses Rosetta. Open a native terminal.")
     if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", deployment_target):
-        raise ValueError("Set an explicit macOS deployment target, such as 13.7.")
+        raise ValueError("Set an explicit macOS deployment target, such as 26.4.")
     verify_source(source, run)
-    native_arch = platform.machine()
-    architecture = "arm64" if native_arch == "arm64" else "amd64"
-    metal = "ON" if architecture == "arm64" else "OFF"
+    architecture = "arm64"
     settings = {
         "CMAKE_BUILD_TYPE": "Release", "CMAKE_SKIP_RPATH": "ON",
         "CMAKE_C_COMPILER": run(["/usr/bin/xcrun", "--find", "clang"]).strip(),
         "CMAKE_CXX_COMPILER": run(["/usr/bin/xcrun", "--find", "clang++"]).strip(),
-        "CMAKE_OSX_ARCHITECTURES": native_arch,
+        "CMAKE_OSX_ARCHITECTURES": architecture,
         "CMAKE_OSX_DEPLOYMENT_TARGET": deployment_target,
-        "BUILD_SHARED_LIBS": "OFF", "GGML_METAL": metal,
-        "GGML_METAL_EMBED_LIBRARY": metal, "GGML_OPENMP": "OFF",
+        "BUILD_SHARED_LIBS": "OFF", "GGML_METAL": "ON",
+        "GGML_METAL_EMBED_LIBRARY": "ON", "GGML_OPENMP": "OFF",
         "LLAMA_OPENSSL": "OFF", "LLAMA_SUBPROCESS": "OFF",
         "LLAMA_BUILD_TESTS": "OFF", "LLAMA_BUILD_EXAMPLES": "OFF",
         "LLAMA_BUILD_APP": "OFF", "LLAMA_BUILD_UI": "OFF",
@@ -282,7 +278,7 @@ def prepare(source, output, cmake, deployment_target, run=None):
         run([str(cmake), "-S", str(source), "-B", str(build)] +
             ["-D" + key + "=" + value for key, value in settings.items()])
         run([str(cmake), "--build", str(build), "--target", "llama-server",
-             "--parallel", "8" if architecture == "arm64" else "4"])
+             "--parallel", "8"])
         actual = cache_settings(build / "CMakeCache.txt")
         for key, expected in settings.items():
             if actual.get(key) != expected:
@@ -307,7 +303,7 @@ def prepare(source, output, cmake, deployment_target, run=None):
         verify_source(source, run)
         write_json(output / "runtime-inventory.json", {"schema": 1, "architecture": architecture,
                    "runtime_version": RUNTIME_VERSION, "runtime_commit": COMMIT,
-                   "backend": "metal" if architecture == "arm64" else "cpu", "files": files})
+                   "backend": "metal", "files": files})
         write_json(output / "build-record.json", {"schema": 1, "source_commit": COMMIT,
                    "source_directory": str(source), "architecture": architecture,
                    "runtime_version": RUNTIME_VERSION, "reported_version": version.strip(),

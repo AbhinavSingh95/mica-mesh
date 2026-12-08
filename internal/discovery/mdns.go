@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -102,11 +103,30 @@ func Advertise(ctx context.Context, info ControllerInfo) (stop func(), err error
 	if err != nil {
 		return nil, err
 	}
+	if err := checkMulticast(selected.ip); err != nil {
+		return nil, err
+	}
 	server, err := zeroconf.RegisterProxy(id.String(), service, domain, info.Port, info.Hostname, []string{info.IPv4}, []string{"controller_id=" + id.String(), "protocol_major=" + strconv.FormatUint(uint64(info.ProtocolMajor), 10)}, []net.Interface{selected.iface})
 	if err != nil {
 		return nil, err
 	}
 	return stopAdvertisement(ctx, server.Shutdown), nil
+}
+
+// checkMulticast sends one mDNS message with no questions from source. The
+// advertiser sends its probes later and only logs their failures, so this finds
+// a blocked route while Advertise can still report it. Responders ignore it.
+func checkMulticast(source net.IP) error {
+	group := &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
+	conn, err := net.DialUDP("udp4", &net.UDPAddr{IP: source}, group)
+	if err != nil {
+		return fmt.Errorf("check mDNS route: %w", classifyMulticast(err))
+	}
+	_, err = conn.Write(make([]byte, 12)) // A DNS header with all fields zero.
+	if err != nil {
+		err = fmt.Errorf("check mDNS route: %w", classifyMulticast(err))
+	}
+	return errors.Join(err, conn.Close())
 }
 
 // The successful cancellation of AfterFunc transfers cleanup ownership to the

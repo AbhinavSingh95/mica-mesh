@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -33,25 +32,13 @@ func requireTerminal(stdin io.Reader) error {
 	return nil
 }
 
-func installedLayout() (setup.Layout, error) {
-	executable, err := os.Executable()
-	if err != nil {
-		return setup.Layout{}, err
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return setup.Layout{}, err
-	}
-	return managedLayout(executable, home)
-}
-
 func runSetup(ctx context.Context, yes bool, stdin io.Reader, stderr io.Writer) error {
 	if !yes {
 		if err := requireTerminal(stdin); err != nil {
 			return err
 		}
 	}
-	layout, err := installedLayout()
+	layout, err := (setup.Layout{}).Resolve(true)
 	if err != nil {
 		return err
 	}
@@ -72,7 +59,7 @@ func prepareSetup(ctx context.Context, yes bool, stdin io.Reader, stderr io.Writ
 		}
 	}
 	model := setup.ModelDownload(layout)
-	if _, err := fmt.Fprintf(stderr, "Model: %s\nDownload: %d bytes over HTTPS from %s\nStore: %s\nA verified existing model needs no download.\n", model.ID, model.SizeBytes, model.URL, model.Path); err != nil {
+	if _, err := fmt.Fprintf(stderr, "Model: %s\nStore: %s\nSetup verifies and reuses an existing model. If the file is missing, setup downloads %d bytes over HTTPS.\nSource: %s\n", model.ID, model.Path, model.SizeBytes, model.URL); err != nil {
 		return err
 	}
 	if !yes {
@@ -86,10 +73,21 @@ func prepareSetup(ctx context.Context, yes bool, stdin io.Reader, stderr io.Writ
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Plain output goes to logs and scripts. Write one line for each phase and
+	// each 10% step, not for each update of the guided progress bar.
+	lastPhase, lastStep := setup.Phase(""), int64(-1)
 	_, err := prepare(ctx, func(progress setup.Progress) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		step := int64(0)
+		if progress.TotalBytes > 0 {
+			step = progress.CompletedBytes * 10 / progress.TotalBytes
+		}
+		if progress.Phase == lastPhase && step == lastStep {
+			return nil
+		}
+		lastPhase, lastStep = progress.Phase, step
 		_, err := fmt.Fprintf(stderr, "%s: %d/%d bytes\n", progress.Phase, progress.CompletedBytes, progress.TotalBytes)
 		return err
 	})

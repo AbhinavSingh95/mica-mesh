@@ -5,32 +5,72 @@ import (
 	"context"
 	"errors"
 	"io"
-	"unicode/utf8"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
+	"github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
+
+// DefaultSystemMessage precedes each CLI prompt. Applications that use the
+// Controller API supply their own messages instead.
+const DefaultSystemMessage = "You are a helpful assistant."
+
+// MaxPromptBytes leaves room for DefaultSystemMessage within the request input limit.
+const MaxPromptBytes = runtime.MaxInputBytes - len(DefaultSystemMessage)
+
+// PromptRequest builds one independent CLI request. Earlier prompts are never included.
+func PromptRequest(id, modelID, prompt string, maxOutputTokens int) *meshv1.InferenceRequest {
+	return &meshv1.InferenceRequest{RequestId: id, ModelId: modelID, MaxOutputTokens: int32(maxOutputTokens), Messages: []*meshv1.ChatMessage{
+		{Role: meshv1.ChatRole_CHAT_ROLE_SYSTEM, Content: DefaultSystemMessage},
+		{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: prompt},
+	}}
+}
 
 // Client owns one reusable Controller connection. The caller closes it after
 // its calls end and supplies the deadlines for Generate and Status.
 type Client struct {
-	conn *grpc.ClientConn
-	rpc  meshv1.ControllerServiceClient
+	address string
+	conn    *grpc.ClientConn
+	rpc     meshv1.ControllerServiceClient
+}
+
+// UnreachableError reports a call that failed before the Controller answered.
+// Err keeps the transport status for callers that need it.
+type UnreachableError struct {
+	Address string
+	Err     error
+}
+
+func (e *UnreachableError) Error() string { return "cannot reach the Controller at " + e.Address }
+func (e *UnreachableError) Unwrap() error { return e.Err }
+
+// reach classifies a failed call. A Controller's own Unavailable status keeps
+// its text: the connection is ready when the Controller sends one.
+func (c *Client) reach(err error) error {
+	code := status.Code(err)
+	if (code == codes.Unavailable || code == codes.DeadlineExceeded) && c.conn.GetState() != connectivity.Ready {
+		return &UnreachableError{Address: c.address, Err: err}
+	}
+	return err
 }
 
 // New creates a client for a resolved Controller address. It does not discover
 // or probe the Controller; connection errors are reported by the first call.
 func New(address string) (*Client, error) {
 	conn, err := grpc.NewClient("passthrough:///"+address,
+		grpc.WithNoProxy(), // Mesh peers connect directly; proxy settings are for downloads.
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes)))
 	if err != nil {
 		return nil, err
 	}
-	return &Client{conn: conn, rpc: meshv1.NewControllerServiceClient(conn)}, nil
+	return &Client{address: address, conn: conn, rpc: meshv1.NewControllerServiceClient(conn)}, nil
 }
 
 // Generate validates and delivers events synchronously, with no response queue.
@@ -40,14 +80,14 @@ func New(address string) (*Client, error) {
 // Consumer or validation failure cancels and finishes the local stream call;
 // this does not prove that the remote runtime has finished its cleanup.
 func (c *Client) Generate(ctx context.Context, req *meshv1.InferenceRequest, emit func(*meshv1.InferenceEvent) error) error {
-	if err := protocol.ValidateRequest(req, req.GetModelId()); err != nil {
+	if _, err := protocol.ValidateRequest(req, req.GetModelId()); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := c.rpc.RunInference(ctx, req)
 	if err != nil {
-		return err
+		return c.reach(err)
 	}
 	finished := false
 	defer func() {
@@ -64,6 +104,9 @@ func (c *Client) Generate(ctx context.Context, req *meshv1.InferenceRequest, emi
 		event, err := stream.Recv()
 		if err != nil {
 			finished = true
+			if err != io.EOF && !started {
+				return c.reach(err) // No event arrived, so the Controller may never have answered.
+			}
 			if err != io.EOF {
 				return err
 			}
@@ -78,17 +121,16 @@ func (c *Client) Generate(ctx context.Context, req *meshv1.InferenceRequest, emi
 		switch p := event.Payload.(type) {
 		case *meshv1.InferenceEvent_Started:
 			s := p.Started
-			if started || s == nil || s.RequestId != req.RequestId || s.ModelId != req.ModelId || uuid.Validate(s.WorkerId) != nil || s.WorkerHostname == "" || !utf8.ValidString(s.WorkerHostname) || len(s.WorkerHostname) > 1024 {
+			if started || !protocol.ValidStartedWorker(s) || s.RequestId != req.RequestId || s.ModelId != req.ModelId {
 				return errors.New("malformed Started event")
 			}
 			started = true
 		case *meshv1.InferenceEvent_TextDelta:
-			if !started || p.TextDelta == nil || p.TextDelta.Text == "" || len(p.TextDelta.Text) > 4096 || !utf8.ValidString(p.TextDelta.Text) {
+			if !started || !protocol.ValidTextDelta(p.TextDelta.GetText()) {
 				return errors.New("malformed TextDelta event")
 			}
 		case *meshv1.InferenceEvent_Completed:
-			v := p.Completed
-			if !started || v == nil || (v.FinishReason != "stop" && v.FinishReason != "length") || (v.InputTokens != nil && *v.InputTokens < 0) || (v.OutputTokens != nil && *v.OutputTokens < 0) {
+			if !started || !protocol.ValidCompleted(p.Completed) {
 				return errors.New("malformed Completed event")
 			}
 			completed = true
@@ -106,7 +148,7 @@ func (c *Client) Generate(ctx context.Context, req *meshv1.InferenceRequest, emi
 func (c *Client) Status(ctx context.Context) (*meshv1.GetClusterStatusResponse, error) {
 	response, err := c.rpc.GetClusterStatus(ctx, &meshv1.GetClusterStatusRequest{}, grpc.MaxCallRecvMsgSize(protocol.StatusMessageBytes))
 	if err != nil {
-		return nil, err
+		return nil, c.reach(err)
 	}
 	if response == nil || uuid.Validate(response.ControllerId) != nil {
 		return nil, errors.New("malformed controller status identity")

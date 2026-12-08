@@ -24,7 +24,7 @@ type transportServer struct {
 	release chan struct{}
 }
 
-func (s *transportServer) Generate(_ *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+func (s *transportServer) Dispatch(_ *meshv1.DispatchRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
 	ctx := out.Context()
 	s.seen <- ctx
 	select {
@@ -57,7 +57,7 @@ func TestGenerationTransportContext(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, 20*time.Second)
 				defer cancel()
 			}
-			call, err := meshv1.NewWorkerServiceClient(conn).Generate(ctx, &meshv1.InferenceRequest{})
+			call, err := meshv1.NewWorkerServiceClient(conn).Dispatch(ctx, &meshv1.DispatchRequest{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -119,9 +119,9 @@ func (s *limitServer) GetClusterStatus(context.Context, *meshv1.GetClusterStatus
 func (s *limitServer) Health(context.Context, *meshv1.HealthRequest) (*meshv1.HealthResponse, error) {
 	return &meshv1.HealthResponse{Report: &meshv1.WorkerReport{LastError: strings.Repeat("x", 70*1024)}}, nil
 }
-func (s *limitServer) Generate(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+func (s *limitServer) Dispatch(req *meshv1.DispatchRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
 	text := "ok"
-	if req.Prompt == "oversized response" {
+	if req.Request.GetMessages()[0].GetContent() == "oversized response" {
 		text = strings.Repeat("x", 70*1024)
 	}
 	return out.Send(&meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_TextDelta{TextDelta: &meshv1.TextDelta{Text: text}}})
@@ -156,7 +156,7 @@ func TestGenerationAndClusterStatusHaveSeparateMessageLimits(t *testing.T) {
 				t.Fatalf("unbounded cluster status accepted: %v", err)
 			}
 			worker := meshv1.NewWorkerServiceClient(conn)
-			call, err := worker.Generate(ctx, &meshv1.InferenceRequest{Prompt: strings.Repeat("x", 16*1024)}, grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes))
+			call, err := worker.Dispatch(ctx, &meshv1.DispatchRequest{Request: &meshv1.InferenceRequest{Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: strings.Repeat("x", 16*1024)}}}}, grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -166,7 +166,7 @@ func TestGenerationAndClusterStatusHaveSeparateMessageLimits(t *testing.T) {
 			if _, err := call.Recv(); err != io.EOF {
 				t.Fatal(err)
 			}
-			call, err = worker.Generate(ctx, &meshv1.InferenceRequest{Prompt: "oversized response"}, grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes))
+			call, err = worker.Dispatch(ctx, &meshv1.DispatchRequest{Request: &meshv1.InferenceRequest{Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "oversized response"}}}}, grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +177,7 @@ func TestGenerationAndClusterStatusHaveSeparateMessageLimits(t *testing.T) {
 			if status.Code(err) != codes.ResourceExhausted {
 				t.Fatalf("ordinary control response cap ineffective: %v", err)
 			}
-			call, err = worker.Generate(ctx, &meshv1.InferenceRequest{Prompt: strings.Repeat("x", 70*1024)}, grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes))
+			call, err = worker.Dispatch(ctx, &meshv1.DispatchRequest{Request: &meshv1.InferenceRequest{Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: strings.Repeat("x", 70*1024)}}}}, grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes))
 			if err == nil {
 				_, err = call.Recv()
 			}

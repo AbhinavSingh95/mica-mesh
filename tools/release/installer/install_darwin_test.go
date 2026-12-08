@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
@@ -19,40 +18,33 @@ import (
 func fixture(t *testing.T, version, content string) (string, string) {
 	t.Helper()
 	root := t.TempDir()
-	cpu := uint32(macho.CpuAmd64)
-	backend := "cpu"
-	if runtime.GOARCH == "arm64" {
-		cpu, backend = uint32(macho.CpuArm64), "metal"
-	}
+	cpu := uint32(macho.CpuArm64)
 	var executable bytes.Buffer
 	_ = binary.Write(&executable, binary.LittleEndian, []uint32{macho.Magic64, cpu, 0, uint32(macho.TypeExec), 0, 0, 0, 0})
-	runtimeBytes := executable.Bytes()
-	if backend == "metal" {
-		var b bytes.Buffer
-		_ = binary.Write(&b, binary.LittleEndian, []uint32{macho.Magic64, cpu, 0, uint32(macho.TypeExec), 1, 152, 0, 0, uint32(macho.LoadCmdSegment64), 152})
-		var name [16]byte
-		copy(name[:], "__DATA")
-		b.Write(name[:])
-		_ = binary.Write(&b, binary.LittleEndian, []uint64{0, 1, 184, 1})
-		_ = binary.Write(&b, binary.LittleEndian, []uint32{0, 0, 1, 0})
-		name = [16]byte{}
-		copy(name[:], "__ggml_metallib")
-		b.Write(name[:])
-		name = [16]byte{}
-		copy(name[:], "__DATA")
-		b.Write(name[:])
-		_ = binary.Write(&b, binary.LittleEndian, []uint64{0, 1})
-		_ = binary.Write(&b, binary.LittleEndian, []uint32{184, 0, 0, 0, 0, 0, 0, 0})
-		b.WriteByte('x')
-		runtimeBytes = b.Bytes()
-	}
-	r := setup.Release{Schema: 1, Version: version, Architecture: runtime.GOARCH, RuntimeVersion: "0.5.0", RuntimeCommit: "7fe450e19305b828c199d602c23a8337aaa1f03b", Backend: backend, TestedOS: []string{"fixture"}}
+	var b bytes.Buffer
+	_ = binary.Write(&b, binary.LittleEndian, []uint32{macho.Magic64, cpu, 0, uint32(macho.TypeExec), 1, 152, 0, 0, uint32(macho.LoadCmdSegment64), 152})
+	var name [16]byte
+	copy(name[:], "__DATA")
+	b.Write(name[:])
+	_ = binary.Write(&b, binary.LittleEndian, []uint64{0, 1, 184, 1})
+	_ = binary.Write(&b, binary.LittleEndian, []uint32{0, 0, 1, 0})
+	name = [16]byte{}
+	copy(name[:], "__ggml_metallib")
+	b.Write(name[:])
+	name = [16]byte{}
+	copy(name[:], "__DATA")
+	b.Write(name[:])
+	_ = binary.Write(&b, binary.LittleEndian, []uint64{0, 1})
+	_ = binary.Write(&b, binary.LittleEndian, []uint32{184, 0, 0, 0, 0, 0, 0, 0})
+	b.WriteByte('x')
+	runtimeBytes := b.Bytes()
+	r := setup.Release{Schema: 1, Version: version, Architecture: "arm64", RuntimeVersion: "0.5.0", RuntimeCommit: "7fe450e19305b828c199d602c23a8337aaa1f03b", Backend: "metal", TestedOS: []string{"fixture"}}
 	for _, file := range []struct {
 		name, purpose string
 		data          []byte
 	}{
 		{"bin/mica-mesh", "cli", executable.Bytes()},
-		{"runtime/" + runtime.GOARCH + "/llama-server", "runtime", runtimeBytes},
+		{"runtime/arm64/llama-server", "runtime", runtimeBytes},
 		{"licenses/llama.cpp.txt", "license", []byte("runtime notice")},
 		{"licenses/third-party.txt", "license", []byte(content)},
 	} {
@@ -95,7 +87,7 @@ func testLayout(t *testing.T) layout {
 func TestInaccessibleExistingPathsAreRejectedWithoutRepair(t *testing.T) {
 	for _, relative := range []string{
 		"Library", "usr/local/bin", releases + "/0.1.0/bin",
-		releases + "/0.1.0/bin/mica-mesh", releases + "/0.1.0/runtime/" + runtime.GOARCH + "/llama-server",
+		releases + "/0.1.0/bin/mica-mesh", releases + "/0.1.0/runtime/arm64/llama-server",
 		releases + "/0.1.0/licenses/third-party.txt", releases + "/0.1.0/release.json",
 	} {
 		t.Run(relative, func(t *testing.T) {

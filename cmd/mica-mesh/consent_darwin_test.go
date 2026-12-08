@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -65,20 +64,15 @@ func consentBundle(t *testing.T) (string, string, string) {
 	}
 	root := t.TempDir()
 	home := t.TempDir()
-	arch := runtime.GOARCH
-	backend := "cpu"
-	if arch == "arm64" {
-		backend = "metal"
-	}
 	payload, err := os.ReadFile(source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	release := setup.Release{Schema: 1, Version: "0.1.0", Architecture: arch, Backend: backend, RuntimeVersion: "0.5.0", RuntimeCommit: "7fe450e19305b828c199d602c23a8337aaa1f03b", TestedOS: []string{"test fixture"}}
+	release := setup.Release{Schema: 2, Version: "0.1.0", Architecture: "arm64", Backend: "metal", RuntimeVersion: "0.5.0", RuntimeCommit: "7fe450e19305b828c199d602c23a8337aaa1f03b", SourceRevision: "0123456789abcdef0123456789abcdef01234567", RuntimeBuildOS: "27.0.1", RuntimeDeploymentTarget: "26.4"}
 	for _, entry := range []struct {
 		path, purpose string
 		data          []byte
-	}{{"bin/mica-mesh", "cli", payload}, {"runtime/" + arch + "/llama-server", "runtime", consentRuntime(arch)}, {"licenses/llama.cpp.txt", "license", []byte("MIT fixture")}, {"licenses/third-party.txt", "license", []byte("fixture")}} {
+	}{{"bin/mica-mesh", "cli", payload}, {"runtime/arm64/llama-server", "runtime", consentRuntime()}, {"licenses/llama.cpp.txt", "license", []byte("MIT fixture")}, {"licenses/third-party.txt", "license", []byte("fixture")}} {
 		path := filepath.Join(root, entry.path)
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			t.Fatal(err)
@@ -98,33 +92,24 @@ func consentBundle(t *testing.T) (string, string, string) {
 	}
 	return filepath.Join(root, "bin", "mica-mesh"), home, root
 }
-func consentRuntime(arch string) []byte {
-	cpu := uint32(macho.CpuAmd64)
-	count, size := uint32(0), uint32(0)
-	if arch == "arm64" {
-		cpu = uint32(macho.CpuArm64)
-		count = 1
-		size = 152
-	}
+func consentRuntime() []byte {
 	var b bytes.Buffer
-	binary.Write(&b, binary.LittleEndian, []uint32{macho.Magic64, cpu, 0, uint32(macho.TypeExec), count, size, 0, 0})
-	if arch == "arm64" {
-		binary.Write(&b, binary.LittleEndian, []uint32{uint32(macho.LoadCmdSegment64), 152})
-		var name [16]byte
-		copy(name[:], "__DATA")
-		b.Write(name[:])
-		binary.Write(&b, binary.LittleEndian, []uint64{0, 1, 184, 1})
-		binary.Write(&b, binary.LittleEndian, []uint32{0, 0, 1, 0})
-		name = [16]byte{}
-		copy(name[:], "__ggml_metallib")
-		b.Write(name[:])
-		name = [16]byte{}
-		copy(name[:], "__DATA")
-		b.Write(name[:])
-		binary.Write(&b, binary.LittleEndian, []uint64{0, 1})
-		binary.Write(&b, binary.LittleEndian, []uint32{184, 0, 0, 0, 0, 0, 0, 0})
-		b.WriteByte('x')
-	}
+	binary.Write(&b, binary.LittleEndian, []uint32{macho.Magic64, uint32(macho.CpuArm64), 0, uint32(macho.TypeExec), 1, 152, 0, 0})
+	binary.Write(&b, binary.LittleEndian, []uint32{uint32(macho.LoadCmdSegment64), 152})
+	var name [16]byte
+	copy(name[:], "__DATA")
+	b.Write(name[:])
+	binary.Write(&b, binary.LittleEndian, []uint64{0, 1, 184, 1})
+	binary.Write(&b, binary.LittleEndian, []uint32{0, 0, 1, 0})
+	name = [16]byte{}
+	copy(name[:], "__ggml_metallib")
+	b.Write(name[:])
+	name = [16]byte{}
+	copy(name[:], "__DATA")
+	b.Write(name[:])
+	binary.Write(&b, binary.LittleEndian, []uint64{0, 1})
+	binary.Write(&b, binary.LittleEndian, []uint32{184, 0, 0, 0, 0, 0, 0, 0})
+	b.WriteByte('x')
 	return b.Bytes()
 }
 func TestSetupConsentInterrupt(t *testing.T) { testConsentEnd(t, "interrupt") }

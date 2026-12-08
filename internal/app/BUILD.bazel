@@ -9,6 +9,8 @@ go_library(
     importpath = "github.com/AbhinavSingh95/mica-mesh/internal/app",
     visibility = ["//:__subpackages__"],
     deps = [
+        "//internal/chatapi",
+        "//internal/client",
         "//internal/config",
         "//internal/controller",
         "//internal/discovery",
@@ -26,6 +28,7 @@ go_library(
 go_test(
     name = "app_test",
     srcs = [
+        "api_test.go",
         "app_test.go",
         "combined_test.go",
         "process_test.go",
@@ -34,6 +37,7 @@ go_test(
     embed = [":app"],
     env = {"MICA_TEST_SERVER": "$(rlocationpath //internal/runtime/llamacpp/testserver)"},
     deps = [
+        "//internal/client",
         "//internal/config",
         "//internal/discovery",
         "//internal/protocol",

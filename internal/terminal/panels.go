@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,7 +13,7 @@ import (
 
 func (m *screen) commandMenuView(budget int) (string, *tea.Cursor) {
 	input, cursor := m.editorView("Commands · type to filter", m.command)
-	footer := m.wrap(m.styles.muted.Render("↑/↓ Select · Tab Complete\nEnter Open · Esc Back"))
+	footer := m.controlsView("↑/↓ Select · Tab Complete · Enter Open · Esc Back")
 	if m.notice != "" {
 		footer = m.wrap(m.styles.waiting.Render(cleanText(m.notice))) + "\n" + footer
 	}
@@ -37,13 +38,18 @@ func (m *screen) commandMenuView(budget int) (string, *tea.Cursor) {
 		if c.unavailable != "" {
 			detail = c.unavailable
 		}
-		line := fmt.Sprintf("%s%-13s %s", prefix, "/"+c.name, detail)
+		parts := [][2]string{{fmt.Sprintf("%s%-13s", prefix, "/"+c.name), " " + detail}}
 		if rows == 2 {
-			line = prefix + "/" + c.name + "\n  " + detail
+			parts = [][2]string{{prefix + "/" + c.name, ""}, {"", "  " + detail}}
 		}
-		// Menu descriptions are summaries; full help remains scrollable.
-		for _, row := range strings.Split(line, "\n") {
-			lines = append(lines, style.Width(max(1, m.width-4)).MaxWidth(max(1, m.width-4)).Render(row))
+		width := m.contentWidth()
+		for _, part := range parts {
+			// Menu descriptions are summaries; full help remains scrollable.
+			row := style.Width(width).MaxWidth(width).MaxHeight(1).Render(part[0] + part[1])
+			if i != selected && c.unavailable == "" {
+				row = lipgloss.NewStyle().MaxWidth(width).MaxHeight(1).Render(m.styles.accent.Render(part[0]) + m.styles.muted.Render(part[1]))
+			}
+			lines = append(lines, row)
 		}
 	}
 	if len(matches) == 0 {
@@ -58,45 +64,84 @@ func (m *screen) commandMenuView(budget int) (string, *tea.Cursor) {
 
 func (m *screen) helpView() string {
 	text := m.section("Help") + "\n\nRun one role in each terminal.\nController accepts prompts. Agent owns the runtime.\nEach prompt is a new request. History is not model context.\n\nType / to find a command. Use ↑/↓, Tab and Enter.\nEsc returns without changing your draft.\nType // to begin a prompt with a literal slash.\nPasted text stays literal.\n"
-	for _, c := range m.commands() {
-		text += "\n/" + c.name + "  " + c.description
+	if m.state.role == config.RoleWorker {
+		text += "\nAgent opens stopped. Press Enter for /setup to check the model files.\nOnce prepared, press S for /start to serve requests.\n/stop keeps your files. /profile saves optional hardware information.\n"
 	}
-	text += "\n\nKeyboard controls\nEnter  Send or select\nCtrl-J  New line\nCtrl-C  Cancel request; exit when idle\nPgUp/PgDn  Scroll history or details\nF1  Help · F2  Doctor · F3  Roles\nF4  Controller address · F5  Retry · F6  Runtime port"
+	text += "\n" + m.section("Commands")
+	for _, c := range m.commands() {
+		text += "\n" + m.styles.accent.Render(fmt.Sprintf("/%-11s", c.name)) + " " + c.description
+	}
+	keys := [][2]string{{"Enter", "Send or select"}, {"Ctrl-J", "New line"}, {"Ctrl-C", "Cancel active work. In a running role, press twice to exit."}, {"PgUp/PgDn", "Scroll history or details"}, {"F1", "Help"}, {"F2", "Doctor"}, {"F3", "Roles"}, {"F5", "Retry"}}
+	if m.state.role == config.RoleController {
+		keys = append(keys[:2:2], append([][2]string{{"Shift-Enter", "New line, where the terminal supports it"}, {"↑/↓", "Recall an earlier prompt"}, {"Esc", "Cancel the running answer"}}, keys[2:]...)...)
+	}
+	if m.state.role == config.RoleWorker {
+		keys = append(keys, [2]string{"F4", "Controller address"}, [2]string{"F6", "Runtime port"})
+	}
+	text += "\n\n" + m.section("Keys")
+	for _, k := range keys {
+		text += "\n" + m.styles.accent.Render(fmt.Sprintf("%-11s", k[0])) + "  " + k[1]
+	}
 	return text
 }
 
 func (m *screen) statusView() string {
 	out := m.section("Status") + "\n" + m.diagnosisStatus()
+	if strings.Contains(m.notice, "\n") {
+		out += "\n\n" + cleanText(m.notice)
+	}
 	if m.state.role == config.RoleWorker {
+		if m.state.profilePath != "" {
+			out += "\n\n" + m.detailGroup("Storage", [][2]string{{"Managed directory", filepath.Dir(m.state.profilePath)}})
+		}
 		out += "\n\n" + m.agentDetails()
 	} else {
 		endpoint := m.state.endpoint
 		if endpoint == "" {
 			endpoint = m.listener()
 		}
-		out += "\n\nController endpoint  " + cleanText(endpoint) + "\nModel  " + cleanText(m.state.cfg.Model) + "\n" + m.agentCounts()
+		connections := [][2]string{{"Controller endpoint", endpoint}}
+		if m.state.apiBaseURL != "" {
+			connections = append(connections, [2]string{"Application API", m.state.apiBaseURL})
+		}
+		out += "\n" + m.agentCounts() + "\n\n" + m.detailGroup("Connections", connections) + "\n\n" + m.detailGroup("Model", [][2]string{{"Model", m.state.cfg.Model}})
 		out += "\nUse /agents for membership and capacity details."
+	}
+	if m.state.discoveryProblem != "" {
+		out += "\n\n" + m.styles.failure.Render(cleanText(m.state.discoveryProblem))
 	}
 	if m.state.notice != "" {
 		out += "\n\n" + cleanText(m.state.notice)
 	}
-	if strings.Contains(m.notice, "\n") {
-		out += "\n\n" + cleanText(m.notice)
-	}
 	return out
 }
 
-func (m *screen) workerLabel(w *meshv1.WorkerInfo) string {
-	if !capacityFresh(m.state.statusAt, m.state.now) {
-		return "Unavailable"
+func (m *screen) workerStatus(w *meshv1.WorkerInfo) (label, action string) {
+	if m.state.statusError || !capacityFresh(m.state.statusAt, m.state.now) {
+		return "Unavailable", "Wait for a current Controller status."
 	}
-	if eligible(w, m.state.cfg.Model) {
-		return "Ready"
+	switch w.State {
+	case meshv1.WorkerState_WORKER_STATE_READY:
+		if eligible(w, m.state.cfg.Model) {
+			return "Ready", ""
+		}
+	case meshv1.WorkerState_WORKER_STATE_BUSY:
+		return "Busy", "Wait for the current request and its cleanup to finish."
+	case meshv1.WorkerState_WORKER_STATE_STARTING:
+		if w.GetReport().GetRuntimeState() == meshv1.RuntimeState_RUNTIME_STATE_STARTING {
+			return "Starting", "Wait for the model to load on the Agent Mac."
+		}
+		return "Starting", "Wait for the Controller to confirm Agent health."
+	case meshv1.WorkerState_WORKER_STATE_UNHEALTHY:
+		if w.LastError != "" && w.LastError != w.GetReport().GetLastError() {
+			// The Controller includes the recovery action for its own probe result.
+			return "Unhealthy", ""
+		}
+		return "Unhealthy", "Open /doctor on the Agent Mac to check the runtime."
+	case meshv1.WorkerState_WORKER_STATE_UNAVAILABLE:
+		return "Expired", "Check the Agent process and its Controller address so it can reconnect."
 	}
-	if w.State == meshv1.WorkerState_WORKER_STATE_BUSY {
-		return "Busy"
-	}
-	return "Unavailable"
+	return "Unavailable", "Check the Agent model and status on the Agent Mac."
 }
 
 func (m *screen) agentCounts() string {
@@ -106,7 +151,8 @@ func (m *screen) agentCounts() string {
 			if w == nil {
 				continue
 			}
-			switch m.workerLabel(w) {
+			label, _ := m.workerStatus(w)
+			switch label {
 			case "Ready":
 				ready++
 			case "Busy":
@@ -126,10 +172,14 @@ func (m *screen) agentsView() string {
 		if w == nil {
 			continue
 		}
-		out += "\n\n" + m.styles.accent.Bold(true).Render(agentName(w.WorkerId)) + "  " + m.statusLabel(m.workerLabel(w))
-		out += "\nHost  " + cleanText(w.GetHardware().GetHostname()) + "\nAgent listen  " + cleanText(w.Endpoint) + "\nAgent ID  " + cleanText(w.WorkerId)
-		if detail := w.GetReport().GetLastError(); detail != "" {
+		label, action := m.workerStatus(w)
+		out += "\n\n" + m.styles.accent.Bold(true).Render(agentName(w.WorkerId)) + "  " + m.statusLabel(label)
+		out += "\n" + m.detailGroup("", [][2]string{{"Host", w.GetHardware().GetHostname()}, {"Agent listen", w.Endpoint}, {"Model", w.GetModel().GetId()}, {"Agent ID", w.WorkerId}})
+		if detail := w.LastError; detail != "" {
 			out += "\n" + m.styles.failure.Render(cleanText(detail))
+		}
+		if action != "" {
+			out += "\n" + action
 		}
 	}
 	return out
@@ -141,7 +191,7 @@ func (m *screen) logsView(budget int) string {
 		label = "Paused · End resumes live logs"
 	}
 	header := m.wrap(m.section("Logs") + "\n" + m.styles.muted.Render(label))
-	footer := m.detailFooter("PgUp/PgDn Scroll · End Live\n/ Commands · Esc Back · Ctrl-C")
+	footer := m.detailFooter("PgUp/PgDn Scroll · End Live · / Commands · Esc Back · " + m.exitHint())
 	room := max(0, budget-lipgloss.Height(header)-lipgloss.Height(footer))
 	if room == 0 {
 		return header + "\n" + footer
@@ -160,9 +210,102 @@ func (m *screen) logsView(budget int) string {
 // Keep action feedback outside the scrollable details, including while logs
 // are paused. Longer address instructions remain in the status content.
 func (m *screen) detailFooter(controls string) string {
-	footer := m.wrap(m.styles.muted.Render(controls))
+	footer := m.controlsView(controls)
 	if m.notice != "" && !strings.Contains(m.notice, "\n") {
 		footer = m.wrap(m.styles.waiting.Render(cleanText(m.notice))) + "\n" + footer
 	}
 	return footer
+}
+
+// exitHint names what Ctrl-C does now. Active work is canceled first; a
+// running role asks for a second press before it exits.
+func (m *screen) exitHint() string {
+	if m.requestBusy() || m.state.operationBusy {
+		return "Ctrl-C Cancel"
+	}
+	return "Ctrl-C Exit"
+}
+
+func (m *screen) panelControls() string {
+	return "PgUp/PgDn Scroll · / Commands · Esc Back · " + m.exitHint()
+}
+
+// Wrap between hints so a key and its action stay together on narrow screens.
+func (m *screen) controlsView(controls string) string {
+	var lines []string
+	line := ""
+	for _, hint := range strings.Split(controls, " · ") {
+		next := hint
+		if line != "" {
+			next = line + " · " + hint
+		}
+		if line != "" && lipgloss.Width(next) > m.contentWidth() {
+			lines = append(lines, line)
+			line = hint
+		} else {
+			line = next
+		}
+	}
+	return m.styles.muted.Render(strings.Join(append(lines, line), "\n"))
+}
+
+func (m *screen) profileView() string {
+	out := m.section("Hardware profile")
+	if m.state.phase == profiling {
+		out += "\n" + m.activity() + " Collecting and saving hardware information…"
+	}
+	p := m.state.profile
+	if p.Hardware == nil {
+		out += "\n\nNo saved profile. Use /profile while the Agent is stopped."
+	} else {
+		h := p.Hardware
+		unknown := "Unknown"
+		cpu, cores, ram, gpu, memory := unknown, unknown, unknown, unknown, unknown
+		if h.Cpu != nil {
+			cpu = *h.Cpu
+		}
+		if h.CpuCores != nil {
+			cores = fmt.Sprint(*h.CpuCores)
+		}
+		if h.RamBytes != nil {
+			ram = fmt.Sprintf("%.1f GiB", float64(*h.RamBytes)/(1<<30))
+		}
+		if h.Gpu != nil {
+			gpu = *h.Gpu
+		}
+		if h.UnifiedMemory != nil {
+			memory = "No"
+			if *h.UnifiedMemory {
+				memory = "Yes (shared with RAM)"
+			}
+		}
+		out += "\n\n" + m.detailGroup("This Mac", [][2]string{{"Host", h.Hostname}, {"Architecture", h.Architecture}, {"OS", p.OS}, {"CPU", cpu}, {"CPU cores", cores}, {"RAM", ram}, {"GPU", gpu}, {"Unified memory", memory}})
+		out += "\n\n" + m.detailGroup("Saved record", [][2]string{{"Captured", p.CapturedAt.Local().Format("02 Jan 2006 15:04:05 MST")}, {"File", m.state.profilePath}})
+	}
+	if m.state.profileNotice != "" {
+		out += "\n\n" + cleanText(m.state.profileNotice)
+	}
+	if m.state.notice != "" {
+		out += "\n\n" + cleanText(m.state.notice)
+	}
+	out += "\n\nHardware inventory only. This is not an inference benchmark."
+	if m.state.phase == running {
+		out += "\nUse /stop, then /profile to refresh it."
+	} else {
+		out += "\nNext: /setup prepares model files; /start uses prepared files."
+	}
+	return out
+}
+
+func (m *screen) modelView() string {
+	state := "Not checked in this session"
+	if m.state.modelPrepared {
+		state = "Prepared files; runtime readiness is checked at /start"
+	}
+	out := m.section("Model") + "\n\n" + m.detailGroup("Current model", [][2]string{{"Model", m.state.cfg.Model}, {"State", state}, {"Context tokens", fmt.Sprint(m.state.cfg.ModelDescriptor.ContextTokens)}})
+	if m.state.cfg.ModelPath != "" {
+		out += "\n\n" + m.detailGroup("Local files", [][2]string{{"Model path", m.state.cfg.ModelPath}, {"Runtime", m.state.cfg.RuntimeBinary}})
+	}
+	out += "\n\n/setup  Prepare and verify model files.\n/start  Start the Agent with prepared files.\n\nThis MVP uses one configured model. No model catalog is installed."
+	return out
 }

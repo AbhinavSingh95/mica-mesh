@@ -31,8 +31,12 @@ func TestRolePickerShowsOnlyControllerAndAgent(t *testing.T) {
 func TestDirectRoleSkipsPicker(t *testing.T) {
 	for _, role := range []config.Role{config.RoleController, config.RoleWorker} {
 		text := newScreen(Options{Config: config.Default(), Role: role}).View().Content
-		if strings.Contains(text, "Choose a role") || !strings.Contains(text, "Checking") {
-			t.Errorf("direct role has no checking screen: %s", text)
+		want := "Checking"
+		if role == config.RoleWorker {
+			want = "Agent workspace"
+		}
+		if strings.Contains(text, "Choose a role") || !strings.Contains(text, want) {
+			t.Errorf("direct role did not open its screen: %s", text)
 		}
 	}
 }
@@ -109,16 +113,30 @@ func TestControllerEditorHasVisibleCursor(t *testing.T) {
 		t.Fatal("focused prompt has no terminal cursor")
 	}
 }
-func TestStatusRefreshPreservesControllerSelection(t *testing.T) {
+func TestStatusRefreshPreservesPickedRole(t *testing.T) {
+	m := newScreen(Options{})
+	m.mailbox = newMailbox()
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.mailbox.publish(m.state)
+	m.Update(observationMsg{})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireAction(t, m, action{kind: chooseRole, role: config.RoleWorker})
+}
+
+func TestDiscoveryRefreshPreservesSelectedController(t *testing.T) {
 	m := newScreen(Options{Role: config.RoleWorker})
-	m.selection = 1
 	m.state.phase = running
 	m.mailbox = newMailbox()
-	m.mailbox.publish(sessionSnapshot{role: config.RoleWorker, phase: running, candidates: []discovery.Candidate{{Address: "a"}, {Address: "b"}}})
+	m.state.candidates = []discovery.Candidate{{InstanceID: "b", Address: "10.0.0.2:50051"}, {InstanceID: "c", Address: "10.0.0.3:50051"}}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	// Another Controller appears ahead of the selected instance, which now
+	// advertises a different address.
+	next := m.state
+	next.candidates = []discovery.Candidate{{InstanceID: "a", Address: "10.0.0.1:50051"}, m.state.candidates[0], {InstanceID: "c", Address: "10.0.0.4:50051"}}
+	m.mailbox.publish(next)
 	m.Update(observationMsg{})
-	if m.selection != 1 {
-		t.Fatal("poll resets keyboard choice")
-	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireAction(t, m, action{kind: chooseController, value: "10.0.0.4:50051"})
 }
 func TestCompletionCannotOvertakeAcceptedText(t *testing.T) {
 	m := newScreen(Options{Role: config.RoleController})
@@ -160,8 +178,13 @@ func TestControllerLayoutKeepsPromptAndControls(t *testing.T) {
 		w.Model.Id = m.state.cfg.Model
 		m.state.status = &meshv1.GetClusterStatusResponse{Workers: []*meshv1.WorkerInfo{w}}
 		m.records = []record{{id: "one", prompt: "request", response: strings.Repeat("answer\n", 30), done: true}}
+		m.state.apiBaseURL = "http://127.0.0.1:8081/v1"
 		v := m.View()
-		for _, text := range []string{"Each prompt is a new request.", "Enter a prompt", "Enter Send", "Ctrl-C"} {
+		want := []string{"Each prompt is a new request.", "Enter a prompt", "Enter Send", "Ctrl-C Exit"}
+		if size[0] >= 80 {
+			want = append(want, "API http://127.0.0.1:8081/v1")
+		}
+		for _, text := range want {
 			if !strings.Contains(v.Content, text) {
 				t.Errorf("%dx%d hid %q:\n%s", size[0], size[1], text, v.Content)
 			}
@@ -278,5 +301,20 @@ func TestQueuedPromptSurvivesStatusChangeBeforeAdmission(t *testing.T) {
 				t.Fatal("rejected draft was lost or became a request")
 			}
 		})
+	}
+}
+
+func TestCompletionSummary(t *testing.T) {
+	for _, tc := range []struct {
+		r    record
+		want string
+	}{
+		{record{first: 200 * time.Millisecond, total: 1200 * time.Millisecond, outputTokens: 51, finish: "length"}, "Complete · First text 200 ms · Total 1.2 s · 51 tokens · 50 tok/s · Stopped at the token limit"},
+		{record{first: 40 * time.Millisecond, total: 90 * time.Millisecond, finish: "stop"}, "Complete · First text 40 ms · Total 90 ms"},
+		{record{total: 3 * time.Second, outputTokens: 1, finish: "stop"}, "Complete · Total 3.0 s · 1 token"},
+	} {
+		if got := completion(tc.r); got != tc.want {
+			t.Errorf("completion(%+v) = %q, want %q", tc.r, got, tc.want)
+		}
 	}
 }

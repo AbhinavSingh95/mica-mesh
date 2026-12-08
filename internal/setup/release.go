@@ -14,7 +14,7 @@ import (
 	"io"
 	"os"
 	"path"
-	"runtime"
+	"regexp"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -23,14 +23,17 @@ import (
 // Release describes the immutable native release payload. Model identity and
 // download addresses belong to compiled defaults, never this manifest.
 type Release struct {
-	Schema         int           `json:"schema"`
-	Version        string        `json:"version"`
-	Architecture   string        `json:"architecture"`
-	RuntimeVersion string        `json:"runtime_version"`
-	RuntimeCommit  string        `json:"runtime_commit"`
-	Backend        string        `json:"backend"`
-	TestedOS       []string      `json:"tested_os"`
-	Files          []ReleaseFile `json:"files"`
+	Schema                  int           `json:"schema"`
+	Version                 string        `json:"version"`
+	Architecture            string        `json:"architecture"`
+	RuntimeVersion          string        `json:"runtime_version"`
+	RuntimeCommit           string        `json:"runtime_commit"`
+	Backend                 string        `json:"backend"`
+	TestedOS                []string      `json:"tested_os,omitempty"` // Legacy schema 1.
+	SourceRevision          string        `json:"source_revision,omitempty"`
+	RuntimeBuildOS          string        `json:"runtime_build_os,omitempty"`
+	RuntimeDeploymentTarget string        `json:"runtime_deployment_target,omitempty"`
+	Files                   []ReleaseFile `json:"files"`
 }
 
 // ReleaseFile records one regular payload file, relative to ReleaseRoot.
@@ -67,18 +70,18 @@ func LoadRelease(ctx context.Context, root string) (release Release, err error) 
 	}
 	data, readErr := io.ReadAll(io.LimitReader(manifest, maxManifestBytes+1))
 	if err := errors.Join(readErr, manifest.Close()); err != nil {
-		return Release{}, fmt.Errorf("read release manifest: %w", err)
+		return Release{}, fmt.Errorf("read release manifest: %w; reinstall the native package", err)
 	}
 	if len(data) > maxManifestBytes {
 		return Release{}, errors.New("release manifest exceeds 64 KiB; reinstall the native package")
 	}
-	if err := strictJSON(data); err != nil {
-		return Release{}, fmt.Errorf("decode release manifest: %w; reinstall the native package", err)
-	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&release); err != nil {
-		return Release{}, fmt.Errorf("decode release manifest: %w", err)
+		return Release{}, fmt.Errorf("decode release manifest: %w; reinstall the native package", err)
+	}
+	if err := strictJSON(data, release.Schema); err != nil {
+		return Release{}, fmt.Errorf("decode release manifest: %w; reinstall the native package", err)
 	}
 	if err := validateRelease(release); err != nil {
 		return Release{}, fmt.Errorf("invalid release: %w; reinstall the native package", err)
@@ -86,7 +89,7 @@ func LoadRelease(ctx context.Context, root string) (release Release, err error) 
 	listed := make(map[string]ReleaseFile, len(release.Files))
 	for _, entry := range release.Files {
 		if _, exists := listed[entry.Path]; exists {
-			return Release{}, fmt.Errorf("duplicate release path %q", entry.Path)
+			return Release{}, fmt.Errorf("duplicate release path %q; reinstall the native package", entry.Path)
 		}
 		listed[entry.Path] = entry
 	}
@@ -94,42 +97,83 @@ func LoadRelease(ctx context.Context, root string) (release Release, err error) 
 		return Release{}, fmt.Errorf("check release inventory: %w; reinstall the native package", err)
 	}
 	for _, entry := range release.Files {
-		if err := verifyFile(ctx, fd, entry, release.Architecture); err != nil {
+		if err := verifyFile(ctx, fd, entry); err != nil {
 			return Release{}, fmt.Errorf("verify release file %q: %w; reinstall the native package", entry.Path, err)
 		}
 	}
 	return release, nil
 }
 
-func validateRelease(r Release) error {
-	if r.Schema != 1 {
-		return errors.New("schema must be 1")
-	}
-	if r.Version == "" || r.Version == "." || r.Version == ".." || strings.ContainsAny(r.Version, "/\\") {
+var macOSVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+(\.[0-9]+)?$`)
+
+func validateVersion(v string) error {
+	if v == "" || v == "." || v == ".." || strings.ContainsAny(v, "/\\") {
 		return errors.New("product version must be a directory name")
 	}
-	for _, c := range r.Version {
+	for _, c := range v {
 		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || strings.ContainsRune(".-_", c)) {
 			return errors.New("invalid product version")
 		}
 	}
-	if r.Architecture != runtime.GOARCH || (r.Architecture != "arm64" && r.Architecture != "amd64") {
-		return errors.New("package architecture differs from the native process")
+	return nil
+}
+
+// InstalledVersion reads this executable's product version for display. It
+// reads only the bounded manifest and does not verify payload files; LoadRelease
+// verifies them before any file is used. It returns "" outside an installed package.
+func InstalledVersion() string {
+	layout, err := (Layout{}).Resolve(false)
+	if err != nil {
+		return ""
 	}
-	backend := "cpu"
-	if r.Architecture == "arm64" {
-		backend = "metal"
+	fd, err := unix.Open(layout.ReleaseRoot, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return ""
 	}
-	if r.Backend != backend || r.RuntimeVersion != "0.5.0" || r.RuntimeCommit != runtimeCommit {
-		return errors.New("runtime identity or native backend differs from the pinned build")
+	defer unix.Close(fd)
+	manifest, err := openRegular(fd, "release.json")
+	if err != nil {
+		return ""
 	}
-	if len(r.TestedOS) == 0 {
-		return errors.New("tested OS versions are required")
+	defer manifest.Close()
+	var release struct {
+		Version string `json:"version"`
 	}
-	for _, version := range r.TestedOS {
-		if strings.TrimSpace(version) == "" {
-			return errors.New("tested OS version must not be empty")
+	if json.NewDecoder(io.LimitReader(manifest, maxManifestBytes)).Decode(&release) != nil || validateVersion(release.Version) != nil {
+		return ""
+	}
+	return release.Version
+}
+
+func validateRelease(r Release) error {
+	switch r.Schema {
+	case 1:
+		if len(r.TestedOS) == 0 {
+			return errors.New("legacy tested OS versions are required")
 		}
+		for _, version := range r.TestedOS {
+			if strings.TrimSpace(version) == "" {
+				return errors.New("tested OS version must not be empty")
+			}
+		}
+	case 2:
+		if hash, err := hex.DecodeString(r.SourceRevision); err != nil || len(hash) != 20 {
+			return errors.New("a full Git source revision is required")
+		}
+		if !macOSVersion.MatchString(r.RuntimeBuildOS) || !macOSVersion.MatchString(r.RuntimeDeploymentTarget) {
+			return errors.New("runtime build OS and deployment target must be macOS versions")
+		}
+	default:
+		return fmt.Errorf("unsupported release schema %d", r.Schema)
+	}
+	if err := validateVersion(r.Version); err != nil {
+		return err
+	}
+	if r.Architecture != "arm64" {
+		return errors.New("package architecture is not Apple silicon")
+	}
+	if r.Backend != "metal" || r.RuntimeVersion != "0.5.0" || r.RuntimeCommit != runtimeCommit {
+		return errors.New("runtime identity or native backend differs from the pinned build")
 	}
 	// The pinned build is static and embeds Metal. Its only runtime file is the
 	// server. The aggregate notice includes the enabled third-party components.
@@ -166,10 +210,17 @@ func validPath(name string) bool {
 	return name != "" && name != "." && !strings.ContainsAny(name, "\\\x00") && !path.IsAbs(name) && path.Clean(name) == name && name != ".." && !strings.HasPrefix(name, "../")
 }
 
-// Token validation rejects duplicate/null values and case variants before the
-// typed decoder, which otherwise accepts case-insensitive JSON field names.
-func strictJSON(data []byte) error {
-	fields := map[string]bool{"schema": true, "version": true, "architecture": true, "runtime_version": true, "runtime_commit": true, "backend": true, "tested_os": true, "files": true, "path": true, "size_bytes": true, "sha256": true, "purpose": true}
+// Token validation rejects duplicate/null values and case variants that the
+// typed decoder accepts. The field set belongs to the decoded schema.
+func strictJSON(data []byte, schema int) error {
+	fields := map[string]bool{"schema": true, "version": true, "architecture": true, "runtime_version": true, "runtime_commit": true, "backend": true, "files": true, "path": true, "size_bytes": true, "sha256": true, "purpose": true}
+	if schema == 1 {
+		fields["tested_os"] = true
+	} else {
+		fields["source_revision"] = true
+		fields["runtime_build_os"] = true
+		fields["runtime_deployment_target"] = true
+	}
 	return strictJSONFields(data, fields)
 }
 
@@ -323,7 +374,7 @@ func checkInventory(ctx context.Context, directory *os.File, prefix string, list
 	return nil
 }
 
-func verifyFile(ctx context.Context, rootFD int, entry ReleaseFile, arch string) (err error) {
+func verifyFile(ctx context.Context, rootFD int, entry ReleaseFile) (err error) {
 	file, err := openRegular(rootFD, entry.Path)
 	if err != nil {
 		return err
@@ -340,7 +391,7 @@ func verifyFile(ctx context.Context, rootFD int, entry ReleaseFile, arch string)
 		if info.Mode()&0111 == 0 {
 			return errors.New("binary is not executable")
 		}
-		if err := verifyNative(file, info.Size(), arch, entry.Purpose == "runtime" && arch == "arm64"); err != nil {
+		if err := verifyNative(file, info.Size(), entry.Purpose == "runtime"); err != nil {
 			return err
 		}
 	}
@@ -370,7 +421,7 @@ func verifyFile(ctx context.Context, rootFD int, entry ReleaseFile, arch string)
 // Read only the load commands needed for the pinned static payload. A general
 // Mach-O parser also loads command-selected symbol tables; these are unnecessary
 // for release verification and could allocate beyond the manifest input bound.
-func verifyNative(file *os.File, size int64, arch string, metal bool) error {
+func verifyNative(file *os.File, size int64, metal bool) error {
 	var header [32]byte
 	if _, err := file.ReadAt(header[:], 0); err != nil {
 		return err
@@ -379,11 +430,7 @@ func verifyNative(file *os.File, size int64, arch string, metal bool) error {
 	if order.Uint32(header[:4]) != macho.Magic64 {
 		return errors.New("binary is not native 64-bit Mach-O")
 	}
-	cpu := uint32(macho.CpuAmd64)
-	if arch == "arm64" {
-		cpu = uint32(macho.CpuArm64)
-	}
-	if order.Uint32(header[4:8]) != cpu || order.Uint32(header[12:16]) != uint32(macho.TypeExec) {
+	if order.Uint32(header[4:8]) != uint32(macho.CpuArm64) || order.Uint32(header[12:16]) != uint32(macho.TypeExec) {
 		return errors.New("binary architecture or executable type differs from package")
 	}
 	count := order.Uint32(header[16:20])

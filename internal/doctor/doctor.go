@@ -4,6 +4,7 @@ package doctor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -94,17 +95,29 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		return err == nil
 	}
 	port := func(name, address, action string) bool {
+		if ctx.Err() != nil {
+			return false
+		}
 		if mode == Active {
 			report.Checks = append(report.Checks, Check{Name: name, State: NotChecked, Detail: "This session owns the role. See current status; no new port bind was attempted."})
 			return true
 		}
-		return record(name, "Available at check time.", action, checkPort(ctx, address))
+		err := checkPort(ctx, address)
+		if ctx.Err() != nil {
+			return false
+		}
+		return record(name, "Available at check time.", action, err)
 	}
-	var archErr error
-	if runtime.GOARCH != "arm64" && runtime.GOARCH != "amd64" {
-		archErr = errors.New("unsupported native architecture")
+	// Only the Agent runs the Metal runtime. The Controller and the client also
+	// run on Intel Macs.
+	ready := true
+	if role == Agent {
+		var archErr error
+		if runtime.GOARCH != "arm64" {
+			archErr = errors.New("unsupported native architecture")
+		}
+		ready = record("architecture", runtime.GOARCH, "Install the native package on an Apple silicon Mac.", archErr)
 	}
-	ready := record("architecture", runtime.GOARCH, "Install the native package on an arm64 or amd64 Mac.", archErr)
 	roles := config.Role(0)
 	if role == Controller {
 		roles = config.RoleController
@@ -118,64 +131,81 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 	}
 	if role == Controller {
 		port("controller port", cfg.ControllerListen, "Stop the process you own on this port, or set --controller-listen HOST:PORT.")
+		port("application API port", cfg.HTTPListen, "Stop the process you own on this port, or set --http-listen HOST:PORT.")
+	}
+	if err := ctx.Err(); err != nil {
+		return report, err
 	}
 	if role != Agent {
 		report.Checks = append(report.Checks, Check{Name: "Agent files and runtime", State: NotChecked, Detail: "This role needs no local runtime or model."}, Check{Name: "controller connection", State: NotChecked, Detail: "Doctor makes no outbound connection. Use mica-mesh status to check the controller."})
 		return report, ctx.Err()
 	}
-	managed := cfg.RuntimeBinary == "" || cfg.ModelPath == ""
-	if managed {
-		resolved, err := setup.ResolveManaged(ctx, cfg, config.AssetFields{RuntimeBinary: cfg.RuntimeBinary != "", ModelPath: cfg.ModelPath != "", Backend: true}, layout)
-		ready = record("managed files", "Installed file identities are valid.", "Run mica-mesh setup. If the runtime bundle is missing, install the native package.", err) && ready
-		if err == nil {
+	managedModel := cfg.ModelPath == ""
+	if cfg.RuntimeBinary == "" || managedModel {
+		var err error
+		layout, err = layout.Resolve(managedModel)
+		if err != nil {
+			return report, err
+		}
+		resolved, _, err := setup.ResolveManaged(ctx, cfg, config.AssetFields{RuntimeBinary: cfg.RuntimeBinary != "", ModelPath: !managedModel}, layout)
+		if interrupted := ctx.Err(); interrupted != nil {
+			return report, interrupted
+		}
+		action := "Use /setup in the Agent workspace or run mica-mesh setup."
+		var unavailable *setup.ErrNotPrepared
+		if errors.As(err, &unavailable) {
+			err = unavailable.Cause
+			if unavailable.PackageInvalid {
+				action = "Install the native package, then run doctor again."
+			}
+		}
+		if err != nil {
+			err = fmt.Errorf("package %s: %w", layout.ReleaseRoot, err)
+		} else {
 			cfg = resolved
 		}
-		ready = record("data folder", "Existing parent permits writes; no file was created.", "Give your user write access to the managed data folder, then run doctor again.", writableParent(layout.DataRoot)) && ready
+		ready = record("managed files", "Verified package: "+layout.ReleaseRoot, action, err) && ready
+	}
+	if managedModel {
+		folderErr := writableParent(layout.DataRoot)
+		if folderErr != nil {
+			folderErr = fmt.Errorf("%s: %w", layout.DataRoot, folderErr)
+		}
+		ready = record("data folder", layout.DataRoot, "Give your user write access to the managed data folder, then run doctor again.", folderErr) && ready
 	}
 	if cfg.RuntimeBinary != "" {
-		ready = record("runtime file", cfg.RuntimeBinary, "Set --runtime-binary to an executable llama-server file, or run mica-mesh setup.", checkFile(cfg.RuntimeBinary, true)) && ready
+		ready = record("runtime file", cfg.RuntimeBinary, "Set --runtime-binary to an executable llama-server file, or run mica-mesh setup.", setup.CheckAsset(cfg.RuntimeBinary, true)) && ready
 	}
 	if cfg.ModelPath != "" {
-		ready = record("model file", cfg.ModelPath, "Set --model-path to the prepared GGUF file, or run mica-mesh setup.", checkFile(cfg.ModelPath, false)) && ready
+		ready = record("model file", cfg.ModelPath, "Set --model-path to the prepared GGUF file, or run mica-mesh setup.", setup.CheckAsset(cfg.ModelPath, false)) && ready
 	}
 	ready = port("Agent port", cfg.WorkerListen, "Stop the process you own on this port, or set --worker-listen HOST:PORT.") && ready
 	ready = port("runtime port", net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.RuntimePort)), "Keep the current port owner running; set --runtime-port to a free port.") && ready
+	if err := ctx.Err(); err != nil {
+		return report, err
+	}
 	if mode == Active {
 		report.Checks = append(report.Checks, Check{Name: "runtime probe", State: NotChecked, Detail: "The active Agent supplies runtime health. No extra runtime was started."})
 	} else if mode == Probe && ready {
 		rt := newRuntime()
 		startup, cancel := context.WithTimeout(ctx, 120*time.Second)
-		startErr := rt.Start(startup, meshruntime.Config{BinaryPath: cfg.RuntimeBinary, ModelPath: cfg.ModelPath, Backend: cfg.Backend, Port: cfg.RuntimePort, Model: cfg.ModelDescriptor})
+		startErr := rt.Start(startup, meshruntime.Config{BinaryPath: cfg.RuntimeBinary, ModelPath: cfg.ModelPath, Port: cfg.RuntimePort, Model: cfg.ModelDescriptor})
 		cancel()
 		// Cleanup outlives caller cancellation, within the runtime's existing bounded
 		// termination/reap policy. Stop is required even after a partial Start.
 		cleanup, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		stopErr := rt.Stop(cleanup)
 		cancelCleanup()
-		record("runtime probe", "Runtime became ready and stopped.", "Check the runtime and model paths, backend, and --runtime-port; then run doctor --probe again.", errors.Join(startErr, stopErr))
+		if err := ctx.Err(); err != nil {
+			return report, errors.Join(err, stopErr)
+		}
+		record("runtime probe", "Runtime became ready and stopped.", "Check the runtime and model paths and --runtime-port; then run doctor --probe again.", errors.Join(startErr, stopErr))
 	} else {
 		report.Checks = append(report.Checks, Check{Name: "runtime probe", State: NotChecked, Detail: "Use doctor --probe after the required local checks pass."})
 	}
 	return report, ctx.Err()
 }
 
-func checkFile(path string, executable bool) error {
-	if !filepath.IsAbs(path) {
-		return errors.New("file path must be absolute")
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return errors.New("path is not a regular file")
-	}
-	mode := uint32(unix.R_OK)
-	if executable {
-		mode |= unix.X_OK
-	}
-	return unix.Access(path, mode)
-}
 func writableParent(path string) error {
 	if !filepath.IsAbs(path) {
 		return errors.New("managed data folder must be absolute")

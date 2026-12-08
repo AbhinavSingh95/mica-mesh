@@ -193,7 +193,7 @@ func (f *fixture) worker(rt *runtimeControl) *workerProcess {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(f.ctx)
 	w := &workerProcess{id: uuid.NewString(), rt: rt, cancel: cancel, done: make(chan error, 1)}
-	w.svc = worker.New(w.id, mesh.Config{Backend: "cpu", Model: model}, &meshv1.HardwareInfo{Hostname: w.id}, rt)
+	w.svc = worker.New(w.id, mesh.Config{Model: model}, &meshv1.HardwareInfo{Hostname: w.id}, rt)
 	w.rpc = f.server("", func(g *grpc.Server) { meshv1.RegisterWorkerServiceServer(g, w.svc) })
 	f.workers = append(f.workers, w)
 	go func() { w.done <- w.svc.RunRuntime(ctx) }()
@@ -258,14 +258,14 @@ func (f *fixture) membership(c *controllerProcess, w *workerProcess) {
 	w.memberDone = make(chan error, 1)
 	address := c.rpc.address
 	go func() {
-		w.memberDone <- worker.RunMembership(ctx, w.svc, w.rpc.address, func(context.Context) (string, error) { return address, nil }, nil)
+		w.memberDone <- worker.RunMembership(ctx, w.svc, w.rpc.address, func(context.Context) (string, error) { return address, nil }, nil, nil)
 	}()
 }
 func (f *fixture) register(c *controllerProcess, w *workerProcess) {
 	f.t.Helper()
 	rpc, cancel := context.WithTimeout(f.ctx, 2*time.Second)
 	defer cancel()
-	_, err := c.client.RegisterWorker(rpc, &meshv1.RegisterWorkerRequest{WorkerId: w.id, Endpoint: w.rpc.address, ProtocolMajor: protocol.Major, Hardware: &meshv1.HardwareInfo{Hostname: w.id}, RuntimeVersion: "fake", Backend: "cpu", Model: &meshv1.ModelDescriptor{Id: model.ID, Sha256: model.SHA256, ContextTokens: 2048}, Capacity: 1, Report: w.svc.Report()})
+	_, err := c.client.RegisterWorker(rpc, &meshv1.RegisterWorkerRequest{WorkerId: w.id, Endpoint: w.rpc.address, ProtocolMajor: protocol.Major, Hardware: &meshv1.HardwareInfo{Hostname: w.id}, RuntimeVersion: "fake", Model: &meshv1.ModelDescriptor{Id: model.ID, Sha256: model.SHA256, ContextTokens: 2048}, Capacity: 1, Report: w.svc.Report()})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func (f *fixture) signal(ch <-chan struct{}) {
 	}
 }
 func request() *meshv1.InferenceRequest {
-	return &meshv1.InferenceRequest{RequestId: uuid.NewString(), ModelId: model.ID, Prompt: "hello", MaxOutputTokens: 128}
+	return &meshv1.InferenceRequest{RequestId: uuid.NewString(), ModelId: model.ID, Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "hello"}}, MaxOutputTokens: 128}
 }
 func (f *fixture) infer(c *controllerProcess, ctx context.Context, req *meshv1.InferenceRequest) grpc.ServerStreamingClient[meshv1.InferenceEvent] {
 	f.t.Helper()
@@ -391,6 +391,62 @@ func failed(t *testing.T, s grpc.ServerStreamingClient[meshv1.InferenceEvent]) c
 		if e.GetCompleted() != nil {
 			t.Fatal("failed request emitted Completed")
 		}
+	}
+}
+
+// Count RPCs separately from runtime entry so a transport failure cannot pass
+// the stale endpoint test without reaching the replacement Agent.
+type countedWorker struct {
+	*worker.Service
+	calls atomic.Int32
+}
+
+func (w *countedWorker) Dispatch(req *meshv1.DispatchRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+	w.calls.Add(1)
+	return w.Service.Dispatch(req, out)
+}
+
+func TestStaleDispatchAtReusedEndpoint(t *testing.T) {
+	f := newFixture(t)
+	c := f.controller("", nil)
+	old := f.worker(newRuntime())
+	f.runtimeReady(old)
+	f.register(c, old)
+	f.ready(c, 1)
+	f.stopWorker(old)
+
+	next := f.worker(newRuntime())
+	f.runtimeReady(next)
+	f.stopRPC(next.rpc)
+	receiver := &countedWorker{Service: next.svc}
+	next.rpc = f.server(old.rpc.address, func(g *grpc.Server) { meshv1.RegisterWorkerServiceServer(g, receiver) })
+
+	stale := f.infer(c, f.ctx, request())
+	if _, err := stale.Recv(); status.Code(err) != codes.Unavailable {
+		t.Errorf("stale dispatch returned %v, want Unavailable before Started", err)
+	}
+	if receiver.calls.Load() != 1 || next.rt.attempts() != 0 {
+		t.Fatalf("stale dispatch reached Agent %d times and runtime %d times", receiver.calls.Load(), next.rt.attempts())
+	}
+	f.register(c, next)
+	f.eventually(func() bool {
+		for _, row := range f.rows(c) {
+			if row.WorkerId == next.id && row.State == meshv1.WorkerState_WORKER_STATE_READY {
+				return true
+			}
+		}
+		return false
+	}, "replacement Agent did not pass its reverse probe")
+
+	req := request()
+	fresh := f.infer(c, f.ctx, req)
+	if got := started(t, fresh, req); got != next.id {
+		t.Fatalf("fresh request started on %q, want %q", got, next.id)
+	}
+	partial(t, fresh)
+	finish(t, fresh)
+	if receiver.calls.Load() != 2 || next.rt.attempts() != 1 {
+		t.Fatalf("total Agent calls=%d, runtime calls=%d", receiver.calls.Load(), next.rt.attempts())
 	}
 }
 
@@ -805,8 +861,8 @@ type observedWorker struct {
 	done            chan error
 }
 
-func (w *observedWorker) Generate(r *meshv1.InferenceRequest, s grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
-	err := w.Service.Generate(r, &observedSend{ServerStreamingServer: s, entered: w.entered, exited: w.exited})
+func (w *observedWorker) Dispatch(r *meshv1.DispatchRequest, s grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+	err := w.Service.Dispatch(r, &observedSend{ServerStreamingServer: s, entered: w.entered, exited: w.exited})
 	w.done <- err
 	return err
 }

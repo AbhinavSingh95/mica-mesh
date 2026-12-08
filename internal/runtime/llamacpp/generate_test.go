@@ -8,6 +8,7 @@ import (
 	mesh "github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,9 @@ import (
 )
 
 func request() mesh.Request {
-	return mesh.Request{ID: "request-id", ModelID: "test-model", Prompt: "Hello 🌏", MaxOutputTokens: 512}
+	return mesh.Request{ID: "request-id", ModelID: "test-model", MaxOutputTokens: 512, Messages: []mesh.Message{
+		{Role: mesh.RoleSystem, Content: "Be brief."}, {Role: mesh.RoleUser, Content: "Hi"},
+		{Role: mesh.RoleAssistant, Content: "Hello."}, {Role: mesh.RoleUser, Content: "Hello 🌏"}}}
 }
 func collect(r *Runtime, ctx context.Context, req mesh.Request) ([]mesh.Event, error) {
 	var events []mesh.Event
@@ -27,13 +30,13 @@ func TestGenerateEventOrder(t *testing.T) {
 	f := setup(t)
 	f.templateHandler = func(w http.ResponseWriter, req *http.Request) {
 		var body struct {
-			Messages            []struct{ Role, Content string }
+			Messages            []mesh.Message
 			AddGenerationPrompt bool `json:"add_generation_prompt"`
 		}
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if len(body.Messages) != 2 || body.Messages[0].Role != "system" || body.Messages[0].Content != "You are a helpful assistant." || body.Messages[1].Role != "user" || body.Messages[1].Content != request().Prompt || !body.AddGenerationPrompt {
+		if !slices.Equal(body.Messages, request().Messages) || !body.AddGenerationPrompt {
 			t.Errorf("template body = %+v", body)
 		}
 		io.WriteString(w, `{"prompt":"formatted conversation"}`)
@@ -64,6 +67,37 @@ func TestGenerateEventOrder(t *testing.T) {
 		t.Fatalf("events = %+v", events)
 	}
 	ready(t, r)
+}
+
+// Application sampling reaches llama.cpp unchanged; absent controls stay absent.
+func TestSamplingReachesCompletion(t *testing.T) {
+	temperature, topP, seed := 0.2, 0.9, uint32(42)
+	for _, tc := range []struct {
+		sampling mesh.Sampling
+		want     string
+	}{
+		{mesh.Sampling{}, `{"n_predict":512,"prompt":"formatted conversation","stream":true,"temperature":0.7}`},
+		{mesh.Sampling{Temperature: &temperature, TopP: &topP, Seed: &seed, Stop: []string{"END"}}, `{"n_predict":512,"prompt":"formatted conversation","seed":42,"stop":["END"],"stream":true,"temperature":0.2,"top_p":0.9}`},
+	} {
+		f := setup(t)
+		f.templateHandler = func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"prompt":"formatted conversation"}`) }
+		f.generateHandler = func(w http.ResponseWriter, req *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if got, _ := json.Marshal(body); string(got) != tc.want {
+				t.Errorf("completion body = %s, want %s", got, tc.want)
+			}
+			frame(w, `{"content":"ok","stop":true,"stop_type":"word"}`)
+		}
+		r := running(t, f)
+		req := request()
+		req.Sampling = tc.sampling
+		if _, err := collect(r, bound(t), req); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 func TestContextBudgetIncludesTemplateAndOutput(t *testing.T) {
 	for _, n := range []int{1536, 1537} {
@@ -402,7 +436,7 @@ func TestGenerationPreflightOwnsActivity(t *testing.T) {
 	ready(t, r)
 }
 func TestGenerateRejectsInvalidRequests(t *testing.T) {
-	for name, mutate := range map[string]func(*mesh.Request){"empty": func(q *mesh.Request) { q.Prompt = "" }, "oversized": func(q *mesh.Request) { q.Prompt = strings.Repeat("x", 16385) }, "utf8": func(q *mesh.Request) { q.Prompt = "\xff" }, "output zero": func(q *mesh.Request) { q.MaxOutputTokens = 0 }, "output large": func(q *mesh.Request) { q.MaxOutputTokens = 513 }, "model": func(q *mesh.Request) { q.ModelID = "other" }} {
+	for name, mutate := range map[string]func(*mesh.Request){"no messages": func(q *mesh.Request) { q.Messages = nil }, "empty": func(q *mesh.Request) { q.Messages[3].Content = "" }, "oversized": func(q *mesh.Request) { q.Messages[3].Content = strings.Repeat("x", 16385) }, "utf8": func(q *mesh.Request) { q.Messages[3].Content = "\xff" }, "last role": func(q *mesh.Request) { q.Messages = q.Messages[:3] }, "output zero": func(q *mesh.Request) { q.MaxOutputTokens = 0 }, "output large": func(q *mesh.Request) { q.MaxOutputTokens = 513 }, "model": func(q *mesh.Request) { q.ModelID = "other" }} {
 		t.Run(name, func(t *testing.T) {
 			f := setup(t)
 			r := running(t, f)
@@ -494,7 +528,7 @@ func TestTemplateRejectsInvalidUTF8(t *testing.T) {
 	}
 }
 func TestTokenizationAndTemplateFailures(t *testing.T) {
-	for name, payload := range map[string]string{"missing": "{}", "bad id": "{\"tokens\":[\"x\"]}", "negative": "{\"tokens\":[-1]}", "empty": "{\"tokens\":[]}", "trailing": "{\"tokens\":[1]}{}", "oversized": strings.Repeat(" ", 65537) + `{"tokens":[1]}`} {
+	for name, payload := range map[string]string{"missing": "{}", "bad id": "{\"tokens\":[\"x\"]}", "null": `{"tokens":[null]}`, "null after id": `{"tokens":[1,null]}`, "negative": "{\"tokens\":[-1]}", "empty": "{\"tokens\":[]}", "trailing": "{\"tokens\":[1]}{}", "oversized": strings.Repeat(" ", 65537) + `{"tokens":[1]}`} {
 		t.Run(name, func(t *testing.T) {
 			f := setup(t)
 			f.tokenHandler = func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, payload) }

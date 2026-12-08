@@ -57,8 +57,18 @@ type childProcess struct {
 
 // New constructs an unhealthy runtime with no owned child.
 func New() *Runtime {
-	return &Runtime{health: mesh.Health{State: mesh.StateUnhealthy}, client: &http.Client{Transport: &http.Transport{MaxIdleConns: 2, MaxIdleConnsPerHost: 2, IdleConnTimeout: 30 * time.Second}}}
+	return &Runtime{
+		health: mesh.Health{State: mesh.StateUnhealthy},
+		client: &http.Client{
+			Transport: &http.Transport{MaxIdleConns: 2, MaxIdleConnsPerHost: 2, IdleConnTimeout: 30 * time.Second},
+			// All runtime requests belong to this child's loopback endpoint.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
 }
+
+// metalDevice matches the Apple GPU that the packaged Metal runtime reports.
+var metalDevice = regexp.MustCompile(`(?m)^\s*MTL0:`)
 
 // Start validates local artifacts, starts the owned server, and waits through warm-up.
 // Failure stops/reaps the child. Successful startup does not attach the child lifetime
@@ -98,17 +108,12 @@ func (r *Runtime) Start(ctx context.Context, cfg mesh.Config) (err error) {
 	if _, err = r.runCheck(ctx, cfg.BinaryPath, "--version"); err != nil {
 		return err
 	}
-	device, layers := "none", "0"
-	if cfg.Backend == "metal" {
-		var output string
-		output, err = r.runCheck(ctx, cfg.BinaryPath, "--list-devices")
-		if err != nil {
-			return err
-		}
-		if !regexp.MustCompile(`(?m)^\s*MTL0:`).MatchString(output) {
-			return fmt.Errorf("metal device MTL0 unavailable: %w", mesh.ErrInvalidInput)
-		}
-		device, layers = "MTL0", "all"
+	var devices string
+	if devices, err = r.runCheck(ctx, cfg.BinaryPath, "--list-devices"); err != nil {
+		return err
+	}
+	if !metalDevice.MatchString(devices) {
+		return fmt.Errorf("metal device MTL0 unavailable: %w", mesh.ErrInvalidInput)
 	}
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port))
 	listener, listenErr := net.Listen("tcp", address)
@@ -121,12 +126,10 @@ func (r *Runtime) Start(ctx context.Context, cfg mesh.Config) (err error) {
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	args := []string{"--model", cfg.ModelPath, "--offline", "--host", "127.0.0.1", "--port", strconv.Itoa(cfg.Port), "--parallel", "1", "--ctx-size", strconv.Itoa(cfg.Model.ContextTokens), "--fit", "off", "--no-context-shift", "--sleep-idle-seconds", "-1", "--slots", "--jinja", "--warmup", "--no-ui", "--device", device, "--gpu-layers", layers}
+	args := []string{"--model", cfg.ModelPath, "--offline", "--host", "127.0.0.1", "--port", strconv.Itoa(cfg.Port), "--parallel", "1", "--ctx-size", strconv.Itoa(cfg.Model.ContextTokens), "--fit", "off", "--no-context-shift", "--sleep-idle-seconds", "-1", "--slots", "--jinja", "--warmup", "--no-ui", "--device", "MTL0", "--gpu-layers", "all"}
 	cmd := exec.Command(cfg.BinaryPath, args...)
 	cmd.Env = runtimeEnvironment()
-	cmd.Stdout = io.Discard
-	log := &diagnostics{}
-	cmd.Stderr = log
+	// Leave the child's output on the null device. It can contain inference data.
 	cmd.WaitDelay = time.Second
 	if err = cmd.Start(); err != nil {
 		return fmt.Errorf("launch runtime: %w: %v", mesh.ErrUnavailable, err)
@@ -142,7 +145,7 @@ func (r *Runtime) Start(ctx context.Context, cfg mesh.Config) (err error) {
 		if r.child == child {
 			r.health.Active = r.generating
 			r.health.State = mesh.StateUnhealthy
-			r.health.LastError = fmt.Sprintf("runtime exited: %v; stderr: %s", child.err, log.String())
+			r.health.LastError = fmt.Sprintf("runtime exited: %v", child.err)
 		}
 		close(child.done)
 		r.mu.Unlock()
@@ -150,7 +153,7 @@ func (r *Runtime) Start(ctx context.Context, cfg mesh.Config) (err error) {
 	for {
 		select {
 		case <-child.done:
-			return fmt.Errorf("runtime exited during startup: %w: %v; stderr: %s", mesh.ErrUnavailable, child.err, log.String())
+			return fmt.Errorf("runtime exited during startup: %w: %v", mesh.ErrUnavailable, child.err)
 		default:
 		}
 		if err = ctx.Err(); err != nil {
@@ -170,7 +173,7 @@ func (r *Runtime) Start(ctx context.Context, cfg mesh.Config) (err error) {
 			return ctx.Err()
 		case <-child.done:
 			timer.Stop()
-			return fmt.Errorf("runtime exited during startup: %w: %v; stderr: %s", mesh.ErrUnavailable, child.err, log.String())
+			return fmt.Errorf("runtime exited during startup: %w: %v", mesh.ErrUnavailable, child.err)
 		case <-timer.C:
 		}
 	}
@@ -219,14 +222,14 @@ func (r *Runtime) Start(ctx context.Context, cfg mesh.Config) (err error) {
 		return fmt.Errorf("runtime exited during warm-up: %w: %v", mesh.ErrUnavailable, child.err)
 	default:
 	}
-	r.capabilities = mesh.Capabilities{Model: cfg.Model, RuntimeVersion: runtimeVersion, Backend: cfg.Backend, Capacity: 1}
+	r.capabilities = mesh.Capabilities{Model: cfg.Model, RuntimeVersion: runtimeVersion, Capacity: 1}
 	r.health = mesh.Health{State: mesh.StateReady}
 	return nil
 }
 
 func validateArtifacts(ctx context.Context, cfg mesh.Config) error {
-	if !filepath.IsAbs(cfg.BinaryPath) || !filepath.IsAbs(cfg.ModelPath) || cfg.Port < 1 || cfg.Port > 65535 || (cfg.Backend != "cpu" && cfg.Backend != "metal") || cfg.Model.ID == "" || cfg.Model.ContextTokens < 1 || uint64(cfg.Model.ContextTokens) > 1<<32-1 {
-		return fmt.Errorf("invalid runtime paths, port, backend, or model/context: %w", mesh.ErrInvalidInput)
+	if !filepath.IsAbs(cfg.BinaryPath) || !filepath.IsAbs(cfg.ModelPath) || cfg.Port < 1 || cfg.Port > 65535 || cfg.Model.ID == "" || cfg.Model.ContextTokens < 1 || uint64(cfg.Model.ContextTokens) > 1<<32-1 {
+		return fmt.Errorf("invalid runtime paths, port, or model/context: %w", mesh.ErrInvalidInput)
 	}
 	digest, err := hex.DecodeString(cfg.Model.SHA256)
 	if err != nil || len(digest) != sha256.Size {
@@ -456,16 +459,13 @@ func (r *Runtime) requestHTTP(ctx context.Context, method, path string, body []b
 	return response, nil
 }
 
-// diagnostics continuously accepts stderr while retaining only the bounded tail.
-// exec.Cmd owns draining/copy goroutines and Wait joins them.
+// diagnostics retains only the bounded tail of version and device checks.
+// exec.Cmd serializes writes to the shared stdout/stderr writer. Read after Run.
 type diagnostics struct {
-	mu   sync.Mutex
 	tail []byte
 }
 
 func (d *diagnostics) Write(p []byte) (int, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	n := len(p)
 	if n >= maxResponseBytes {
 		d.tail = append(d.tail[:0], p[n-maxResponseBytes:]...)
@@ -479,4 +479,4 @@ func (d *diagnostics) Write(p []byte) (int, error) {
 	}
 	return n, nil
 }
-func (d *diagnostics) String() string { d.mu.Lock(); defer d.mu.Unlock(); return string(d.tail) }
+func (d *diagnostics) String() string { return string(d.tail) }

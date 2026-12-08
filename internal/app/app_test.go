@@ -11,6 +11,7 @@ import (
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
+	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
 	mesh "github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	"github.com/AbhinavSingh95/mica-mesh/internal/testutil/fakeruntime"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
@@ -115,7 +116,7 @@ func exerciseBoundCombined(t *testing.T, bind string) {
 		case <-ticker.C:
 		}
 	}
-	stream, err := client.RunInference(ctx, &meshv1.InferenceRequest{RequestId: "fe5161fd-8c94-4a23-b227-0bf7c26b5321", ModelId: cfg.Model, Prompt: "hello", MaxOutputTokens: 5})
+	stream, err := client.RunInference(ctx, &meshv1.InferenceRequest{RequestId: "fe5161fd-8c94-4a23-b227-0bf7c26b5321", ModelId: cfg.Model, Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "hello"}}, MaxOutputTokens: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +192,7 @@ func TestAdvertisementMatchesControllerAndStops(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("advertisement not started")
 			}
-			if info.Port != cl.Addr().(*net.TCPAddr).Port || info.IPv4 != "192.0.2.1" || info.Hostname == "" || info.ProtocolMajor != 1 {
+			if info.Port != cl.Addr().(*net.TCPAddr).Port || info.IPv4 != "192.0.2.1" || info.Hostname == "" || info.ProtocolMajor != protocol.Major {
 				t.Fatalf("advertisement=%+v", info)
 			}
 			conn, err := grpc.NewClient(cl.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -16,6 +15,11 @@ import (
 )
 
 const maxReceiptBytes = 64 * 1024
+
+// errReceiptUnusable marks a setup receipt that setup replaces: it cannot be
+// read as a receipt, or it describes another release or model. Setup reuses a
+// model file that still verifies.
+var errReceiptUnusable = errors.New("setup receipt is not usable")
 
 type receiptModel struct {
 	ID            string `json:"id"`
@@ -52,46 +56,47 @@ func LoadInstallation(ctx context.Context, layout Layout, release Release) (resu
 		return Installation{}, err
 	}
 	if err := validateRelease(release); err != nil {
-		return Installation{}, fmt.Errorf("invalid release metadata: %w", err)
+		return Installation{}, fmt.Errorf("invalid release metadata: %w; reinstall the native package", err)
 	}
-	if !filepath.IsAbs(layout.ReleaseRoot) || filepath.Clean(layout.ReleaseRoot) != layout.ReleaseRoot {
-		return Installation{}, errors.New("release root must be an absolute directory path")
+	if err := checkReleaseRoot(layout.ReleaseRoot); err != nil {
+		return Installation{}, err
 	}
 	root, err := openDataRoot(layout.DataRoot, false)
 	if err != nil {
-		return Installation{}, fmt.Errorf("open setup data directory: %w; run setup to prepare managed files", err)
+		// A missing folder needs only setup, which ErrNotPrepared names.
+		return Installation{}, fmt.Errorf("open setup data directory: %w", err)
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
-	file, err := openRegular(int(root.Fd()), "installations/"+receiptName(release))
+	file, err := openPrepared(root, "installations/"+receiptName(release), "setup receipt")
 	if err != nil {
-		return Installation{}, fmt.Errorf("open setup receipt: %w; run setup to prepare managed files", err)
+		return Installation{}, err
 	}
 	data, readErr := io.ReadAll(io.LimitReader(file, maxReceiptBytes+1))
 	if err := errors.Join(readErr, file.Close()); err != nil {
-		return Installation{}, fmt.Errorf("read setup receipt: %w", err)
+		return Installation{}, fmt.Errorf("%w: %w", errReceiptUnusable, err)
 	}
 	if len(data) > maxReceiptBytes {
-		return Installation{}, errors.New("setup receipt exceeds 64 KiB; run setup again")
+		return Installation{}, fmt.Errorf("%w: it exceeds 64 KiB", errReceiptUnusable)
 	}
 	if err := strictReceiptJSON(data); err != nil {
-		return Installation{}, fmt.Errorf("invalid setup receipt: %w; run setup again", err)
+		return Installation{}, fmt.Errorf("%w: %w", errReceiptUnusable, err)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var record receipt
 	if err := decoder.Decode(&record); err != nil {
-		return Installation{}, fmt.Errorf("decode setup receipt: %w; run setup again", err)
+		return Installation{}, fmt.Errorf("%w: %w", errReceiptUnusable, err)
 	}
 	model := pinnedModel()
 	if record.Schema != 1 || record.Version != release.Version || record.Architecture != release.Architecture || record.Backend != release.Backend || record.RuntimeVersion != release.RuntimeVersion || record.RuntimeCommit != release.RuntimeCommit || !slices.Equal(record.Files, release.Files) || record.Model != modelRecord(model) || record.VerifiedAt.IsZero() {
-		return Installation{}, errors.New("setup receipt differs from the installed release or pinned model; run setup again")
+		return Installation{}, fmt.Errorf("%w: it differs from the installed release or pinned model", errReceiptUnusable)
 	}
-	modelFile, err := openRegular(int(root.Fd()), "models/"+model.digest+"/model.gguf")
+	modelFile, err := openPrepared(root, "models/"+model.digest+"/model.gguf", "prepared model")
 	if err != nil {
-		return Installation{}, fmt.Errorf("open prepared model: %w; run setup again", err)
+		return Installation{}, err
 	}
 	if err := errors.Join(checkFileSize(ctx, modelFile, model.size, false), modelFile.Close()); err != nil {
-		return Installation{}, fmt.Errorf("check prepared model: %w; run setup again", err)
+		return Installation{}, fmt.Errorf("check prepared model: %w; move it aside, then run mica-mesh setup", err)
 	}
 	releaseFD, err := unix.Open(layout.ReleaseRoot, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -112,6 +117,19 @@ func LoadInstallation(ctx context.Context, layout Layout, release Release) (resu
 		}
 	}
 	return installation(layout, release, model), nil
+}
+
+// openPrepared opens a managed file. A missing file needs only setup, which
+// ErrNotPrepared names; setup refuses to replace an unsafe entry.
+func openPrepared(root *os.File, name, what string) (*os.File, error) {
+	file, err := openRegular(int(root.Fd()), name)
+	switch {
+	case err == nil:
+		return file, nil
+	case errors.Is(err, os.ErrNotExist):
+		return nil, fmt.Errorf("open %s: %w", what, err)
+	}
+	return nil, fmt.Errorf("open %s: %w; move it aside, then run mica-mesh setup", what, err)
 }
 func checkFileSize(ctx context.Context, file *os.File, size int64, executable bool) error {
 	if err := ctx.Err(); err != nil {

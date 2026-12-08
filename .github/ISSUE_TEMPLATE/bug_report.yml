@@ -1,0 +1,64 @@
+name: Bug report
+description: Report a problem with the CLI, the mesh, setup, or the API.
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Describe the problem. Include the exact message from the screen or stderr.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `mica-mesh agent`
+        2. Press Enter
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Role
+      options:
+        - Controller
+        - Agent
+        - Both
+        - Plain command or API only
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `mica-mesh version`, or the commit for a source build.
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac and macOS
+      description: Model, chip, memory, and `sw_vers -productVersion` for each Mac involved.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Diagnosis
+      description: Output of `mica-mesh doctor --verbose` on the affected Mac. Remove any private addresses you do not want to share.
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The relevant part of `/logs` from the guided screen, or stderr from a plain command. Do not paste prompts or answers you want to keep private.
+      render: text

@@ -1,0 +1,37 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "chatapi",
+    srcs = ["chatapi.go"],
+    importpath = "github.com/AbhinavSingh95/mica-mesh/internal/chatapi",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/client",
+        "//protocol/mesh/v1:mesh",
+        "@com_github_google_uuid//:uuid",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+    ],
+)
+
+filegroup(
+    name = "format_srcs",
+    srcs = glob(["*.go"]) + ["BUILD.bazel"],
+    visibility = ["//:__pkg__"],
+)
+
+go_test(
+    name = "chatapi_test",
+    size = "small",
+    srcs = ["chatapi_test.go"],
+    embed = [":chatapi"],
+    deps = [
+        "//internal/client",
+        "//internal/protocol",
+        "//protocol/mesh/v1:mesh",
+        "@com_github_google_uuid//:uuid",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+    ],
+)

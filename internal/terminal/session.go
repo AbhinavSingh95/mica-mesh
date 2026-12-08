@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
+	"github.com/AbhinavSingh95/mica-mesh/internal/client"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/doctor"
@@ -32,6 +34,14 @@ type Options struct {
 	Release *setup.Release
 	Role    config.Role
 	Network app.NetworkMode
+	Version string // Shown in the header. Empty means a development build.
+}
+
+func (o Options) displayVersion() string {
+	if o.Version == "" {
+		return "development"
+	}
+	return o.Version
 }
 
 // Run owns one role at a time inside the Console's single program lifetime.
@@ -122,6 +132,20 @@ func (m *sessionMailbox) publish(s sessionSnapshot) {
 	m.mu.Unlock()
 	notifyModel(m.wake)
 }
+
+// discoveryProblem names why a LAN browse or advertisement failed. Callers add
+// the manual route for their role. It is empty for nil.
+func discoveryProblem(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, discovery.ErrLocalNetworkDenied):
+		return "macOS blocked local network access. Allow your terminal app in System Settings › Privacy & Security › Local Network, then restart this role."
+	default:
+		return "LAN discovery failed. /logs has details."
+	}
+}
+
 func capacityFresh(at, now time.Time) bool {
 	return !at.IsZero() && !now.Before(at) && now.Sub(at) < 3*time.Second
 }
@@ -130,6 +154,8 @@ func capacityFresh(at, now time.Time) bool {
 // result; replaceable progress lives in observations. No effect runs in tea.Cmd.
 type operationResult struct {
 	kind         flow
+	profile      setup.HardwareProfile
+	profilePath  string
 	options      Options
 	needsConsent bool
 	process      *roleHandle
@@ -147,6 +173,7 @@ type observations struct {
 	mu         sync.Mutex
 	progress   setup.Progress
 	candidates []discovery.Candidate
+	discovery  string // Why the last LAN browse failed; empty after success.
 	generation uint64
 	wake       chan struct{}
 }
@@ -160,36 +187,40 @@ type requestOwner struct {
 func (r *requestOwner) snapshot() requestView { r.mu.Lock(); defer r.mu.Unlock(); return r.view }
 
 type session struct {
-	options      Options
-	state        sessionSnapshot
-	effects      sessionEffects
-	controls     controls
-	mailbox      *sessionMailbox
-	roleCtx      context.Context
-	cancelRole   context.CancelFunc
-	operation    chan operationResult
-	process      *roleHandle
-	processDone  chan error
-	client       *controllerConnection
-	poll         chan pollResult
-	lastPoll     time.Time
-	request      *requestOwner
-	requestWake  chan struct{}
-	observations observations
-	choiceMu     sync.Mutex
-	choice       string
-	generation   uint64
-	needsConsent bool
+	initial         Options // Restore invocation settings when the operator changes roles.
+	options         Options
+	state           sessionSnapshot
+	effects         sessionEffects
+	controls        controls
+	mailbox         *sessionMailbox
+	roleCtx         context.Context
+	cancelRole      context.CancelFunc
+	operation       chan operationResult
+	process         *roleHandle
+	processDone     chan error
+	client          *controllerConnection
+	poll            chan pollResult
+	lastPoll        time.Time
+	request         *requestOwner
+	requestWake     chan struct{}
+	observations    observations
+	choiceMu        sync.Mutex
+	choice          string
+	generation      uint64
+	operationAction actionKind
 }
 
 func newSession(o Options, e sessionEffects, c controls, m *sessionMailbox) *session {
 	phase := picking
-	if o.Role != 0 {
+	if o.Role == config.RoleWorker {
+		phase = idle
+	} else if o.Role != 0 {
 		phase = checking
 	}
-	return &session{options: o, state: sessionSnapshot{network: o.Network, role: o.Role, phase: phase, cfg: o.Config, version: "development", now: e.now()}, effects: e, controls: c, mailbox: m, requestWake: make(chan struct{}, 1), observations: observations{wake: make(chan struct{}, 1)}}
+	return &session{initial: o, options: o, state: sessionSnapshot{network: o.Network, role: o.Role, phase: phase, cfg: o.Config, version: o.displayVersion(), now: e.now()}, effects: e, controls: c, mailbox: m, requestWake: make(chan struct{}, 1), observations: observations{wake: make(chan struct{}, 1)}}
 }
 func (s *session) publish() {
+	s.state.operationBusy = s.operation != nil
 	s.state.now = s.effects.now()
 	if s.request != nil {
 		s.state.request = s.request.snapshot()
@@ -239,6 +270,12 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 				s.publish()
 				break
 			}
+			if s.state.role == config.RoleWorker && (s.operation != nil || s.state.phase == awaitingConsent || s.state.phase == choosingNetwork) {
+				if err := s.cancelAgent(ctx); err != nil {
+					return err
+				}
+				break
+			}
 			if s.state.phase == checking || s.state.phase == preparing || s.state.phase == awaitingConsent {
 				if err := s.toPicker(); err != nil {
 					return err
@@ -256,6 +293,9 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 		case err := <-s.processDone:
 			s.processDone = nil
 			closeErr := s.stopRole()
+			if s.state.role == config.RoleWorker {
+				s.roleCtx, s.cancelRole = context.WithCancel(ctx)
+			}
 			s.fail(errors.Join(err, closeErr, errors.New("role stopped; press F5 to retry or F3 to choose a role")))
 		case p := <-s.poll:
 			s.poll = nil
@@ -288,6 +328,7 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 			if s.observations.generation == s.generation {
 				s.state.progress = s.observations.progress
 				s.state.candidates = append([]discovery.Candidate(nil), s.observations.candidates...)
+				s.state.discoveryProblem = s.observations.discovery
 			}
 			s.observations.mu.Unlock()
 			s.publish()
@@ -304,8 +345,16 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 }
 func (s *session) beginRole(parent context.Context, role config.Role) {
 	s.generation++
+	fromPicker := s.options.Role == 0 || s.state.canChooseLocal
 	s.options.Role = role
-	s.state = sessionSnapshot{network: s.options.Network, role: role, phase: checking, cfg: s.options.Config, version: "development"}
+	if s.options.Network == app.Local {
+		if role == config.RoleController {
+			s.options.Config.ControllerAddress = ""
+		} else if s.options.Config.ControllerAddress == "" {
+			s.options.Config.ControllerAddress = "127.0.0.1:50051"
+		}
+	}
+	s.state = sessionSnapshot{canChooseLocal: fromPicker && s.options.Network == app.LAN, network: s.options.Network, role: role, phase: checking, cfg: s.options.Config, version: s.options.displayVersion()}
 	s.roleCtx, s.cancelRole = context.WithCancel(parent)
 	s.choiceMu.Lock()
 	s.choice = ""
@@ -313,54 +362,56 @@ func (s *session) beginRole(parent context.Context, role config.Role) {
 	s.observations.mu.Lock()
 	s.observations.generation = s.generation
 	s.observations.candidates = nil
+	s.observations.discovery = ""
 	s.observations.progress = setup.Progress{}
 	s.observations.mu.Unlock()
-	s.operation = make(chan operationResult, 1)
-	out := s.operation
-	ctx := s.roleCtx
-	o := s.options
-	e := s.effects
-	go func() {
-		r := operationResult{kind: checking, options: o}
-		if o.Network == app.LAN {
-			r.interfaces, r.err = e.interfaces()
-			if r.err != nil {
-				out <- r
-				return
-			}
-			host, _, _ := net.SplitHostPort(s.roleListener(o))
-			filtered := r.interfaces[:0]
-			for _, v := range r.interfaces {
-				if o.Config.AdvertiseAddress != "" && v.IPv4 != o.Config.AdvertiseAddress {
-					continue
-				}
-				if ip := net.ParseIP(host); ip != nil && !ip.IsUnspecified() && ip.String() != v.IPv4 {
-					continue
-				}
-				filtered = append(filtered, v)
-			}
-			r.interfaces = filtered
-			if len(filtered) == 0 {
-				r.err = errors.New("no usable LAN interface; connect to your LAN, then press F5 to retry")
-				out <- r
-				return
-			}
-		}
-		if o.Role == config.RoleWorker {
-			r.options, r.needsConsent, r.err = e.check(ctx, o)
-		}
-		out <- r
-	}()
+	if role == config.RoleWorker {
+		s.state.phase = idle
+		s.operation = make(chan operationResult, 1)
+		out, ctx, o, e := s.operation, s.roleCtx, s.options, s.effects
+		go func() {
+			p, path, err := e.loadProfile(ctx, o)
+			out <- operationResult{kind: idle, profile: p, profilePath: path, err: err}
+		}()
+		s.publish()
+		return
+	}
+	s.operationAction = startAgent
+	s.beginNetwork()
 	s.publish()
 }
-func (s *session) roleListener(o Options) string {
-	if o.Role == config.RoleController {
-		return o.Config.ControllerListen
-	}
-	return o.Config.WorkerListen
-}
 func (s *session) completeOperation(r operationResult) {
+	if r.kind == idle {
+		s.state.phase = idle
+		s.state.profilePath = r.profilePath
+		if r.err == nil {
+			s.state.profile, s.state.profilePath = r.profile, r.profilePath
+			s.state.profileNotice = ""
+		} else if !errors.Is(r.err, os.ErrNotExist) {
+			s.state.profileNotice = "Cannot read saved profile: " + cleanText(r.err.Error()) + ". Use /profile to collect it again."
+		}
+		s.publish()
+		return
+	}
+	if r.kind == profiling && r.err == nil {
+		s.state.profile, s.state.profilePath = r.profile, r.profilePath
+		s.state.profileNotice = "Hardware profile saved."
+		s.state.phase = idle
+		s.state.notice = "Use /setup to prepare the model, or /start to start Agent."
+		s.publish()
+		return
+	}
+	if r.kind == choosingNetwork && r.err != nil && s.state.canChooseLocal {
+		s.state.phase = choosingNetwork
+		s.state.interfaces = nil
+		s.state.notice = r.err.Error()
+		s.publish()
+		return
+	}
 	if r.err != nil {
+		if r.process != nil {
+			r.err = errors.Join(r.err, r.process.close(), r.process.wait())
+		}
 		s.fail(r.err)
 		return
 	}
@@ -373,32 +424,45 @@ func (s *session) completeOperation(r operationResult) {
 		if s.options.Release != nil {
 			s.state.version = s.options.Release.Version
 		}
-		if s.options.Network == app.LAN {
-			s.state.phase = choosingNetwork
-			if len(r.interfaces) == 1 {
-				s.options.Config.AdvertiseAddress = r.interfaces[0].IPv4
-				s.state.cfg = s.options.Config
+		s.state.modelPrepared = !r.needsConsent
+		if s.operationAction == prepareModel {
+			if r.needsConsent {
+				s.state.phase = awaitingConsent
+			} else {
+				s.state.phase = idle
+				s.state.notice = "Model files are prepared. Use /start to start Agent."
 			}
-			s.needsConsent = r.needsConsent
 		} else if r.needsConsent {
-			s.state.phase = awaitingConsent
+			// Missing files are a normal first step, not a runtime failure.
+			s.state.phase = idle
+			s.state.notice = "Model files need setup. Press Enter for /setup, then S for /start."
 		} else {
-			s.startRole()
+			s.beginNetwork()
 		}
+	case choosingNetwork:
+		s.state.interfaces = r.interfaces
+		s.state.phase = choosingNetwork
+		s.state.notice = ""
 	case preparing:
 		s.options.Config = r.options.Config
 		s.state.cfg = r.options.Config
-		s.startRole()
+		s.state.modelPrepared = true
+		s.state.phase = idle
+		s.state.notice = "Model files are prepared. Use /start to start Agent."
 	case starting:
 		s.process = r.process
 		s.state.endpoint = r.process.endpoint
+		s.state.apiBaseURL = r.process.apiBaseURL
+		if r.process.advertiseErr != nil {
+			s.state.discoveryProblem = "Agents on other Macs cannot discover this Controller. " + discoveryProblem(r.process.advertiseErr) + " Agents can still connect by address."
+		}
 		s.processDone = make(chan error, 1)
 		out := s.processDone
 		p := r.process
 		go func() { out <- p.wait() }()
 		if s.options.Role == config.RoleController {
 			var err error
-			s.client, err = s.effects.connect(r.process.endpoint)
+			s.client, err = s.effects.connect(r.process.dialAddress)
 			if err != nil {
 				s.fail(err)
 				return
@@ -411,6 +475,85 @@ func (s *session) completeOperation(r operationResult) {
 		s.state.diagnosis = r.diagnosis
 	}
 	s.publish()
+}
+func (s *session) beginNetwork() {
+	if s.options.Network == app.Local {
+		s.startRole()
+		return
+	}
+	s.state.phase = checking
+	s.operation = make(chan operationResult, 1)
+	out, o, e := s.operation, s.options, s.effects
+	go func() {
+		r := operationResult{kind: choosingNetwork}
+		r.interfaces, r.err = e.interfaces()
+		if r.err == nil {
+			listen := o.Config.WorkerListen
+			if o.Role == config.RoleController {
+				listen = o.Config.ControllerListen
+			}
+			host, _, _ := net.SplitHostPort(listen)
+			filtered := r.interfaces[:0]
+			for _, v := range r.interfaces {
+				if o.Config.AdvertiseAddress != "" && v.IPv4 != o.Config.AdvertiseAddress {
+					continue
+				}
+				if ip := net.ParseIP(host); ip != nil && !ip.IsUnspecified() && ip.String() != v.IPv4 {
+					continue
+				}
+				filtered = append(filtered, v)
+			}
+			r.interfaces = filtered
+			if len(filtered) == 0 {
+				r.err = errors.New("No usable LAN interface. Check your network connection.")
+			}
+		}
+		out <- r
+	}()
+}
+func (s *session) beginAgentOperation(kind actionKind) {
+	s.operationAction = kind
+	s.state.notice = ""
+	s.operation = make(chan operationResult, 1)
+	out, ctx, o, e := s.operation, s.roleCtx, s.options, s.effects
+	if kind == profileMachine {
+		s.state.phase = profiling
+		go func() {
+			p, path, err := e.profile(ctx, o)
+			out <- operationResult{kind: profiling, profile: p, profilePath: path, err: err}
+		}()
+	} else {
+		s.state.modelPrepared = false
+		s.state.phase = checking
+		go func() {
+			// File checks do not enumerate interfaces or open a listener.
+			checked, needs, err := e.check(ctx, o)
+			out <- operationResult{kind: checking, options: checked, needsConsent: needs, err: err}
+		}()
+	}
+	s.publish()
+}
+func (s *session) cancelAgent(ctx context.Context) error {
+	err := s.stopRole()
+	s.roleCtx, s.cancelRole = context.WithCancel(ctx)
+	s.state.phase = idle
+	s.state.endpoint = ""
+	s.state.agent = app.AgentStatus{}
+	s.state.candidates = nil
+	s.state.discoveryProblem = ""
+	s.observations.mu.Lock()
+	s.observations.candidates = nil
+	s.observations.discovery = ""
+	s.observations.mu.Unlock()
+	s.choiceMu.Lock()
+	s.choice = ""
+	s.choiceMu.Unlock()
+	s.state.notice = "Agent is stopped. Use /profile, /setup, or /start."
+	if err != nil {
+		s.state.notice = "Agent stopped with an error: " + cleanText(err.Error()) + ". Use /doctor."
+	}
+	s.publish()
+	return nil
 }
 func (s *session) startRole() {
 	s.state.phase = starting
@@ -425,16 +568,26 @@ func (s *session) startRole() {
 		s.choiceMu.Lock()
 		choice := s.choice
 		s.choiceMu.Unlock()
-		if choice != "" {
-			return choice, nil
+		if choice == "" {
+			choice = explicit
 		}
-		if explicit != "" {
-			return explicit, nil
+		if choice != "" {
+			s.observations.mu.Lock()
+			if s.observations.generation == generation {
+				s.observations.discovery = ""
+			}
+			s.observations.mu.Unlock()
+			return choice, nil
 		}
 		choices, err := e.candidates(ctx)
 		s.observations.mu.Lock()
 		if s.observations.generation == generation {
 			s.observations.candidates = append([]discovery.Candidate(nil), choices...)
+			if problem := discoveryProblem(err); problem != "" {
+				s.observations.discovery = problem + " Or enter the Controller address with /controller."
+			} else {
+				s.observations.discovery = ""
+			}
 		}
 		s.observations.mu.Unlock()
 		notifyModel(s.observations.wake)
@@ -480,17 +633,75 @@ func (s *session) prepare() {
 func (s *session) fail(err error) {
 	s.state.phase = failed
 	s.state.status = nil
-	s.state.notice = cleanText(err.Error()) + "\nUse /retry, /doctor, or /roles."
+	operation := "Operation"
+	switch s.operationAction {
+	case profileMachine:
+		operation = "Hardware profile"
+	case prepareModel:
+		operation = "Model setup"
+	case startAgent:
+		operation = "Agent start"
+		if s.state.role == config.RoleController {
+			operation = "Controller start"
+		}
+	}
+	s.state.notice = operation + " failed: " + cleanText(err.Error()) + "\nUse /retry, /doctor, or /roles."
+	if s.operationAction == startAgent && s.state.role == config.RoleWorker {
+		s.state.notice += " Use /setup if model files are missing."
+	}
 	s.publish()
 }
 func (s *session) handle(ctx context.Context, a action) error {
+	if s.operation != nil && (a.kind == consent || a.kind == acceptNetwork || a.kind == useLocalNetwork || a.kind == chooseInterface) {
+		s.state.notice = "An operation is in progress. Use /cancel, or wait for it to finish."
+		s.publish()
+		return nil
+	}
+	if s.state.role == config.RoleWorker && (a.kind == profileMachine || a.kind == prepareModel || a.kind == startAgent || a.kind == changePort || a.kind == changeAddress || a.kind == retry) && (s.operation != nil || s.state.phase == awaitingConsent || s.state.phase == choosingNetwork) {
+		s.state.notice = "An operation is in progress. Use /cancel, or wait for it to finish."
+		s.publish()
+		return nil
+	}
 	switch a.kind {
+	case profileMachine, prepareModel, startAgent:
+		if s.state.role != config.RoleWorker {
+			return nil
+		}
+		if s.process != nil {
+			s.state.notice = "Agent is running. Use /stop first."
+			s.publish()
+			return nil
+		}
+		s.beginAgentOperation(a.kind)
+	case stopAgent, cancelOperation:
+		if a.kind == cancelOperation && s.process != nil {
+			s.state.notice = "Agent is running. Use /stop to stop it."
+			s.publish()
+			return nil
+		}
+		if s.state.role == config.RoleWorker {
+			return s.cancelAgent(ctx)
+		}
 	case chooseRole:
 		if s.state.phase == picking && (a.role == config.RoleController || a.role == config.RoleWorker) {
 			s.beginRole(ctx, a.role)
 		}
+	case useLocalNetwork:
+		if s.state.phase != choosingNetwork || !s.state.canChooseLocal {
+			return nil
+		}
+		s.options.Network = app.Local
+		s.options.Config.LocalDefaults(s.options.Role)
+		s.state.network, s.state.cfg = app.Local, s.options.Config
+		s.startRole()
+		s.publish()
 	case acceptNetwork, chooseInterface:
 		if s.state.phase != choosingNetwork {
+			return nil
+		}
+		if len(s.state.interfaces) == 0 {
+			s.beginNetwork()
+			s.publish()
 			return nil
 		}
 		if a.kind == chooseInterface {
@@ -507,12 +718,11 @@ func (s *session) handle(ctx context.Context, a action) error {
 			s.state.cfg = s.options.Config
 		} else if len(s.state.interfaces) > 1 {
 			return nil
-		}
-		if s.needsConsent {
-			s.state.phase = awaitingConsent
 		} else {
-			s.startRole()
+			s.options.Config.AdvertiseAddress = s.state.interfaces[0].IPv4
+			s.state.cfg = s.options.Config
 		}
+		s.startRole()
 		s.publish()
 	case consent:
 		if s.state.phase == awaitingConsent {
@@ -524,9 +734,18 @@ func (s *session) handle(ctx context.Context, a action) error {
 		if s.state.phase == failed || s.state.phase == running && s.state.role == config.RoleWorker && s.state.agent.Report != nil && s.state.agent.Report.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY {
 			role := s.options.Role
 			if err := s.stopRole(); err != nil {
+				if role == config.RoleWorker {
+					s.fail(fmt.Errorf("stop Agent before retry: %w", err))
+					return nil
+				}
 				return err
 			}
-			s.beginRole(ctx, role)
+			if role == config.RoleWorker {
+				s.roleCtx, s.cancelRole = context.WithCancel(ctx)
+				s.beginAgentOperation(s.operationAction)
+			} else {
+				s.beginRole(ctx, role)
+			}
 		}
 	case chooseController, changeAddress:
 		if s.options.Network == app.Local {
@@ -552,6 +771,10 @@ func (s *session) handle(ctx context.Context, a action) error {
 				return nil
 			}
 		}
+		if s.process == nil {
+			o.Config.RuntimeBinary = "/unused/runtime"
+			o.Config.ModelPath = "/unused/model"
+		}
 		if cfg.ControllerAddress == "" {
 			s.state.notice = "Enter a Controller address as HOST:PORT."
 		} else if err := validateRole(o); err != nil {
@@ -560,7 +783,17 @@ func (s *session) handle(ctx context.Context, a action) error {
 			s.choiceMu.Lock()
 			s.choice = cfg.ControllerAddress
 			s.choiceMu.Unlock()
-			s.state.notice = "Controller selected. Connecting on the next attempt."
+			s.options.Config.ControllerAddress = cfg.ControllerAddress
+			s.state.cfg = s.options.Config
+			s.state.discoveryProblem = ""
+			if s.process == nil {
+				s.state.notice = "Controller address saved. Use /start to connect."
+			} else {
+				s.state.notice = "Controller selected. Connecting now."
+				if s.process.reconnect != nil { // Test handles may omit it.
+					s.process.reconnect()
+				}
+			}
 		}
 		s.publish()
 	case changePort:
@@ -573,11 +806,15 @@ func (s *session) handle(ctx context.Context, a action) error {
 		if s.state.role != config.RoleWorker {
 			return nil
 		}
-		if err := s.stopRole(); err != nil {
-			return err
+		if s.process != nil {
+			s.state.notice = "Agent is running. Use /stop before /port."
+			s.publish()
+			return nil
 		}
 		s.options.Config.RuntimePort = port
-		s.beginRole(ctx, config.RoleWorker)
+		s.state.cfg = s.options.Config
+		s.state.notice = "Runtime port updated. Use /start when ready."
+		s.publish()
 	case submit:
 		s.submit(a.value)
 	case diagnose:
@@ -608,20 +845,32 @@ func (s *session) handle(ctx context.Context, a action) error {
 			for _, c := range r.Checks {
 				fmt.Fprintf(&b, "%s · %s\n%s\n%s\n", c.Name, c.State, c.Detail, c.Action)
 			}
-			if err != nil {
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				b.WriteString("Diagnosis timed out. Use /doctor to retry.")
+			case errors.Is(err, context.Canceled):
+				b.WriteString("Diagnosis canceled. Use /doctor to retry.")
+			case err != nil:
 				b.WriteString(err.Error())
 			}
 			out <- operationResult{kind: picking, diagnosis: b.String()}
 		}()
+		s.publish()
 	}
 	return nil
 }
 func (s *session) toPicker() error {
-	if err := s.stopRole(); err != nil {
+	role := s.options.Role
+	err := s.stopRole()
+	if err != nil && role != config.RoleWorker {
 		return err
 	}
+	s.options = s.initial
 	s.options.Role = 0
-	s.state = sessionSnapshot{network: s.options.Network, phase: picking, cfg: s.options.Config, version: "development"}
+	s.state = sessionSnapshot{network: s.options.Network, phase: picking, cfg: s.options.Config, version: s.options.displayVersion()}
+	if err != nil {
+		s.state.notice = "Agent stopped with an error: " + cleanText(err.Error()) + ". Choose Agent and use /doctor."
+	}
 	s.publish()
 	return nil
 }
@@ -638,12 +887,14 @@ func (s *session) stopRole() error {
 		s.request.cancel()
 	}
 	var result error
+	var startupProcess *roleHandle
 	// Startup may return a handle after cancellation. Adopt and close it before join.
 	if s.operation != nil {
 		r := <-s.operation
 		s.operation = nil
 		if r.process != nil {
 			s.process = r.process
+			startupProcess = r.process
 		}
 		if r.err != nil && !errors.Is(r.err, context.Canceled) {
 			result = errors.Join(result, r.err)
@@ -651,6 +902,9 @@ func (s *session) stopRole() error {
 	}
 	if s.process != nil {
 		result = errors.Join(result, s.process.close())
+		if startupProcess != nil {
+			result = errors.Join(result, startupProcess.wait())
+		}
 	}
 	if s.poll != nil {
 		<-s.poll
@@ -786,8 +1040,8 @@ func (s *session) submit(prompt string) {
 		return
 	}
 	cfg := s.options.Config
-	req := &meshv1.InferenceRequest{RequestId: uuid.NewString(), ModelId: cfg.Model, Prompt: prompt, MaxOutputTokens: int32(cfg.MaxOutputTokens)}
-	if err := protocol.ValidateRequest(req, cfg.Model); err != nil {
+	req := client.PromptRequest(uuid.NewString(), cfg.Model, prompt, cfg.MaxOutputTokens)
+	if _, err := protocol.ValidateRequest(req, cfg.Model); err != nil {
 		s.state.notice = err.Error()
 		s.publish()
 		return
@@ -818,7 +1072,7 @@ func (s *session) submit(prompt string) {
 				}
 			case *meshv1.InferenceEvent_Completed:
 				r.mu.Lock()
-				r.view.finish = v.Completed.FinishReason
+				r.view.finish, r.view.outputTokens = v.Completed.FinishReason, v.Completed.GetOutputTokens()
 				r.mu.Unlock()
 			}
 			return nil

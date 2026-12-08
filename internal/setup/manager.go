@@ -20,7 +20,7 @@ import (
 
 // Installation contains derived paths to prepared files. Preparation does not
 // prove runtime readiness; the Agent verifies readiness when it starts.
-type Installation struct{ RuntimeBinary, ModelPath, Backend, Version string }
+type Installation struct{ RuntimeBinary, ModelPath, Version string }
 
 // Phase describes the current setup operation.
 type Phase string
@@ -100,7 +100,7 @@ func New(layout Layout, release Release, client *http.Client) *Manager {
 }
 
 func installation(layout Layout, release Release, model modelDescriptor) Installation {
-	return Installation{RuntimeBinary: filepath.Join(layout.ReleaseRoot, "runtime", release.Architecture, "llama-server"), ModelPath: filepath.Join(layout.DataRoot, "models", model.digest, "model.gguf"), Backend: release.Backend, Version: release.Version}
+	return Installation{RuntimeBinary: filepath.Join(layout.ReleaseRoot, "runtime", release.Architecture, "llama-server"), ModelPath: filepath.Join(layout.DataRoot, "models", model.digest, "model.gguf"), Version: release.Version}
 }
 
 // Prepare verifies the installed release and prepares the pinned model after
@@ -269,7 +269,11 @@ func requiredBlocks(bytes int64, blockSize uint64) uint64 {
 	return blocks
 }
 func sameRelease(a, b Release) bool {
-	return a.Schema == b.Schema && a.Version == b.Version && a.Architecture == b.Architecture && a.RuntimeVersion == b.RuntimeVersion && a.RuntimeCommit == b.RuntimeCommit && a.Backend == b.Backend && slices.Equal(a.TestedOS, b.TestedOS) && slices.Equal(a.Files, b.Files)
+	return a.Schema == b.Schema && a.Version == b.Version && a.Architecture == b.Architecture &&
+		a.RuntimeVersion == b.RuntimeVersion && a.RuntimeCommit == b.RuntimeCommit && a.Backend == b.Backend &&
+		a.SourceRevision == b.SourceRevision && a.RuntimeBuildOS == b.RuntimeBuildOS &&
+		a.RuntimeDeploymentTarget == b.RuntimeDeploymentTarget && slices.Equal(a.TestedOS, b.TestedOS) &&
+		slices.Equal(a.Files, b.Files)
 }
 
 // Resolve each directory through an owned descriptor. No path component can

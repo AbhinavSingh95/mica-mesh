@@ -3,6 +3,7 @@ package terminal
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync/atomic"
@@ -20,14 +21,20 @@ import (
 
 func testEffects() sessionEffects {
 	return sessionEffects{
-		now:   time.Now,
+		now: time.Now,
+		loadProfile: func(context.Context, Options) (setup.HardwareProfile, string, error) {
+			return setup.HardwareProfile{}, "", nil
+		},
+		profile: func(context.Context, Options) (setup.HardwareProfile, string, error) {
+			return setup.HardwareProfile{}, "", nil
+		},
 		check: func(ctx context.Context, o Options) (Options, bool, error) { return o, false, nil },
 		prepare: func(ctx context.Context, o Options, p func(setup.Progress) error) (config.Config, error) {
 			return o.Config, nil
 		},
 		start: func(ctx context.Context, c config.Config, r config.Role, o app.Options) (*roleHandle, error) {
 			child, cancel := context.WithCancel(ctx)
-			return &roleHandle{endpoint: "127.0.0.1:1", snapshot: func() (app.AgentStatus, bool) {
+			return &roleHandle{endpoint: "127.0.0.1:1", dialAddress: "127.0.0.1:1", snapshot: func() (app.AgentStatus, bool) {
 				return app.AgentStatus{Report: &meshv1.WorkerReport{RuntimeState: meshv1.RuntimeState_RUNTIME_STATE_READY}}, true
 			}, wait: func() error { <-child.Done(); return nil }, close: func() error { cancel(); return nil }}, nil
 		},
@@ -132,6 +139,10 @@ func TestLocalDiagnosisAcceptsEphemeralListeners(t *testing.T) {
 		e := testEffects()
 		e.diagnose = doctor.Run
 		h := startSession(t, Options{Config: cfg, Role: role, Network: app.Local}, e)
+		if role == config.RoleWorker {
+			h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+			h.act(action{kind: startAgent})
+		}
 		h.await(t, func(s sessionSnapshot) bool { return s.phase == running })
 		h.act(action{kind: diagnose})
 		s := h.await(t, func(s sessionSnapshot) bool { return strings.Contains(s.diagnosis, "configuration ·") })
@@ -149,12 +160,14 @@ func TestAgentConsentPrecedesEffects(t *testing.T) {
 		return o.Config, nil
 	}
 	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: prepareModel})
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == awaitingConsent })
 	if prepares.Load() != 0 {
 		t.Fatal("setup started without consent")
 	}
 	h.act(action{kind: consent})
-	h.await(t, func(s sessionSnapshot) bool { return s.phase == running })
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && s.modelPrepared })
 	if prepares.Load() != 1 {
 		t.Fatal("consent did not prepare")
 	}
@@ -165,6 +178,8 @@ func TestSetupFailureKeepsRecoveryAction(t *testing.T) {
 		return o, false, errors.New("bundle missing")
 	}
 	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: prepareModel})
 	s := h.await(t, func(s sessionSnapshot) bool { return s.phase == failed })
 	if s.notice == "" {
 		t.Fatal("no recovery notice")
@@ -207,6 +222,8 @@ func TestAmbiguousLANInterfaceOffersNamedChoices(t *testing.T) {
 
 func TestNoControllerKeepsRuntimeReadyAndOffersAddressEntry(t *testing.T) {
 	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}, testEffects())
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: startAgent})
 	s := h.await(t, func(s sessionSnapshot) bool { return s.agent.Report != nil })
 	m := newScreen(Options{})
 	m.state = s
@@ -228,6 +245,8 @@ func TestMultipleControllersRequireSelection(t *testing.T) {
 	o.Config.RuntimeBinary = "/runtime"
 	o.Config.ModelPath = "/model"
 	h := startSession(t, o, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: startAgent})
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == choosingNetwork })
 	h.act(action{kind: acceptNetwork})
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == running })
@@ -243,7 +262,7 @@ func TestMultipleControllersRequireSelection(t *testing.T) {
 		t.Fatalf("choice ignored: %s %v", got, err)
 	}
 }
-func TestSetupCancelJoinsBeforePicker(t *testing.T) {
+func TestSetupCancelJoinsBeforeWorkspace(t *testing.T) {
 	e := testEffects()
 	e.check = func(ctx context.Context, o Options) (Options, bool, error) { return o, true, nil }
 	cleaning := make(chan struct{})
@@ -255,6 +274,8 @@ func TestSetupCancelJoinsBeforePicker(t *testing.T) {
 		return o.Config, ctx.Err()
 	}
 	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: prepareModel})
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == awaitingConsent })
 	h.act(action{kind: consent})
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == preparing })
@@ -265,10 +286,10 @@ func TestSetupCancelJoinsBeforePicker(t *testing.T) {
 		t.Fatal("setup not canceled")
 	}
 	if h.box.snapshot().phase == picking {
-		t.Fatal("picker overtook setup cleanup")
+		t.Fatal("workspace overtook setup cleanup")
 	}
 	close(release)
-	h.await(t, func(s sessionSnapshot) bool { return s.phase == picking })
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle })
 }
 func TestOccupiedRuntimePortOffersPortChoice(t *testing.T) {
 	e := testEffects()
@@ -280,10 +301,12 @@ func TestOccupiedRuntimePortOffersPortChoice(t *testing.T) {
 		return p, err
 	}
 	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: startAgent})
 	s := h.await(t, func(s sessionSnapshot) bool { return s.agent.Report != nil })
 	m := newScreen(Options{})
 	m.state = s
-	if !strings.Contains(m.View().Content, "Change runtime port") {
+	if !strings.Contains(m.View().Content, "/stop, then /port") {
 		t.Fatal("no runtime port recovery")
 	}
 }
@@ -333,6 +356,8 @@ func TestLocalAgentAddressChangeGivesRestartAction(t *testing.T) {
 	o := Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}
 	o.Config.ControllerAddress = "127.0.0.1:50101"
 	h := startSession(t, o, testEffects())
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: startAgent})
 	s := h.await(t, func(s sessionSnapshot) bool { return s.agent.Report != nil })
 	m := newScreen(o)
 	m.state = s
@@ -367,20 +392,6 @@ func TestCancelPendingSubmissionCannotExitRole(t *testing.T) {
 		t.Fatalf("cancel closed role or dropped request: %+v", s)
 	}
 }
-func TestAgentFileCheckPreservesExplicitSettings(t *testing.T) {
-	o := Options{Config: config.Default(), Role: config.RoleWorker, Assets: config.AssetFields{RuntimeBinary: true, ModelPath: true}}
-	o.Config.RuntimeBinary = "/manual/runtime"
-	o.Config.ModelPath = "/manual/model"
-	got, consent, err := checkAgentFiles(context.Background(), o)
-	if err != nil || consent || got.Config.RuntimeBinary != o.Config.RuntimeBinary {
-		t.Fatalf("manual assets altered: %+v %v", got, err)
-	}
-	o.Config.ModelPath = ""
-	if _, consent, err := checkAgentFiles(context.Background(), o); err == nil || consent {
-		t.Fatal("invalid explicit path offered download")
-	}
-}
-
 func TestRequestDeadlineObservesCleanup(t *testing.T) {
 	e := testEffects()
 	e.connect = func(string) (*controllerConnection, error) {
@@ -410,5 +421,154 @@ func TestRecoveredStatusClearsUnavailableNotice(t *testing.T) {
 	s.applyPoll(pollResult{started: time.Now(), status: &meshv1.GetClusterStatusResponse{}})
 	if strings.Contains(s.state.notice, "unavailable") {
 		t.Fatal("recovered status still reports failure")
+	}
+}
+
+func TestControllerStatusShowsAgentEndpointAndDialsLocalClient(t *testing.T) {
+	e := testEffects()
+	start := e.start
+	e.start = func(ctx context.Context, cfg config.Config, role config.Role, options app.Options) (*roleHandle, error) {
+		p, err := start(ctx, cfg, role, options)
+		p.endpoint, p.dialAddress = "192.0.2.17:55055", "127.0.0.1:55055"
+		return p, err
+	}
+	connect := e.connect
+	e.connect = func(address string) (*controllerConnection, error) {
+		if address != "127.0.0.1:55055" {
+			t.Errorf("local client dialed %q", address)
+		}
+		return connect(address)
+	}
+	h := startSession(t, Options{Config: config.Default(), Role: config.RoleController}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == choosingNetwork })
+	h.act(action{kind: acceptNetwork})
+	state := h.await(t, func(s sessionSnapshot) bool { return s.phase == running })
+	m := newScreen(Options{Config: state.cfg, Role: state.role})
+	m.state = state
+	if text := m.statusView(); !strings.Contains(text, "192.0.2.17:55055") || strings.Contains(text, "127.0.0.1:55055") {
+		t.Errorf("status does not give the Agent's endpoint: %s", text)
+	}
+}
+
+func TestGuidedDiagnosisTimeoutGivesRetryAction(t *testing.T) {
+	e := testEffects()
+	e.diagnose = func(context.Context, config.Config, setup.Layout, doctor.Role, doctor.Options) (doctor.Report, error) {
+		return doctor.Report{}, context.DeadlineExceeded
+	}
+	h := startSession(t, Options{Role: config.RoleWorker, Config: config.Default(), Network: app.Local}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: diagnose})
+	s := h.await(t, func(s sessionSnapshot) bool {
+		return s.diagnosis != "" && !strings.HasPrefix(s.diagnosis, "Checking") && !s.operationBusy
+	})
+	if !strings.Contains(s.diagnosis, "timed out") || !strings.Contains(s.diagnosis, "/doctor") {
+		t.Errorf("no recovery after interrupted checks: %s", s.diagnosis)
+	}
+}
+
+func TestPickerCanStartEitherRoleOffline(t *testing.T) {
+	for _, role := range []config.Role{config.RoleController, config.RoleWorker} {
+		t.Run(fmt.Sprint(role), func(t *testing.T) {
+			e := testEffects()
+			e.interfaces = func() ([]discovery.InterfaceAddress, error) { return nil, errors.New("Wi-Fi is off") }
+			start := e.start
+			e.start = func(ctx context.Context, cfg config.Config, r config.Role, opts app.Options) (*roleHandle, error) {
+				if opts.Network != app.Local || r != role || cfg.ControllerListen != "127.0.0.1:50051" || cfg.WorkerListen != "127.0.0.1:50052" || cfg.AdvertiseAddress != "" {
+					t.Errorf("local network choice started %v with %+v on %v", r, cfg, opts.Network)
+				}
+				if role == config.RoleWorker && cfg.ControllerAddress != "127.0.0.1:50051" {
+					t.Errorf("Agent still targets %q", cfg.ControllerAddress)
+				}
+				return start(ctx, cfg, r, opts)
+			}
+			cfg := config.Default()
+			cfg.ControllerAddress = "192.0.2.2:54000"
+			h := startSession(t, Options{Config: cfg}, e)
+			h.act(action{kind: chooseRole, role: role})
+			if role == config.RoleWorker {
+				h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+				h.act(action{kind: startAgent})
+			}
+			choice := h.await(t, func(s sessionSnapshot) bool { return s.phase == choosingNetwork || s.phase == failed })
+			m := newScreen(Options{})
+			m.state = choice
+			m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+			if !strings.Contains(m.View().Content, "This Mac only") {
+				t.Fatalf("offline first launch offers no local choice: %s", m.View().Content)
+			}
+			m.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
+			select {
+			case a := <-m.controls.actions:
+				h.act(a)
+			default:
+				t.Fatal("local key did not select a network")
+			}
+			h.await(t, func(s sessionSnapshot) bool { return s.phase == running && s.network == app.Local })
+			h.act(action{kind: returnToPicker})
+			reset := h.await(t, func(s sessionSnapshot) bool { return s.phase == picking })
+			if reset.network != app.LAN || reset.cfg.ControllerAddress != cfg.ControllerAddress {
+				t.Fatal("the temporary local choice overwrote the next role's configuration")
+			}
+		})
+	}
+}
+
+func TestEmptyControllerShowsActualAgentCommand(t *testing.T) {
+	for _, tc := range []struct {
+		network        app.NetworkMode
+		endpoint, want string
+	}{
+		{app.Local, "127.0.0.1:50051", "mica-mesh agent --local"},
+		{app.Local, "127.0.0.1:51003", "mica-mesh agent --local --controller-address 127.0.0.1:51003"},
+		{app.LAN, "192.0.2.9:51003", "mica-mesh agent --controller-address 192.0.2.9:51003"},
+	} {
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleController, Network: tc.network})
+		m.state.phase, m.state.endpoint = running, tc.endpoint
+		m.state.statusAt, m.state.now = time.Now(), time.Now()
+		m.state.status = &meshv1.GetClusterStatusResponse{}
+		m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+		if text := m.View().Content; !strings.Contains(text, tc.want) || !strings.Contains(text, "/setup") {
+			t.Errorf("waiting Controller lacks exact handoff %q: %s", tc.want, text)
+		}
+		m.state.statusError = true
+		if strings.Contains(m.View().Content, tc.want) {
+			t.Fatal("stale status suggested adding an Agent")
+		}
+	}
+}
+
+func TestNetworkScreenRequiresDeliberateLANChoice(t *testing.T) {
+	for _, fromPicker := range []bool{false, true} {
+		m := newScreen(Options{Role: config.RoleWorker})
+		m.state.phase, m.state.canChooseLocal = choosingNetwork, fromPicker
+		m.state.interfaces = []discovery.InterfaceAddress{{Name: "en0", IPv4: "192.0.2.5"}}
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		select {
+		case <-m.controls.actions:
+			t.Fatal("repeated Enter after selecting a role or /start authorized LAN access")
+		default:
+		}
+		m.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
+		select {
+		case a := <-m.controls.actions:
+			if a.kind != acceptNetwork {
+				t.Fatalf("LAN choice sent %v", a.kind)
+			}
+		default:
+			t.Fatal("explicit LAN choice was ignored")
+		}
+	}
+}
+
+func TestEmptyControllerKeepsUnconfirmedCleanupAfterClear(t *testing.T) {
+	m := newScreen(Options{Role: config.RoleController, Network: app.Local})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	m.state.phase, m.state.endpoint = running, "127.0.0.1:50051"
+	m.state.statusAt, m.state.now = time.Now(), time.Now()
+	m.state.status = &meshv1.GetClusterStatusResponse{}
+	m.records = []record{{id: "canceled", done: true, cleanup: cleanupUnconfirmed}}
+	m.activateCommand("clear")
+	if len(m.records) != 0 || !strings.Contains(m.View().Content, "Cleanup unconfirmed") {
+		t.Fatal("empty Controller lost the cleanup warning after /clear")
 	}
 }
