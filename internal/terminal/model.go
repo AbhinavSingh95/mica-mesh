@@ -477,7 +477,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.state.phase == choosingNetwork || m.state.phase == running && m.state.role == config.RoleWorker && choices > 1 && !m.state.agent.Membership.Registered {
 			switch key {
-			case "l", "L":
+			case "m", "M":
 				if m.state.phase == choosingNetwork && m.state.canChooseLocal {
 					m.send(action{kind: useLocalNetwork})
 				}
@@ -485,10 +485,11 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.selection = max(0, m.selection-1)
 			case "down", "tab":
 				m.selection = min(max(0, choices-1), m.selection+1)
-			case "enter", "n", "N":
+			case "enter", "l", "L":
 				if m.state.phase == choosingNetwork {
 					// Enter also selects a role or submits /start. It can retry discovery, but cannot open LAN access.
-					confirmKey := "n"
+					// N means No or Back on other screens, so it has no action here.
+					confirmKey := "l"
 					if choices == 0 {
 						confirmKey = "enter"
 					}

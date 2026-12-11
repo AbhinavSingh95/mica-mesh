@@ -75,7 +75,7 @@ func (m *screen) View() tea.View {
 	case m.state.phase == choosingNetwork:
 		choices := m.state.interfaces
 		text := m.section("Network access")
-		footer := "N Start on LAN"
+		footer := "L Start on LAN"
 		if len(choices) == 0 {
 			text += "\n" + cleanText(m.state.notice)
 			footer = "Enter Check LAN again"
@@ -86,7 +86,7 @@ func (m *screen) View() tea.View {
 			}
 		}
 		if m.state.canChooseLocal {
-			footer = "L This Mac only · " + footer
+			footer = "M This Mac only · " + footer
 		}
 		footer += " · F3 Roles"
 		start := max(0, m.selection-1)

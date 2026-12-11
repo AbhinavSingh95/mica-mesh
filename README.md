@@ -44,7 +44,7 @@ All Macs must share a trusted LAN that allows multicast discovery and TCP connec
 
 A maintainer provides the package. Install it, then open a new terminal.
 
-1. Run `mica-mesh`, select **Controller**, then press **L** for **This Mac only**.
+1. Run `mica-mesh`, select **Controller**, then press the key shown for **This Mac only**.
 2. Open a second terminal and run the command that the Controller shows. The default is `mica-mesh agent --local`.
 3. In the Agent workspace, press **Enter** to check the model files. Review the download and press **Y** to prepare them. Then press **S** to start serving.
 4. When the Controller shows **1 ready**, type a prompt and press **Enter**. The answer streams in the Controller terminal.
@@ -82,7 +82,7 @@ Streaming, limits, and error codes are in the [API reference](docs/api.md).
 | --- | --- |
 | Guided Controller and Agent screens, plain commands for scripts | Implemented and tested |
 | Managed setup: package, pinned model download after consent, `doctor` | Implemented and tested |
-| Chat Completions API (JSON and streaming) | Implemented; tested with `curl` and automated tests. OpenAI client SDKs not yet tested. |
+| Chat Completions API (JSON and streaming) | Implemented; tested with `curl`, automated tests, and the official OpenAI SDKs for Python and Node. See [Compatibility status](docs/api.md#compatibility-status). |
 | Cancellation, cleanup, Agent loss, and Controller restart | Implemented; automated tests and one-Mac native checks pass |
 | Two-Mac test | Passed on 9 December 2026: all 11 checks with an Intel Controller and two Agents on one Apple silicon Mac. Agents on two separate Apple silicon Macs not yet tested. See the [runbook](docs/two-mac-test.md). |
 | Intel Controller | CI cross-builds it and smoke-checks it on an Intel runner. Passed the two-Mac test as the Controller. |

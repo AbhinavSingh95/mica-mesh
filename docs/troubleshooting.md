@@ -165,7 +165,7 @@ If discovery still fails:
 - Check the versions. Discovery shows only Controllers with the same protocol major.
 - If the Controller says `Agents on other Macs cannot discover this Controller`, Agents can still connect by address.
 
-If a Mac has several network interfaces, plain commands can fail with `ambiguous LAN interface; select --advertise-address IPv4`. Add `--advertise-address` with the IPv4 address of the interface that connects the Macs. In guided mode, select the interface at the **Network access** screen. If no LAN interface exists, the screen shows `No usable LAN interface. Check your network connection.` On one Mac, use **L** or `--local` instead.
+If a Mac has several network interfaces, plain commands can fail with `ambiguous LAN interface; select --advertise-address IPv4`. Add `--advertise-address` with the IPv4 address of the interface that connects the Macs. In guided mode, select the interface at the **Network access** screen. If no LAN interface exists, the screen shows `No usable LAN interface. Check your network connection.` On one Mac, choose **This Mac only** from the picker or use `--local`.
 
 ## Firewall
 

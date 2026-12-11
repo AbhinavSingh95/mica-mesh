@@ -292,6 +292,6 @@ For build and test commands, see [Development](development.md). For packaging, s
 - **Trusted LAN only.** The API and the mesh have no authentication and no TLS. Discovery identifies endpoints, not trusted peers.
 - **IPv4 only.** mDNS discovery works only on one network segment.
 - **Text only.** No tools, images, audio, or structured output.
-- **Not yet tested.** Agents on two separate Apple silicon Macs, a signed package installation, and external OpenAI SDKs. The [two-Mac test](two-mac-test.md) passed with an Intel Controller and two Agents on one Apple silicon Mac.
+- **Not yet tested.** Agents on two separate Apple silicon Macs, and a signed package installation. The [two-Mac test](two-mac-test.md) passed with an Intel Controller and two Agents on one Apple silicon Mac. The official OpenAI SDKs for Python and Node passed a check on one Mac. See [Compatibility status](api.md#compatibility-status).
 
 See also the [project README](../README.md) and [Troubleshooting](troubleshooting.md).

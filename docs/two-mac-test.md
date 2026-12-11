@@ -101,7 +101,7 @@ xattr -d com.apple.quarantine mica-mesh
 
 The `--http-listen` option makes the application API reachable from the Apple silicon Mac. The API has no authentication. Use it only on a trusted LAN.
 
-Select the interface that connects the two Macs, then press **N** to start. Allow incoming connections if macOS asks. The Controller shows `0 ready` and the command for its Agents.
+Select the interface that connects the two Macs, then press the key shown for **Start on LAN**. Allow incoming connections if macOS asks. The Controller shows `0 ready` and the command for its Agents.
 
 ### 2. Start Agent 1 on the Apple silicon Mac
 
@@ -111,7 +111,7 @@ mica-mesh agent
 
 1. Press **Enter** to check the files. Review the download and press **Y** to prepare the model.
 2. When the workspace shows `Model  Prepared`, press **S** to start serving.
-3. Select the LAN interface and press **N**. Allow local network access if macOS asks.
+3. Select the LAN interface and press the key shown for **Start on LAN**. Allow local network access if macOS asks.
 
 Expect `Runtime  Ready` and `● Serving` on the Agent card. The Controller then shows `1 ready`.
 
@@ -125,7 +125,7 @@ The second Agent needs its own listener and runtime ports:
 mica-mesh agent --worker-listen 0.0.0.0:50053 --runtime-port 8090
 ```
 
-Press **S** to start; the model is already prepared. Select the LAN interface and press **N**. The Controller then shows `2 ready`.
+Press **S** to start; the model is already prepared. Select the LAN interface and press the key shown for **Start on LAN**. The Controller then shows `2 ready`.
 
 ## Checks
 

@@ -70,7 +70,7 @@ Use two terminal windows on the same Mac. The `--local` option makes both roles 
    ```
 
 2. The role picker opens. **Controller** is selected. Press **Enter**.
-3. At **Network access**, press **L** for **This Mac only**.
+3. At **Network access**, press the key shown for **This Mac only**.
 4. The Controller starts and shows **Waiting for an Agent**. It also shows the command to run in the second terminal. With the default ports, this command is `mica-mesh agent --local`.
 
 You can also start the Controller directly with `mica-mesh controller --local`.
@@ -103,7 +103,7 @@ You can also start with the Agent:
 
 1. Run `mica-mesh`, select **Agent**, and press **Enter**.
 2. Press **Enter** to prepare the files, and **Y** if the Agent asks for approval. Then press **S** to start.
-3. At **Network access**, press **L** for **This Mac only**.
+3. At **Network access**, press the key shown for **This Mac only**.
 4. The Agent waits and shows the command for the Controller terminal: `mica-mesh controller --local`.
 
 ### Try the application API
@@ -152,7 +152,7 @@ In this example, the Controller runs on one Mac and the Agent runs on another Ma
 
 2. At **Network access**, the Controller shows its listen address, for example `0.0.0.0:50051`, and the LAN interfaces it can use.
 3. If there are several interfaces, use **Up** and **Down** to select the interface that connects the two Macs.
-4. Press **N** to start on the LAN.
+4. Press the key shown for **Start on LAN**.
 5. The Controller shows the command for the Agent Mac, for example `mica-mesh agent --controller-address 192.168.1.10:50051`. Type `/status` to see the **Controller endpoint** at any time.
 
 ### Start the Agent
@@ -165,7 +165,7 @@ In this example, the Controller runs on one Mac and the Agent runs on another Ma
 
 2. Press **Enter** to prepare the files. Press **Y** if the Agent asks for approval.
 3. Press **S** to start.
-4. At **Network access**, select the interface that connects the two Macs, then press **N**.
+4. At **Network access**, select the interface that connects the two Macs, then press the key shown for **Start on LAN**.
 5. The Agent starts its runtime and looks for a Controller on the LAN:
    - If it finds one Controller, it connects to it.
    - If it finds several Controllers, select one with **Up** and **Down**, then press **Enter**.
