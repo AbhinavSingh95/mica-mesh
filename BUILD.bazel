@@ -31,6 +31,7 @@ filegroup(
         "//internal/doctor:format_srcs",
         "//internal/hardware:format_srcs",
         "//internal/protocol:format_srcs",
+        "//internal/remote:format_srcs",
         "//internal/runtime:format_srcs",
         "//internal/runtime/llamacpp:format_srcs",
         "//internal/runtime/llamacpp/testserver:format_srcs",

@@ -3,12 +3,15 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"google.golang.org/grpc/credentials"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/chatapi"
@@ -18,6 +21,7 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
+	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	"github.com/AbhinavSingh95/mica-mesh/internal/runtime/llamacpp"
 	"github.com/AbhinavSingh95/mica-mesh/internal/worker"
@@ -45,6 +49,12 @@ func Start(ctx context.Context, cfg config.Config, roles config.Role, options Op
 	switch options.Network {
 	case LAN:
 		err = config.Validate(cfg, roles)
+	case Remote:
+		host, _, splitErr := net.SplitHostPort(cfg.ControllerListen)
+		if (roles != config.RoleWorker && roles != config.RoleController) || options.RemoteDir == "" || (roles == config.RoleController && (splitErr != nil || !net.ParseIP(host).IsLoopback())) {
+			return nil, errors.New("remote Controller needs a credential directory and a loopback --controller-listen address")
+		}
+		err = config.Validate(cfg, roles)
 	case Local:
 		err = config.ValidateLocal(cfg, roles)
 	default:
@@ -64,7 +74,7 @@ func Start(ctx context.Context, cfg config.Config, roles config.Role, options Op
 			return nil, errors.Join(fmt.Errorf("listen application API: %w; choose another --http-listen port", err), closeListeners(cl))
 		}
 	}
-	if roles&config.RoleWorker != 0 {
+	if roles&config.RoleWorker != 0 && options.Network != Remote {
 		wl, err = net.Listen("tcp4", cfg.WorkerListen)
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("listen Agent: %w; choose another --worker-listen port", err), closeListeners(cl, hl))
@@ -104,16 +114,21 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 	if hl != nil {
 		hl = &ownedListener{Listener: hl}
 	}
+	var sl net.Listener
+	var usage *remote.Usage
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, closeListeners(cl, wl, hl))
+			err = errors.Join(err, closeListeners(cl, wl, hl, sl))
+			if usage != nil {
+				err = errors.Join(err, usage.Close())
+			}
 		}
 	}()
 	if options.Network == Local {
 		if err := config.ValidateLocal(cfg, roles); err != nil {
 			return nil, err
 		}
-	} else if roles&config.RoleWorker != 0 && cfg.AdvertiseAddress != "" {
+	} else if options.Network == LAN && roles&config.RoleWorker != 0 && cfg.AdvertiseAddress != "" {
 		if err := discovery.ValidateLocalIPv4(cfg.AdvertiseAddress, wl.Addr().(*net.TCPAddr).IP, roles&config.RoleController != 0); err != nil {
 			return nil, err
 		}
@@ -135,6 +150,47 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 	// The API reaches the Controller through its own gRPC service, so HTTP
 	// requests take the same validation, admission and cleanup path as the CLI.
 	var apiClient *client.Client
+	var owner remote.OwnerKey
+	scheme := "http"
+	var authority *remote.Authority
+	var sessionTLS *tls.Config
+	var agentAddress string
+	if options.Network == Remote && roles == config.RoleWorker {
+		agentAddress, sessionTLS, err = remote.AgentIdentity(options.RemoteDir)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if options.Network == Remote && roles == config.RoleController {
+		if owner, err = remote.LoadOwnerKey(options.RemoteDir); err != nil {
+			return nil, err
+		}
+		cert, loadErr := tls.LoadX509KeyPair(filepath.Join(options.RemoteDir, "server.crt"), filepath.Join(options.RemoteDir, "server.key"))
+		if loadErr != nil {
+			return nil, fmt.Errorf("load HTTPS identity: %w. Install server.crt and server.key in the Controller directory", loadErr)
+		}
+		hl = tls.NewListener(hl, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
+		scheme = "https"
+		authority, err = remote.OpenAuthority(options.RemoteDir)
+		if err != nil {
+			return nil, err
+		}
+		usage, err = remote.OpenUsage(options.RemoteDir)
+		if err != nil {
+			return nil, err
+		}
+		sessionTLS = authority.SessionTLS(cert)
+		addr := options.SessionListen
+		if addr == "" {
+			host, _, _ := net.SplitHostPort(cfg.HTTPListen)
+			addr = net.JoinHostPort(host, "5443")
+		}
+		raw, listenErr := net.Listen("tcp4", addr)
+		if listenErr != nil {
+			return nil, fmt.Errorf("listen Agent sessions: %w. Select another --session-listen port", listenErr)
+		}
+		sl = &ownedListener{Listener: raw}
+	}
 	if hl != nil {
 		if apiClient, err = client.New(controllerEndpoint(cl.Addr())); err != nil {
 			return nil, err
@@ -146,8 +202,9 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 	owners := 0
 	launch := func(fn func() error) { owners++; go func() { results <- fn() }() }
 	var servers []*grpc.Server
-	server := func() *grpc.Server {
-		g := grpc.NewServer(protocol.GenerationServerOption(), grpc.MaxRecvMsgSize(protocol.GenerationMessageBytes), grpc.MaxSendMsgSize(protocol.StatusMessageBytes))
+	server := func(extra ...grpc.ServerOption) *grpc.Server {
+		options := []grpc.ServerOption{protocol.GenerationServerOption(), grpc.MaxRecvMsgSize(protocol.GenerationMessageBytes), grpc.MaxSendMsgSize(protocol.StatusMessageBytes)}
+		g := grpc.NewServer(append(options, extra...)...)
 		servers = append(servers, g)
 		return g
 	}
@@ -156,7 +213,14 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 	var stopAPI func() error
 	target := cfg.ControllerAddress
 	if roles&config.RoleController != 0 {
-		controllerSvc = controller.New(controllerID, controller.NewRegistry(cfg.ModelDescriptor))
+		var registry *controller.Registry
+		if authority == nil {
+			registry = controller.NewRegistry(cfg.ModelDescriptor)
+		} else {
+			registry = controller.NewRemoteRegistry(cfg.ModelDescriptor, authority)
+		}
+		controllerSvc = controller.New(controllerID, registry)
+		controllerSvc.Usage = usage
 		g := server()
 		meshv1.RegisterControllerServiceServer(g, controllerSvc)
 		launch(func() error { return serve(ctx, g, cl) })
@@ -165,11 +229,22 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 		p.advertisedControllerAddress = p.controllerAddress
 		target = p.controllerAddress
 		slog.Info("controller listening", "controller_id", controllerID, "controller_address", cl.Addr().String())
+		if sl != nil {
+			sessionServer := server(grpc.Creds(credentials.NewTLS(sessionTLS)))
+			meshv1.RegisterAgentSessionsServer(sessionServer, &controller.Sessions{Controller: controllerSvc, Authority: authority})
+			launch(func() error { return serve(ctx, sessionServer, sl) })
+		}
 		if apiClient != nil {
-			api := chatapi.NewServer(ctx, apiClient, cfg.ModelDescriptor.ID)
+			api := chatapi.NewServer(ctx, apiClient, registry.ModelIDs)
+			if options.Network == Remote {
+				routes := http.NewServeMux()
+				routes.Handle(remote.EnrolPath, authority.EnrolHandler(sl.Addr().(*net.TCPAddr).Port))
+				routes.Handle("/", chatapi.RequireOwner(api.Handler, owner))
+				api.Handler = routes
+			}
 			launch(func() error { return serve(ctx, api, hl) })
 			stopAPI = func() error { return shutdownAPI(api, apiClient) }
-			p.apiBaseURL = "http://" + controllerEndpoint(hl.Addr()) + "/v1"
+			p.apiBaseURL = scheme + "://" + controllerEndpoint(hl.Addr()) + "/v1"
 			slog.Info("application API listening", "base_url", p.apiBaseURL, "path", chatapi.Path)
 		}
 		if options.Network == LAN {
@@ -185,27 +260,33 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 		id := uuid.NewString()
 		profile := hardware.Profile(ctx)
 		svc := worker.New(id, rc, profile, rt)
+		svc.PauseReason = worker.MacServingRule(cfg.MainsOnly, cfg.PauseOnUse)
 		p.worker = svc
 		p.workerID = id
 		p.hostname = profile.Hostname
-		p.endpoint = wl.Addr().String()
-		g := server()
-		meshv1.RegisterWorkerServiceServer(g, svc)
-		launch(func() error { return serve(ctx, g, wl) })
 		launch(func() error { return svc.RunRuntime(ctx) })
-		resolve := discover.resolve
-		if options.ResolveController != nil {
-			resolve = options.ResolveController
-		}
-		launch(func() error {
-			if options.Network == Local {
-				return worker.RunMembership(ctx, svc, wl.Addr().String(), func(context.Context) (string, error) { return target, nil }, p.observeMembership, p.reconnect)
+		if options.Network == Remote {
+			p.endpoint = agentAddress
+			launch(func() error { return svc.RunRemote(ctx, agentAddress, sessionTLS, p.observeMembership) })
+		} else {
+			p.endpoint = wl.Addr().String()
+			g := server()
+			meshv1.RegisterWorkerServiceServer(g, svc)
+			launch(func() error { return serve(ctx, g, wl) })
+			resolve := discover.resolve
+			if options.ResolveController != nil {
+				resolve = options.ResolveController
 			}
-			return joinWorker(ctx, svc, cfg.AdvertiseAddress, target, wl.Addr(), roles&config.RoleController != 0, resolve, p.observeMembership, p.setEndpoint, p.reconnect)
-		})
-		slog.Info("Agent listening", "worker_id", id, "worker_address", wl.Addr().String())
+			launch(func() error {
+				if options.Network == Local {
+					return worker.RunMembership(ctx, svc, wl.Addr().String(), func(context.Context) (string, error) { return target, nil }, p.observeMembership, p.reconnect)
+				}
+				return joinWorker(ctx, svc, cfg.AdvertiseAddress, target, wl.Addr(), roles&config.RoleController != 0, resolve, p.observeMembership, p.setEndpoint, p.reconnect)
+			})
+			slog.Info("Agent listening", "worker_id", id, "worker_address", wl.Addr().String())
+		}
 	}
-	go p.finish(ctx, results, owners, servers, []net.Listener{cl, wl, hl}, controllerSvc, stopAdvertisement, stopAPI)
+	go p.finish(ctx, results, owners, servers, []net.Listener{cl, wl, hl, sl}, controllerSvc, stopAdvertisement, stopAPI)
 	return p, nil
 }
 func joinWorker(ctx context.Context, svc *worker.Service, override, explicit string, listen net.Addr, local bool, resolve func(context.Context, string) (string, error), observe func(worker.MembershipStatus), endpointReady func(string), reconnect <-chan struct{}) error {

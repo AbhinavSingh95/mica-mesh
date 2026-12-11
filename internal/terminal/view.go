@@ -29,6 +29,8 @@ func (m *screen) View() tea.View {
 		title += "  " + m.styles.selected.Bold(true).Padding(0, 1).Render(role)
 		if m.state.network == app.Local {
 			title += "  " + m.styles.muted.Render("Local")
+		} else if m.state.network == app.Remote {
+			title += "  " + m.styles.muted.Render("Remote")
 		} else if !m.state.canChooseLocal || m.state.phase == running {
 			title += "  " + m.styles.muted.Render("LAN")
 		}
@@ -65,6 +67,9 @@ func (m *screen) View() tea.View {
 	case m.editing:
 		label, editor := "Controller address", m.prompt
 		editor.Placeholder = "HOST:PORT, for example 192.168.1.20:50051"
+		if m.input == enrolAgent {
+			label, editor.Placeholder = "Agent invitation file", "Path to the file from your Controller"
+		}
 		if m.input == changePort {
 			label, editor.Placeholder = "Runtime port", "1–65535"
 		}
@@ -234,6 +239,8 @@ func (m *screen) phaseLabel() string {
 	switch m.state.phase {
 	case idle:
 		return "Stopped"
+	case enrolling:
+		return "Enrolling"
 	case profiling:
 		return "Profiling"
 	case checking:
@@ -353,6 +360,9 @@ func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea
 // peerCommand uses the running Controller's actual bound port. Only numeric
 // endpoints from the current session may appear in a copyable command.
 func (m *screen) peerCommand() string {
+	if m.state.network == app.Remote {
+		return ""
+	}
 	local := m.state.network == app.Local
 	if m.state.role == config.RoleWorker {
 		target := m.state.cfg.ControllerAddress
@@ -481,6 +491,9 @@ func (m *screen) agentStatusView() string {
 	}
 	if m.state.phase == running && membership != "Connected" {
 		memberLine += " " + m.styles.waiting.Render(m.activity())
+	}
+	if reason := m.state.agent.Report.GetPauseReason(); reason != "" && m.state.phase == running {
+		memberLine += "\nServing paused · " + cleanText(reason)
 	}
 	return style.Bold(true).Render(runtimeLine) + "\n" + memberLine
 }
@@ -619,6 +632,8 @@ func (m *screen) agentView(budget int) string {
 					where = "In a second terminal, run"
 				}
 				out += "\n" + where + "\n" + m.styles.accent.Render(command)
+			} else if m.state.network == app.Remote {
+				out += "\nCheck the remote Controller and this Mac’s connection. Use /status for the session address."
 			} else {
 				out += "\nCheck the Controller at " + cleanText(m.state.cfg.ControllerAddress) + ". Use /controller for connection options."
 			}
@@ -649,6 +664,8 @@ func (m *screen) agentChip() string {
 			label = "Failed"
 		case r.Active:
 			label, style = "Busy", m.styles.accent
+		case r.PauseReason != "":
+			label = "Paused"
 		case r.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_READY && m.state.agent.Membership.Registered:
 			label, style = "Serving", m.styles.ready
 		case r.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_READY:
@@ -710,8 +727,13 @@ func (m *screen) agentDetails() string {
 	if controller == "" {
 		controller = "Not selected"
 	}
-	out := m.detailGroup("Connections", [][2]string{{"Agent listen", endpoint}, {"Runtime address", fmt.Sprintf("127.0.0.1:%d", m.state.cfg.RuntimePort)}, {"Controller address", controller}}) + "\n\n" +
+	agentAddress := [2]string{"Agent listen", endpoint}
+	if m.state.network == app.Remote {
+		agentAddress = [2]string{"Agent connection", "Outbound"}
+	}
+	out := m.detailGroup("Connections", [][2]string{agentAddress, {"Runtime address", fmt.Sprintf("127.0.0.1:%d", m.state.cfg.RuntimePort)}, {"Controller address", controller}}) + "\n\n" +
 		m.detailGroup("Model", [][2]string{{"Model", m.agentModel()}})
+	out += "\n\n" + m.detailGroup("Serving rules", [][2]string{{"Mains only", fmt.Sprint(m.state.cfg.MainsOnly)}, {"Pause during use", fmt.Sprint(m.state.cfg.PauseOnUse)}})
 	if m.state.agent.WorkerID != "" || m.state.agent.Hostname != "" {
 		out += "\n\n" + m.detailGroup("Identity", [][2]string{{"Name", agentName(m.state.agent.WorkerID)}, {"Host", m.state.agent.Hostname}, {"Agent ID", m.state.agent.WorkerID}})
 	}

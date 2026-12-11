@@ -19,6 +19,7 @@ type NetworkMode int
 const (
 	LAN NetworkMode = iota
 	Local
+	Remote
 )
 
 // Options controls network policy. ResolveController runs inside the membership
@@ -26,6 +27,8 @@ const (
 // a guided resolver publishes choices and returns instead of waiting for input.
 // Local bypasses this override and all LAN discovery effects.
 type Options struct {
+	SessionListen     string // Remote Controller mutual TLS listener.
+	RemoteDir         string // Controller credentials when Network is Remote.
 	Network           NetworkMode
 	ResolveController func(context.Context, string) (string, error)
 }

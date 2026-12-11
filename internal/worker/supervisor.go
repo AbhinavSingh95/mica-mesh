@@ -54,6 +54,7 @@ func (s *Service) runRuntime(ctx context.Context, timing supervisorTiming) (err 
 			s.mu.Unlock()
 			healthySince := timing.now()
 			for ctx.Err() == nil {
+				s.refreshRules(ctx)
 				health, probeErr := s.refreshHealth(ctx)
 				if probeErr != nil {
 					failure = probeErr

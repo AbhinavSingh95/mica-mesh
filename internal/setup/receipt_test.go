@@ -164,3 +164,24 @@ func TestLoadInstallationRejectsUnsafeOrMissingFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseModelSelectionKeepsOriginalReceipt(t *testing.T) {
+	installed, original := writePinnedInstallation(t)
+	next, err := installed.layout.ForModel("qwen2.5-1.5b-instruct-q4_k_m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	download := ModelDownload(next)
+	if download.Path == activeModel(installed) || download.SizeBytes != 1117320736 || !strings.Contains(download.URL, "dd26da440ef0330c47919d1ecae0966d24022222") {
+		t.Fatalf("wrong selection: %+v", download)
+	}
+	if _, err := LoadInstallation(t.Context(), next, installed.release); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("selected model reused another receipt: %v", err)
+	}
+	if _, err := LoadInstallation(t.Context(), installed.layout, installed.release); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(original) != installed.release.Version+"-"+installed.release.Architecture+".json" {
+		t.Fatalf("changed original receipt name: %s", original)
+	}
+}

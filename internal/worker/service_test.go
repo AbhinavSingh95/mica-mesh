@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -473,5 +474,43 @@ func TestIdleHealthCannotClearActiveHandler(t *testing.T) {
 	}
 	if report := s.Report(); report.Active || report.ActiveRequestId != nil {
 		t.Errorf("completed handler remained active: %v", report)
+	}
+}
+
+func TestOwnerPauseDuringGenerationAndAdmission(t *testing.T) {
+	rt := fakeruntime.New()
+	gate := make(chan struct{})
+	rt.ReleaseGate = gate
+	s := ready(t, rt)
+	var reason atomic.Value
+	reason.Store("")
+	s.PauseReason = func(context.Context) string { return reason.Load().(string) }
+	done := make(chan error, 1)
+	go func() { done <- generate(t, s, request(), &stream{ctx: t.Context()}) }()
+	signalWait(t, rt.Admitted)
+	reason.Store("Waiting for mains power")
+	s.refreshRules(t.Context())
+	if report := s.Report(); !report.Active || report.PauseReason != reason.Load() {
+		t.Fatalf("paused during generation: %v", report)
+	}
+	close(gate)
+	if err := resultWait(t, done); err != nil {
+		t.Fatal(err)
+	}
+
+	// The Controller has observed an idle Agent. Local user input now pauses it
+	// between that observation and the next dispatch.
+	reason.Store("")
+	s.refreshRules(t.Context())
+	reason.Store("Waiting for five minutes of Mac inactivity")
+	if err := generate(t, s, request(), &stream{ctx: t.Context()}); status.Code(err) != codes.Unavailable {
+		t.Fatalf("paused admission: %v", err)
+	}
+	if len(rt.Received()) != 1 {
+		t.Fatal("paused runtime received a request")
+	}
+	reason.Store("")
+	if err := generate(t, s, request(), &stream{ctx: t.Context()}); err != nil {
+		t.Fatal(err)
 	}
 }

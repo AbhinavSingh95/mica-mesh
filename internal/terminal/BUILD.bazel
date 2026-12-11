@@ -28,6 +28,7 @@ go_library(
         "//internal/doctor",
         "//internal/hardware",
         "//internal/protocol",
+        "//internal/remote",
         "//internal/setup",
         "//protocol/mesh/v1:mesh",
         "@com_github_charmbracelet_colorprofile//:colorprofile",

@@ -289,9 +289,16 @@ For build and test commands, see [Development](development.md). For packaging, s
 - **One model.** The mesh serves one pinned model with a 2,048-token context and at most 512 output tokens.
 - **One Controller.** There is no failover, no leader election, and no persistent state. A Controller restart drops requests in progress.
 - **No queue.** Each Agent runs one request. Excess requests get 429 at once.
-- **Trusted LAN only.** The API and the mesh have no authentication and no TLS. Discovery identifies endpoints, not trusted peers.
+- **Trusted LAN.** Local and LAN modes use plain HTTP and gRPC. Discovery identifies reachable endpoints.
 - **IPv4 only.** mDNS discovery works only on one network segment.
 - **Text only.** No tools, images, audio, or structured output.
 - **Not yet tested.** Agents on two separate Apple silicon Macs, and a signed package installation. The [two-Mac test](two-mac-test.md) passed with an Intel Controller and two Agents on one Apple silicon Mac. The official OpenAI SDKs for Python and Node passed a check on one Mac. See [Compatibility status](api.md#compatibility-status).
 
 See also the [project README](../README.md) and [Troubleshooting](troubleshooting.md).
+
+
+## Remote sessions
+
+In remote mode the Linux Controller serves HTTPS to applications and enrolment clients. A Mac opens a separate mutual TLS connection to the same host. The Agent registers its process and model, answers probes, and receives assignments on that connection. The local administration listener stays on loopback.
+
+The scheduler selects an idle Agent with an exact release descriptor for the requested model. Each dispatch has a session-bound assignment ID and the remaining request budget. A bounded credit window lets health and cancellation pass while the client reads text slowly. Loss of the session ends the assignment and triggers Agent cleanup. The Controller waits for a fresh health probe before admitting work after reconnect. The application owns any decision to submit a new request. See the [remote setup](api.md#remote-controller).

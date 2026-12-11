@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/client"
+	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
@@ -43,9 +44,9 @@ const (
 // derives from base, so canceling base cancels in-flight generations and
 // reports 503 to clients that are still connected. The caller serves it,
 // shuts it down, and then closes c.
-func NewServer(base context.Context, c *client.Client, modelID string) *http.Server {
+func NewServer(base context.Context, c *client.Client, modelIDs func() ([]string, error)) *http.Server {
 	return &http.Server{
-		Handler:           &handler{client: c, model: modelID, created: time.Now().Unix(), base: base},
+		Handler:           &handler{client: c, modelIDs: modelIDs, created: time.Now().Unix(), base: base},
 		BaseContext:       func(net.Listener) context.Context { return base },
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -55,11 +56,24 @@ func NewServer(base context.Context, c *client.Client, modelID string) *http.Ser
 	}
 }
 
+// RequireOwner checks the owner credential before the API reads or dispatches a request.
+func RequireOwner(next http.Handler, key remote.OwnerKey) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scheme, secret, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") || !key.Accepts(secret) {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			writeError(w, &apiError{http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Supply a valid owner API key."})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 type handler struct {
-	client  *client.Client
-	model   string
-	created int64           // Unix time the server started; reported as the model's creation time.
-	base    context.Context // Canceled when the API shuts down.
+	client   *client.Client
+	modelIDs func() ([]string, error)
+	created  int64           // Unix time the server started; reported as the model's creation time.
+	base     context.Context // Canceled when the API shuts down.
 }
 
 // chatRequest holds the accepted fields. Any other field is rejected by name,
@@ -187,18 +201,28 @@ func (h *handler) models(w http.ResponseWriter, rest string) {
 		Created int64  `json:"created"`
 		OwnedBy string `json:"owned_by"`
 	}
-	served := model{ID: h.model, Object: "model", Created: h.created, OwnedBy: "mica-mesh"}
-	switch rest {
-	case "":
+	ids, err := h.modelIDs()
+	if err != nil {
+		writeError(w, &apiError{503, "server_error", "mesh_unavailable", "Cannot read the assigned models."})
+		return
+	}
+	served := make([]model, 0, len(ids))
+	for _, id := range ids {
+		entry := model{ID: id, Object: "model", Created: h.created, OwnedBy: "mica-mesh"}
+		if rest == "/"+id {
+			writeJSON(w, http.StatusOK, entry)
+			return
+		}
+		served = append(served, entry)
+	}
+	if rest == "" {
 		writeJSON(w, http.StatusOK, struct {
 			Object string  `json:"object"`
 			Data   []model `json:"data"`
-		}{"list", []model{served}})
-	case "/" + h.model:
-		writeJSON(w, http.StatusOK, served)
-	default:
-		writeError(w, &apiError{http.StatusNotFound, "invalid_request_error", "model_not_found", fmt.Sprintf("This mesh serves only %q.", h.model)})
+		}{"list", served})
+		return
 	}
+	writeError(w, &apiError{http.StatusNotFound, "invalid_request_error", "model_not_found", "Select an ID from /v1/models."})
 }
 
 // stream sends headers at Started, so errors before admission keep their HTTP
@@ -454,7 +478,7 @@ func (h *handler) classify(ctx context.Context, err error) *apiError {
 	case codes.InvalidArgument:
 		return invalid(status.Convert(err).Message())
 	case codes.NotFound:
-		return &apiError{http.StatusNotFound, "invalid_request_error", "model_not_found", fmt.Sprintf("Set model to %q.", h.model)}
+		return &apiError{http.StatusNotFound, "invalid_request_error", "model_not_found", "Select an ID from /v1/models."}
 	case codes.ResourceExhausted:
 		return &apiError{http.StatusTooManyRequests, "rate_limit_error", "mesh_busy", "All eligible Agents are busy. Retry later."}
 	case codes.Unavailable:

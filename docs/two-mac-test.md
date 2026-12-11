@@ -189,3 +189,16 @@ The [troubleshooting guide](troubleshooting.md) covers discovery, permissions, p
 - **The Agent cannot find the Controller.** Use `/controller` with `CONTROLLER_IP:50051`. Check macOS local network access for your terminal app on both Macs.
 - **The Controller cannot reach the Agent.** Check that the Apple silicon Mac allows incoming connections, and that the network does not isolate clients.
 - **Registration reports a protocol mismatch.** Build both inputs from the same source revision.
+
+## Stage 2 remote checkpoint
+
+Use a Linux x86-64 Controller with a trusted DNS name, an Apple silicon Agent on the home network and a client on a mobile hotspot. The Mac needs outbound TCP to the Controller. Record host roles, architecture, release or commit, request IDs and outcomes. Omit keys, invitations and request content. Follow [Remote Controller](api.md#remote-controller) for setup.
+
+1. Before enrolment, list the models with the owner key. A completion for the bootstrap model returns 503. Check that a missing key and a wrong key both return 401. The private usage count stays at zero.
+2. Enrol the Agent, then try the same invitation again. The second use must fail. Start the prepared Agent. On the Linux host, confirm its model, process ID and ready state with `mica-mesh status --controller-address 127.0.0.1:50051`.
+3. From the hotspot, request a JSON answer and a streamed answer with SDK retries disabled. Record the first text before the stream ends. While streaming a longer answer, disconnect the Mac. The client must report interruption. Reconnect the Mac on a working network. Wait for the ready state and send a fresh request.
+4. Cancel another stream after the first text. Wait for the serving Agent to report ready, then complete another request. Check the local usage export for reservation totals and concurrency.
+5. For the two-Agent check, enrol a second physical Apple silicon Mac with its own invitation. Send overlapping requests. Record a completed request from each Mac with its hostname, process ID and model. Change the selected model on one stopped Agent, prepare it, and repeat with both model IDs.
+6. On a laptop, enable mains-only serving. Unplug during a request. Confirm that it finishes and the next admission pauses. Reconnect power. With the activity rule enabled, use the laptop, read the pause reason on both roles, then leave it idle for five minutes and confirm a fresh request succeeds.
+
+For the outside pilot, each owner retains their own counts. If they choose to share them, record the period, model totals and peak alongside their observation of work a single device could not serve. The exit check requires five outside owners over four weeks.

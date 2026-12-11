@@ -23,7 +23,7 @@ Mica Mesh is a release candidate. The latest candidate is `0.1.0-rc.15`.
 
 An Intel Mac (macOS 12 or later) can run the Controller with a plain CLI built from source. CI checks this build on an Intel runner, and it passed the two-Mac test as the Controller. See [development](development.md) to build it and the [two-Mac test](two-mac-test.md) to use it.
 
-Mica Mesh has no authentication and does not encrypt mesh traffic. Use it only on a trusted LAN.
+The LAN setup in this guide uses a trusted network. For an Agent on another network, follow the [remote Controller setup](api.md#remote-controller).
 
 ## Install the package
 
@@ -191,7 +191,7 @@ The application API listens on `127.0.0.1:8081` by default, so only applications
 mica-mesh controller --http-listen 192.168.1.10:8081
 ```
 
-Do this only on a trusted LAN. The API has no authentication.
+Do this only on a trusted LAN. The LAN API accepts requests from anyone who can reach it.
 
 ## Where files live
 

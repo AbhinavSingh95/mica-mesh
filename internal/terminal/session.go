@@ -18,6 +18,7 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/doctor"
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
+	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/google/uuid"
@@ -28,13 +29,14 @@ import (
 // Options carries the parsed role and connection policy. A zero Role opens the
 // picker. Agent resolves an absent Layout or Release only when it needs assets.
 type Options struct {
-	Config  config.Config
-	Assets  config.AssetFields
-	Layout  setup.Layout
-	Release *setup.Release
-	Role    config.Role
-	Network app.NetworkMode
-	Version string // Shown in the header. Empty means a development build.
+	Config    config.Config
+	Assets    config.AssetFields
+	Layout    setup.Layout
+	Release   *setup.Release
+	Role      config.Role
+	Network   app.NetworkMode
+	RemoteDir string
+	Version   string // Shown in the header. Empty means a development build.
 }
 
 func (o Options) displayVersion() string {
@@ -381,6 +383,18 @@ func (s *session) beginRole(parent context.Context, role config.Role) {
 	s.publish()
 }
 func (s *session) completeOperation(r operationResult) {
+	if r.kind == enrolling {
+		s.state.phase = idle
+		if r.err != nil {
+			s.state.notice = "Enrolment failed: " + cleanText(r.err.Error()) + ". Use /enrol to retry."
+		} else {
+			s.options = r.options
+			s.options.Network, s.state.network = app.Remote, app.Remote
+			s.state.notice = "Enrolled. Use /setup to prepare the model, then /start."
+		}
+		s.publish()
+		return
+	}
 	if r.kind == idle {
 		s.state.phase = idle
 		s.state.profilePath = r.profilePath
@@ -477,7 +491,7 @@ func (s *session) completeOperation(r operationResult) {
 	s.publish()
 }
 func (s *session) beginNetwork() {
-	if s.options.Network == app.Local {
+	if s.options.Network != app.LAN {
 		s.startRole()
 		return
 	}
@@ -600,7 +614,7 @@ func (s *session) startRole() {
 		return "", errors.New("waiting for Controller selection")
 	}
 	go func() {
-		p, err := e.start(ctx, o.Config, o.Role, app.Options{Network: o.Network, ResolveController: resolver})
+		p, err := e.start(ctx, o.Config, o.Role, app.Options{Network: o.Network, ResolveController: resolver, RemoteDir: o.RemoteDir})
 		out <- operationResult{kind: starting, process: p, err: err}
 	}()
 }
@@ -657,12 +671,56 @@ func (s *session) handle(ctx context.Context, a action) error {
 		s.publish()
 		return nil
 	}
-	if s.state.role == config.RoleWorker && (a.kind == profileMachine || a.kind == prepareModel || a.kind == startAgent || a.kind == changePort || a.kind == changeAddress || a.kind == retry) && (s.operation != nil || s.state.phase == awaitingConsent || s.state.phase == choosingNetwork) {
+	if s.state.role == config.RoleWorker && (a.kind == toggleMains || a.kind == toggleActivity || a.kind == selectModel || a.kind == enrolAgent || a.kind == profileMachine || a.kind == prepareModel || a.kind == startAgent || a.kind == changePort || a.kind == changeAddress || a.kind == retry) && (s.operation != nil || s.state.phase == awaitingConsent || s.state.phase == choosingNetwork) {
 		s.state.notice = "An operation is in progress. Use /cancel, or wait for it to finish."
 		s.publish()
 		return nil
 	}
 	switch a.kind {
+	case selectModel, toggleMains, toggleActivity:
+		if s.state.role != config.RoleWorker || s.process != nil {
+			return nil
+		}
+		switch a.kind {
+		case selectModel:
+			model, ok := config.LookupModel(a.value)
+			if !ok {
+				return nil
+			}
+			if s.options.Assets.ModelPath {
+				s.state.notice = "Restart without --model-path to select a managed model."
+				break
+			}
+			s.options.Config.Model, s.options.Config.ModelDescriptor = model.ID, model.Model
+			s.options.Config.ModelPath = ""
+			s.state.modelPrepared = false
+			s.state.notice = "Selected " + model.ID + ". Use /setup."
+		case toggleMains:
+			s.options.Config.MainsOnly = !s.options.Config.MainsOnly
+			s.state.notice = fmt.Sprintf("Serve only on mains power: %t", s.options.Config.MainsOnly)
+		case toggleActivity:
+			s.options.Config.PauseOnUse = !s.options.Config.PauseOnUse
+			s.state.notice = fmt.Sprintf("Pause until the Mac is idle for five minutes: %t", s.options.Config.PauseOnUse)
+		}
+		s.state.cfg = s.options.Config
+		s.publish()
+	case enrolAgent:
+		if s.state.role != config.RoleWorker || s.process != nil {
+			return nil
+		}
+		s.operationAction = enrolAgent
+		s.state.phase = enrolling
+		s.operation = make(chan operationResult, 1)
+		out, parent, o := s.operation, s.roleCtx, s.options
+		go func() {
+			dir, err := o.Layout.ManagedDataRoot()
+			if err == nil {
+				err = remote.EnrolFile(parent, a.value, dir)
+			}
+			o.RemoteDir = dir
+			out <- operationResult{kind: enrolling, options: o, err: err}
+		}()
+		s.publish()
 	case profileMachine, prepareModel, startAgent:
 		if s.state.role != config.RoleWorker {
 			return nil
@@ -867,6 +925,10 @@ func (s *session) toPicker() error {
 	}
 	s.options = s.initial
 	s.options.Role = 0
+	if s.options.Network == app.Remote {
+		s.options.Network = app.LAN
+		s.options.RemoteDir = ""
+	}
 	s.state = sessionSnapshot{network: s.options.Network, phase: picking, cfg: s.options.Config, version: s.options.displayVersion()}
 	if err != nil {
 		s.state.notice = "Agent stopped with an error: " + cleanText(err.Error()) + ". Choose Agent and use /doctor."
