@@ -31,7 +31,7 @@ func postAPI(t *testing.T, url, body string) (*http.Response, error) {
 }
 
 // startAPIMesh starts a Controller with its API and one registered Agent. It
-// waits until the API admits a request and returns the request URL.
+// waits until the Controller reports the Agent ready and returns the request URL.
 func startAPIMesh(t *testing.T, rt *fakeruntime.Runtime) (*Process, string) {
 	t.Helper()
 	controller, err := Start(context.Background(), localConfig(), config.RoleController, Options{Network: Local})
@@ -48,7 +48,12 @@ func startAPIMesh(t *testing.T, rt *fakeruntime.Runtime) (*Process, string) {
 	}
 	agent := startLocalTest(t, config.RoleWorker, controller.ControllerAddress(), rt, localListener(t, "127.0.0.1:0"))
 	waitAgent(t, agent, func(s AgentStatus) bool { return s.Membership.Registered })
-	// The Controller confirms Agent readiness asynchronously.
+	waitForReadyAgent(t, controller)
+	return controller, controller.APIBaseURL() + "/chat/completions"
+}
+
+func waitForReadyAgent(t *testing.T, controller *Process) {
+	t.Helper()
 	c, err := client.New(controller.ControllerAddress())
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +65,7 @@ func startAPIMesh(t *testing.T, rt *fakeruntime.Runtime) (*Process, string) {
 		status, err := c.Status(ctx)
 		cancel()
 		if err == nil && len(status.Workers) == 1 && status.Workers[0].State == meshv1.WorkerState_WORKER_STATE_READY {
-			return controller, controller.APIBaseURL() + "/chat/completions"
+			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("Agent not ready: %v %v", status, err)
@@ -74,7 +79,7 @@ func startAPIMesh(t *testing.T, rt *fakeruntime.Runtime) (*Process, string) {
 func TestApplicationAPIUsesMeshPath(t *testing.T) {
 	rt := fakeruntime.New()
 	rt.Events = []mesh.Event{{Kind: mesh.EventStarted}, {Kind: mesh.EventTextDelta, Text: "Red"}, {Kind: mesh.EventCompleted, FinishReason: "stop"}}
-	_, url := startAPIMesh(t, rt)
+	controller, url := startAPIMesh(t, rt)
 	model := localConfig().Model
 	r, err := postAPI(t, url, `{"model":"`+model+`","max_completion_tokens":8,"messages":[{"role":"system","content":"Answer in one word."},{"role":"user","content":"I chose red."},{"role":"assistant","content":"Understood."},{"role":"user","content":"Which color?"}]}`)
 	if err != nil {
@@ -88,6 +93,8 @@ func TestApplicationAPIUsesMeshPath(t *testing.T) {
 	if err != nil || r.StatusCode != http.StatusOK || len(body.Choices) != 1 || body.Choices[0].Message.Content != "Red" {
 		t.Fatalf("status=%d body=%+v error=%v", r.StatusCode, body, err)
 	}
+	// The Controller checks the Agent is idle after each dispatch.
+	waitForReadyAgent(t, controller)
 	if r, err = postAPI(t, url, `{"model":"`+model+`","messages":[{"role":"user","content":"Name a fruit."}]}`); err != nil || r.StatusCode != http.StatusOK {
 		t.Fatalf("second request: %v %v", r, err)
 	}

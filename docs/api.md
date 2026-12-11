@@ -224,7 +224,7 @@ We recommend this policy:
 - For 400, 404, 405, and 413, do not retry. Correct the request.
 - For 500 and 504, decide if a new request is safe for your application. The first request may have produced output.
 
-External OpenAI SDKs are not tested with Mica Mesh yet. Some SDKs retry 429 and 5xx responses automatically. If you try an SDK, check its retry setting, because each retry is a new request.
+The official OpenAI SDKs retry 429 and 5xx responses two times by default. Each retry is a new request. A retried 429 is safe, because the mesh rejected the request before inference. A retried 500 or 504 can run inference again. To use the policy above, turn off SDK retries. See [Compatibility status](#compatibility-status).
 
 ## Cancellation and time limits
 
@@ -345,7 +345,38 @@ Other endpoints, such as `/v1/completions` or `/v1/embeddings`, return 404.
 
 ## Compatibility status
 
-The API follows the OpenAI Chat Completions format for the fields above. It is tested with `curl` and with automated tests. External OpenAI SDKs and frameworks are not tested yet. If you use one, test it against your Controller before you rely on it.
+The API follows the OpenAI Chat Completions format for the fields above. It is tested with `curl`, with automated tests, and with the official OpenAI SDKs on 9 December 2026:
+
+| SDK | Version | Result |
+| --- | --- | --- |
+| Python `openai` | 3.66.0 | All checks passed: models, JSON and streaming completions, usage, stream helpers, the async client, errors, busy Agents, and cancellation |
+| Node `openai` | 7.71.0 | All checks passed: models, JSON and streaming completions, usage, the stream helper, errors, busy Agents, and cancellation |
+
+The SDKs ran on the same Mac as the Controller. Other SDKs and frameworks are not tested. If you use one, test it against your Controller before you rely on it.
+
+### Use an OpenAI SDK
+
+Set the base URL to the Controller and give any API key. The SDK requires a key, but the Controller does not check it.
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8081/v1", api_key="not-used", max_retries=0)
+response = client.chat.completions.create(
+    model="qwen2.5-0.5b-instruct-q4_k_m",
+    messages=[{"role": "user", "content": "Say hello."}],
+)
+print(response.choices[0].message.content)
+```
+
+In Node, use `new OpenAI({ baseURL: "http://127.0.0.1:8081/v1", apiKey: "not-used", maxRetries: 0 })`.
+
+Know these points:
+
+- **Retries.** By default, the SDKs retry 429 and 5xx responses two times. When all Agents were busy, the request failed after three attempts in about 1.2 seconds. Set `max_retries=0` (Python) or `maxRetries: 0` (Node) to apply your own policy. See [Busy Agents](#busy-agents-and-retries).
+- **Errors.** The SDK error has the `code` value from the table in [Errors](#errors). Its `param` value is always empty. For `unsupported_parameter`, the message names the field.
+- **Output limit.** The default limit is 128 tokens. When an answer stops at the limit, the Python stream helper `client.chat.completions.stream()` raises `LengthFinishReasonError`. Set a higher `max_completion_tokens`, or use `create(stream=True)`.
+- **Cancellation.** To close a stream early, call `close()` on it (Python) or `controller.abort()` (Node). A client timeout also cancels the request. In the test, the Agent accepted new work about 0.14 seconds later.
 
 ## Related pages
 

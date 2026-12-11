@@ -286,7 +286,8 @@ func (r *Registry) ApplyProbe(probe Probe, health *meshv1.HealthResponse, probeE
 	w.revision = r.advance()
 	switch {
 	case status.Code(probeErr) == codes.Unavailable:
-		w.probeError = "Agent health check could not reach the endpoint. Check the address and allow inbound TCP from the Controller on the Agent Mac. On this Mac, allow Local Network access for your terminal app."
+		// A stopped Agent and a blocked network give the same error.
+		w.probeError = "Agent health check could not reach the endpoint. Check that the Agent still runs. If it does, check its address and allow inbound TCP from the Controller on the Agent Mac. On this Mac, allow Local Network access for your terminal app."
 	case probeErr != nil:
 		w.probeError = "Agent health check failed. Check the Agent endpoint and its /status."
 	case health == nil:

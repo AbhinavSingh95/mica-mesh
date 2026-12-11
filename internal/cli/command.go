@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/client"
@@ -270,12 +271,22 @@ func runInference(ctx context.Context, cfg config.Config, prompt string, stdout,
 	id := uuid.NewString()
 	begin := time.Now()
 	firstText := "unknown"
+	// On one terminal, or with 2>&1, the summary would continue the last line
+	// of an answer without a final newline. Start it on a new line instead;
+	// stdout keeps only the model text.
+	shared, openLine := sharedOutput(stdout, stderr), false
+	summaryPrefix := func() string {
+		if shared && openLine {
+			return "\n"
+		}
+		return ""
+	}
 	defer func() {
 		cancel()
 		release()
 		err = explainController(err)
 		if err != nil {
-			finalDiagnostic(ctx, stderr, "request_id=%s time_to_first_text=%s duration=%s error=%v\n", id, firstText, time.Since(begin), err)
+			finalDiagnostic(ctx, stderr, "%srequest_id=%s time_to_first_text=%s duration=%s error=%v\n", summaryPrefix(), id, firstText, time.Since(begin), err)
 		}
 	}()
 	req := client.PromptRequest(id, cfg.Model, prompt, cfg.MaxOutputTokens)
@@ -308,6 +319,9 @@ func runInference(ctx context.Context, cfg config.Config, prompt string, stdout,
 			if n != len(text) {
 				return io.ErrShortWrite
 			}
+			if text != "" {
+				openLine = !strings.HasSuffix(text, "\n")
+			}
 			if firstText == "unknown" {
 				firstText = time.Since(begin).String()
 			}
@@ -322,10 +336,29 @@ func runInference(ctx context.Context, cfg config.Config, prompt string, stdout,
 	}); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(stderr, "request_id=%s time_to_first_text=%s duration=%s finish_reason=%s%s\n", id, firstText, time.Since(begin), finishReason, tokens); err != nil {
+	if _, err := fmt.Fprintf(stderr, "%srequest_id=%s time_to_first_text=%s duration=%s finish_reason=%s%s\n", summaryPrefix(), id, firstText, time.Since(begin), finishReason, tokens); err != nil {
 		return fmt.Errorf("write completion diagnostics: %w", err)
 	}
 	return nil
+}
+
+// sharedOutput reports whether stdout and stderr reach the same file, such as
+// one terminal.
+func sharedOutput(stdout, stderr io.Writer) bool {
+	out, ok := stdout.(*os.File)
+	if !ok {
+		return false
+	}
+	diag, ok := stderr.(*os.File)
+	if !ok {
+		return false
+	}
+	outInfo, err := out.Stat()
+	if err != nil {
+		return false
+	}
+	diagInfo, err := diag.Stat()
+	return err == nil && os.SameFile(outInfo, diagInfo)
 }
 
 // bindOutput gives each invocation exclusive write/deadline ownership of supplied

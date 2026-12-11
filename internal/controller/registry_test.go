@@ -354,7 +354,8 @@ func TestProbeValidationAndRevision(t *testing.T) {
 		err    error
 		action string
 	}{
-		{"unreachable", nil, status.Error(codes.Unavailable, "connection refused"), "inbound TCP"},
+		// A stopped Agent and a blocked network look the same, so check the Agent first.
+		{"unreachable", nil, status.Error(codes.Unavailable, "connection refused"), "Check that the Agent still runs."},
 		{"RPC failure", nil, status.Error(codes.Unimplemented, "unknown service"), "Agent endpoint"},
 		{"nil", nil, nil, "Agent endpoint"},
 		{"wrong identity", &meshv1.HealthResponse{WorkerId: id(2), Report: report()}, nil, "Agent ID"},

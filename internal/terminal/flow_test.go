@@ -493,10 +493,10 @@ func TestPickerCanStartEitherRoleOffline(t *testing.T) {
 			m := newScreen(Options{})
 			m.state = choice
 			m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
-			if !strings.Contains(m.View().Content, "This Mac only") {
+			if !strings.Contains(m.View().Content, "M This Mac only") {
 				t.Fatalf("offline first launch offers no local choice: %s", m.View().Content)
 			}
-			m.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
+			m.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
 			select {
 			case a := <-m.controls.actions:
 				h.act(a)
@@ -542,13 +542,26 @@ func TestNetworkScreenRequiresDeliberateLANChoice(t *testing.T) {
 		m := newScreen(Options{Role: config.RoleWorker})
 		m.state.phase, m.state.canChooseLocal = choosingNetwork, fromPicker
 		m.state.interfaces = []discovery.InterfaceAddress{{Name: "en0", IPv4: "192.0.2.5"}}
+		m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+		if text := m.View().Content; !strings.Contains(text, "L Start on LAN") || strings.Contains(text, "N Start") {
+			t.Fatalf("network keys are not labeled L for LAN only: %s", text)
+		}
 		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 		select {
 		case <-m.controls.actions:
 			t.Fatal("repeated Enter after selecting a role or /start authorized LAN access")
 		default:
 		}
-		m.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
+		// N means No or Back on other screens, so it must never open LAN access.
+		for _, key := range []string{"n", "N"} {
+			m.Update(tea.KeyPressMsg{Code: rune(key[0]), Text: key})
+			select {
+			case a := <-m.controls.actions:
+				t.Fatalf("%s sent %v on the network screen", key, a.kind)
+			default:
+			}
+		}
+		m.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
 		select {
 		case a := <-m.controls.actions:
 			if a.kind != acceptNetwork {

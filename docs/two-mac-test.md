@@ -4,6 +4,8 @@ This runbook tests the mesh across a real network: a Controller on one Mac and A
 
 The planned acceptance test uses two Apple silicon Macs. When only one Apple silicon Mac is available, this runbook puts the Controller on an Intel Mac and both Agents on the Apple silicon Mac. The Controller needs no model runtime, so an Intel Mac can run it.
 
+**Result, 9 December 2026:** all 11 checks passed with this set-up: an Intel Controller and two Agents on one M4 Pro Mac. A run with Agents on two separate Apple silicon Macs is still pending.
+
 ## What this test proves
 
 | Proved | Not proved |
@@ -99,7 +101,7 @@ xattr -d com.apple.quarantine mica-mesh
 
 The `--http-listen` option makes the application API reachable from the Apple silicon Mac. The API has no authentication. Use it only on a trusted LAN.
 
-Select the interface that connects the two Macs, then press **N** to start. Allow incoming connections if macOS asks. The Controller shows `0 ready` and the command for its Agents.
+Select the interface that connects the two Macs, then press the key shown for **Start on LAN**. Allow incoming connections if macOS asks. The Controller shows `0 ready` and the command for its Agents.
 
 ### 2. Start Agent 1 on the Apple silicon Mac
 
@@ -109,7 +111,7 @@ mica-mesh agent
 
 1. Press **Enter** to check the files. Review the download and press **Y** to prepare the model.
 2. When the workspace shows `Model  Prepared`, press **S** to start serving.
-3. Select the LAN interface and press **N**. Allow local network access if macOS asks.
+3. Select the LAN interface and press the key shown for **Start on LAN**. Allow local network access if macOS asks.
 
 Expect `Runtime  Ready` and `● Serving` on the Agent card. The Controller then shows `1 ready`.
 
@@ -123,7 +125,7 @@ The second Agent needs its own listener and runtime ports:
 mica-mesh agent --worker-listen 0.0.0.0:50053 --runtime-port 8090
 ```
 
-Press **S** to start; the model is already prepared. Select the LAN interface and press **N**. The Controller then shows `2 ready`.
+Press **S** to start; the model is already prepared. Select the LAN interface and press the key shown for **Start on LAN**. The Controller then shows `2 ready`.
 
 ## Checks
 
@@ -138,8 +140,8 @@ Run each check and record the result. The commands run on the Apple silicon Mac 
 | 5 | Two Agents, overlapping requests | The script under [Overlapping requests](#overlapping-requests) | The first two requests return 200 from different Agents |
 | 6 | No queue | The same script, third request | HTTP 429 with `mesh_busy` while both Agents are busy |
 | 7 | Cancellation | Start a long prompt on the Controller, then press **Esc** | The outcome line shows `Canceled` and `cleanup confirmed`; the Agent returns to ready |
-| 8 | Agent loss | Start a long prompt, then press Ctrl-C twice in Agent 1's terminal | The request fails and keeps its partial answer; the Controller then shows `1 ready` |
-| 9 | Controller restart | Press Ctrl-C twice on the Intel Mac, then start the Controller again with the same command | Both Agents register again within 15 seconds, with no Agent restart |
+| 8 | Controller restart | Press Ctrl-C twice on the Intel Mac, then start the Controller again with the same command | Both Agents register again within 15 seconds, with no Agent restart |
+| 9 | Agent loss | Start a long prompt, then press Ctrl-C twice in Agent 1's terminal | The request fails and keeps its partial answer; the Controller then shows `1 ready` |
 | 10 | Explicit address | Start Agent 1 again with `mica-mesh agent --controller-address CONTROLLER_IP:50051` | The Agent joins without discovery |
 | 11 | Clean exit | Exit every role | No `llama-server` process remains: `pgrep -l llama-server` prints nothing |
 

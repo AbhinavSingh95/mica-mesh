@@ -44,7 +44,7 @@ In all other cases, Mica Mesh uses plain mode. In plain mode with no command, it
 | `mica-mesh controller` | The Controller. Without `--local`, it first asks about network access. With `--local`, it starts at once on loopback. |
 | `mica-mesh agent` | The Agent workspace, stopped. The Agent prepares files only after `/setup` and your approval, and starts only after `/start`. Without `--local`, `/start` asks about network access. |
 
-At the **Network access** screen, press **N** to start on the selected LAN interface. A role that you opened from the picker also offers **L** for **This Mac only**, which applies the same loopback policy as `--local`.
+At the **Network access** screen, press **L** to start on the selected LAN interface. A role that you opened from the picker also offers **M** for **This Mac only**, which applies the same loopback policy as `--local`. On this build, **Enter** and **N** never open LAN access. Package `0.1.0-rc.15` shows **N** for **Start on LAN** and **L** for **This Mac only**. Follow the labels on your screen.
 
 ## Plain commands
 
@@ -129,7 +129,7 @@ mica-mesh run [--controller-address HOST:PORT] [--model ID] [--max-output-tokens
 
 `run` sends one independent prompt. Give exactly one quoted prompt. Put `--` before a prompt that starts with a dash. The CLI sends the fixed system message `You are a helpful assistant.` before your prompt. The prompt and this message together must not exceed 16 KiB of UTF-8 text.
 
-Generated text goes to stdout as it arrives. Request details go to stderr as `key=value` lines:
+Generated text goes to stdout as it arrives, unchanged. Request details go to stderr as `key=value` lines. When both streams go to one terminal or file, and the answer does not end with a newline, the last request line starts on a new line:
 
 ```text
 request_id=ID worker_id=ID worker_hostname="HOST"
@@ -269,8 +269,8 @@ The menu shows why a command is unavailable. `/setup`, `/start` and `/port` need
 | --- | --- | --- |
 | **Up** / **Down**, **Enter** | Role picker, menus, lists | Select and open |
 | **q** | Role picker | Exit |
-| **L** | Network access, role opened from the picker | Use this Mac only (loopback) |
-| **N** | Network access | Start on the selected LAN interface |
+| **L** | Network access | Start on the selected LAN interface |
+| **M** | Network access, role opened from the picker | Use this Mac only (loopback) |
 | **Enter** | Network access, no interface found | Check the LAN again |
 | **Enter** | Stopped Agent, files not known to be prepared | Check and prepare the files (`/setup`) |
 | **S** | Stopped Agent | Start serving (`/start`). If the files need setup, the Agent stays stopped and says so. |
