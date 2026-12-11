@@ -234,3 +234,22 @@ func TestAssetFieldPresence(t *testing.T) {
 		t.Fatalf("loaded = %+v, err = %v", loaded, err)
 	}
 }
+
+func TestReleaseModelInConfigUsesPinnedDescriptor(t *testing.T) {
+	entry := config.ReleaseModels()[1]
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"model":"`+entry.ID+`"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := config.Load(path, true)
+	if err != nil || loaded.Config.ModelDescriptor != entry.Model {
+		t.Fatalf("release descriptor: %+v, %v", loaded.Config.ModelDescriptor, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"model":"`+entry.ID+`","model_descriptor":{"id":"explicit"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = config.Load(path, true)
+	if err != nil || loaded.Config.ModelDescriptor.ID != "explicit" {
+		t.Fatalf("overrode an explicit descriptor: %+v, %v", loaded.Config.ModelDescriptor, err)
+	}
+}

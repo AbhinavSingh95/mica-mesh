@@ -8,6 +8,11 @@ This reference is for operators and script authors. It lists each `mica-mesh` co
 mica-mesh                 Open the guided role picker (also: mica-mesh ui)
 mica-mesh controller      Run the Controller
 mica-mesh agent           Run an Agent
+mica-mesh owner-key DIR   Issue the owner API key
+mica-mesh invite DIR URL  Create a private Agent invitation
+mica-mesh enrol FILE      Save the remote Agent credential
+mica-mesh revoke DIR ID   Withdraw an invitation or revoke an Agent
+mica-mesh usage DIR       Print local aggregate usage
 mica-mesh setup           Prepare the Agent model files
 mica-mesh doctor          Check local files and ports
 mica-mesh status          Show the Agents of a Controller
@@ -201,9 +206,11 @@ The file must contain one JSON object and be a regular file (a link to a regular
 | `runtime_port` | Integer | `8080` | `--runtime-port` |
 | `max_output_tokens` | Integer, 1–512 | `128` | `--max-output-tokens` |
 | `timeout` | Duration string | `"300s"` | `--timeout` |
-| `model_descriptor` | Object | The pinned model | None |
+| `model_descriptor` | Object | The selected release descriptor | None |
+| `mains_only` | Boolean | `false` | `--mains-only` |
+| `pause_on_use` | Boolean | `false` | `--pause-on-use` |
 
-`model_descriptor` has the keys `id`, `sha256` and `context_tokens` (default `2048`). It describes the pinned model. Do not change it. Managed setup works only with the pinned values.
+`model_descriptor` has the keys `id`, `sha256` and `context_tokens` (default `2048`). For managed setup, set `model` to a release ID and omit `model_descriptor`. The Agent uses the pinned digest and context for that ID.
 
 A configuration from an earlier guide can contain `backend`. Remove that key. The runtime always uses Metal.
 
@@ -311,3 +318,19 @@ Some keyboards need **Fn** for the function keys.
 - The colours adapt to a light or dark terminal background.
 - The terminal title shows `Mica Mesh · Controller` or `Mica Mesh · Agent`.
 - For a screen reader or redirected output, use `--plain`.
+
+
+## Remote Agent controls
+
+Open `mica-mesh agent --remote` to use an existing enrolment. The workspace starts stopped. Use `/enrol` with a fresh invitation to enrol this Mac or change its Controller. Select a model with `/model`. The release choices are Qwen2.5 Instruct 0.5B and 1.5B in Q4_K_M format. Each has a 2,048-token context. `/setup` shows the download and asks for consent. `/start` starts serving.
+
+While stopped, `/power` toggles mains-only serving. `/activity` toggles a pause until five minutes have passed since the last local input. Both settings apply to new admissions. A request already running keeps its slot through completion and cleanup. Read the pause reason in Agent status or on the Controller.
+
+Guided model and power choices apply to the current workspace. For repeatable service starts, pass the model and serving flags each time. The setup receipt and remote credential persist across launches.
+
+```sh
+mica-mesh setup --model qwen2.5-1.5b-instruct-q4_k_m
+mica-mesh agent --plain --remote --model qwen2.5-1.5b-instruct-q4_k_m --mains-only --pause-on-use
+```
+
+See [Remote Controller](api.md#remote-controller) for host setup, enrolment, access rotation and local usage export.

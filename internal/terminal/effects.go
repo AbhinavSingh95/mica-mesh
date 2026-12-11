@@ -83,6 +83,10 @@ func checkAgentFiles(ctx context.Context, o Options) (Options, bool, error) {
 		return o, false, validateRole(o)
 	}
 	var err error
+	o.Layout, err = o.Layout.ForModel(o.Config.Model)
+	if err != nil {
+		return o, false, err
+	}
 	o.Layout, err = o.Layout.Resolve(!o.Assets.ModelPath)
 	if err != nil {
 		return o, false, err

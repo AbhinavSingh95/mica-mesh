@@ -32,6 +32,9 @@ func GenerationServerOption() grpc.ServerOption { return generationServerOption(
 func generationServerOption(maxLifetime time.Duration) grpc.ServerOption {
 	return grpc.InTapHandle(func(ctx context.Context, info *tap.Info) (context.Context, error) {
 		switch info.FullMethodName {
+		case meshv1.AgentSessions_Connect_FullMethodName:
+			session, cancel := context.WithCancel(ctx)
+			return context.WithValue(session, generationCancelKey{}, cancel), nil
 		case meshv1.WorkerService_Dispatch_FullMethodName, meshv1.ControllerService_RunInference_FullMethodName:
 			capped, cancel := context.WithTimeout(ctx, maxLifetime)
 			return context.WithValue(capped, generationCancelKey{}, cancel), nil
@@ -47,3 +50,9 @@ func GenerationCancel(ctx context.Context) (context.CancelFunc, bool) {
 	cancel, ok := ctx.Value(generationCancelKey{}).(context.CancelFunc)
 	return cancel, ok
 }
+
+// RemoteMajor uses an Agent-initiated stream. A request starts with eight
+// event credits. Returning four at a time bounds unread deltas while allowing
+// health reports and cancellation to pass a slow reader.
+const RemoteMajor = 4
+const EventWindow = 8

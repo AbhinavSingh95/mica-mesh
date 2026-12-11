@@ -539,3 +539,22 @@ func TestControllerDraftSurvivesWhileSendingWaits(t *testing.T) {
 		t.Fatalf("finished draft=%q notice=%q", m.prompt.Value(), m.notice)
 	}
 }
+
+func TestGuidedAgentSelectsReleaseModelWhileStopped(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = idle
+	m.activateCommand("model")
+	second := config.ReleaseModels()[1]
+	if text := ansi.Strip(m.modelView()); !strings.Contains(text, second.ID) {
+		t.Fatal("model list omits the second release model")
+	}
+	typeKeys(m, "2")
+	select {
+	case a := <-m.controls.actions:
+		if a.kind != selectModel || a.value != second.ID {
+			t.Fatalf("unexpected action: %+v", a)
+		}
+	default:
+		t.Fatal("model selection produced no action")
+	}
+}

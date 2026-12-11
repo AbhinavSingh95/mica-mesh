@@ -31,6 +31,8 @@ const (
 // Service owns one local slot through validation, generation and runtime cleanup.
 // RunRuntime is called once by the process owner, independently of membership.
 type Service struct {
+	PauseReason func(context.Context) string // Optional local owner policy. Set before startup.
+	rulesMu     sync.Mutex
 	meshv1.UnimplementedWorkerServiceServer
 	mu            sync.Mutex
 	id            string
@@ -88,6 +90,10 @@ func (s *Service) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStre
 		return status.Error(codes.Internal, "generation transport lifetime is not configured")
 	}
 	defer cancel()
+	return s.generate(ctx, cancel, dispatch, out.Send)
+}
+
+func (s *Service) generate(ctx context.Context, cancel context.CancelFunc, dispatch *meshv1.DispatchRequest, send func(*meshv1.InferenceEvent) error) (result error) {
 	if dispatch.GetExpectedWorkerId() != s.id {
 		return status.Error(codes.Unavailable, "selected Agent process is unavailable")
 	}
@@ -98,6 +104,9 @@ func (s *Service) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStre
 	}
 	if err := ctx.Err(); err != nil {
 		return status.FromContextError(err).Err()
+	}
+	if reason := s.refreshRules(ctx); reason != "" {
+		return status.Error(codes.Unavailable, reason)
 	}
 	s.mu.Lock()
 	if s.report.Active {
@@ -149,12 +158,12 @@ func (s *Service) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStre
 				return mesh.ErrMalformedResponse
 			}
 			started = true
-			return out.Send(&meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_Started{Started: identity}})
+			return send(&meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_Started{Started: identity}})
 		case mesh.EventTextDelta:
 			if !started || !protocol.ValidTextDelta(e.Text) || e.FinishReason != "" || e.InputTokens != nil || e.OutputTokens != nil {
 				return mesh.ErrMalformedResponse
 			}
-			return out.Send(&meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_TextDelta{TextDelta: &meshv1.TextDelta{Text: e.Text}}})
+			return send(&meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_TextDelta{TextDelta: &meshv1.TextDelta{Text: e.Text}}})
 		case mesh.EventCompleted:
 			complete := &meshv1.Completed{FinishReason: e.FinishReason, InputTokens: e.InputTokens, OutputTokens: e.OutputTokens}
 			if !started || e.Text != "" || !protocol.ValidCompleted(complete) {
@@ -185,7 +194,7 @@ func (s *Service) Dispatch(dispatch *meshv1.DispatchRequest, out grpc.ServerStre
 	if err != nil {
 		return runtimeStatus(err)
 	}
-	if err := out.Send(&meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_Completed{Completed: terminal}}); err != nil {
+	if err := send(&meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_Completed{Completed: terminal}}); err != nil {
 		return runtimeStatus(err)
 	}
 	if err := ctx.Err(); err != nil {

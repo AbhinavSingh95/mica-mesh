@@ -48,6 +48,33 @@ jobs:
       - name: Run all tests with the race detector
         run: bazel test --config=race //cmd/... //internal/... //tests/... //tools/release/installer/...
 
+  linux-controller:
+    name: Linux Controller build and HTTPS smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: linux
+          repository-cache: true
+          cache-save: ${{ github.event_name != 'pull_request' }}
+          bazelrc: common --lockfile_mode=error
+      - name: Build and test the Linux Controller
+        run: |
+          bazel build //cmd/mica-mesh:mica-mesh
+          mkdir dist
+          cp bazel-bin/cmd/mica-mesh/mica-mesh_/mica-mesh dist/mica-mesh
+          python3 tools/smoke_remote_controller.py dist/mica-mesh
+          (cd dist && sha256sum mica-mesh > mica-mesh.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mica-mesh-controller-linux-amd64
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
+
   intel-controller:
     name: Intel Controller build
     runs-on: macos-26

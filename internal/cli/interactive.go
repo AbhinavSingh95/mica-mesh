@@ -53,6 +53,12 @@ func guidedOptions(args []string) (terminal.Options, error) {
 	if c.name != "controller" && c.name != "agent" {
 		return options, fmt.Errorf("guided mode needs agent or controller; use --help")
 	}
+	if c.remoteAgent {
+		options.Network = app.Remote
+		options.RemoteDir = c.remoteDir
+	} else if c.remoteDir != "" {
+		return options, fmt.Errorf("use controller --plain --remote DIR for the cloud service")
+	}
 	options.Config = c.cfg
 	options.Assets = c.assets
 	options.Role = c.roles

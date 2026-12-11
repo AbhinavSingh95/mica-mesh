@@ -22,6 +22,8 @@ import (
 // Config contains command settings, with roles supplied separately by start flags.
 // Timeout's file representation is a duration string, decoded by Load.
 type Config struct {
+	MainsOnly         bool          `json:"mains_only,omitempty"`
+	PauseOnUse        bool          `json:"pause_on_use,omitempty"`
 	ControllerAddress string        `json:"controller_address"`
 	ControllerListen  string        `json:"controller_listen"`
 	WorkerListen      string        `json:"worker_listen"`
@@ -47,15 +49,12 @@ const (
 
 // Default returns independent defaults for the demo model.
 func Default() Config {
+	model := ReleaseModels()[0].Model
 	return Config{
 		ControllerListen: "0.0.0.0:50051", WorkerListen: "0.0.0.0:50052", HTTPListen: "127.0.0.1:8081",
-		RuntimePort: 8080, Model: "qwen2.5-0.5b-instruct-q4_k_m",
+		RuntimePort: 8080, Model: model.ID,
 		MaxOutputTokens: 128, Timeout: 300 * time.Second,
-		ModelDescriptor: runtime.Model{
-			ID:            "qwen2.5-0.5b-instruct-q4_k_m",
-			SHA256:        "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
-			ContextTokens: 2048,
-		},
+		ModelDescriptor: model,
 	}
 }
 
@@ -115,7 +114,8 @@ func Load(path string, required bool) (Loaded, error) {
 	// encoding/json accepts null for scalar fields without changing their value;
 	// reject it explicitly so a mistyped setting cannot silently retain a default.
 	var assets AssetFields
-	if err := scanConfig(data, &assets); err != nil {
+	var hasDescriptor bool
+	if err := scanConfig(data, &assets, &hasDescriptor); err != nil {
 		return Loaded{}, fmt.Errorf("decode configuration %q: %w", path, err)
 	}
 	decoded := struct {
@@ -133,6 +133,11 @@ func Load(path string, required bool) (Loaded, error) {
 		}
 		return Loaded{}, fmt.Errorf("decode configuration %q: %w", path, err)
 	}
+	if !hasDescriptor {
+		if entry, ok := LookupModel(cfg.Model); ok {
+			cfg.ModelDescriptor = entry.Model
+		}
+	}
 	cfg.Timeout, err = time.ParseDuration(decoded.Timeout)
 	if err != nil {
 		return Loaded{}, fmt.Errorf("decode configuration %q timeout: %w", path, err)
@@ -142,7 +147,7 @@ func Load(path string, required bool) (Loaded, error) {
 
 // Scan tokens for top-level presence and null values. A map would discard null
 // in an earlier duplicate member. Nested keys must not mark asset presence.
-func scanConfig(data []byte, assets *AssetFields) error {
+func scanConfig(data []byte, assets *AssetFields, hasDescriptor *bool) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	token, err := decoder.Token()
 	if err != nil {
@@ -169,6 +174,8 @@ func scanConfig(data []byte, assets *AssetFields) error {
 				switch {
 				case strings.EqualFold(name, "runtime_binary"):
 					assets.RuntimeBinary = true
+				case strings.EqualFold(name, "model_descriptor"):
+					*hasDescriptor = true
 				case strings.EqualFold(name, "model_path"):
 					assets.ModelPath = true
 				}

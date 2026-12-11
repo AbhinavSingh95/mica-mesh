@@ -14,6 +14,7 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
+	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 )
 
@@ -71,15 +72,49 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	}
 	if err == nil {
 		switch c.name {
+		case "invite":
+			_, err = remote.Origin(c.prompt)
+			if err == nil {
+				var token, id string
+				token, id, err = remote.Invite(c.remoteDir)
+				if err == nil {
+					_, err = fmt.Fprintf(stderr, "Agent enrolment ID %s\n", id)
+				}
+				if err == nil {
+					_, err = fmt.Fprintf(stdout, "%s#%s\n", c.prompt, token)
+				}
+			}
+		case "revoke":
+			err = remote.Revoke(c.remoteDir, c.prompt)
+		case "enrol":
+			var dir string
+			dir, err = (setup.Layout{}).ManagedDataRoot()
+			if err == nil {
+				err = remote.EnrolFile(ctx, c.prompt, dir)
+			}
+		case "usage":
+			var data []byte
+			data, err = remote.UsageReport(c.remoteDir)
+			if err == nil {
+				_, err = stdout.Write(data)
+			}
+		case "owner-key":
+			var key string
+			key, err = remote.IssueOwnerKey(c.remoteDir, c.rotate)
+			if err == nil {
+				_, err = fmt.Fprintln(stdout, key)
+			}
 		case "setup":
-			err = runSetup(ctx, c.yes, stdin, stderr)
+			err = runSetup(ctx, c.cfg.Model, c.yes, stdin, stderr)
 		case "doctor":
 			err = runDoctor(ctx, c, stderr)
 		case "start":
 			err = app.Run(ctx, c.cfg, c.roles)
 		case "controller", "agent":
 			network := app.LAN
-			if c.local {
+			if c.remoteDir != "" {
+				network = app.Remote
+			} else if c.local {
 				network = app.Local
 			} else {
 				listener := c.cfg.ControllerListen
@@ -90,7 +125,7 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 			}
 			if err == nil {
 				var process *app.Process
-				process, err = app.Start(ctx, c.cfg, c.roles, app.Options{Network: network})
+				process, err = app.Start(ctx, c.cfg, c.roles, app.Options{Network: network, RemoteDir: c.remoteDir, SessionListen: c.sessionListen})
 				if err == nil {
 					err = process.Wait()
 				}
@@ -136,12 +171,17 @@ func versionText() string {
 	return fmt.Sprintf("mica-mesh %s (protocol %d)\n", version, protocol.Major)
 }
 
-const usage = `mica-mesh — private LAN inference mesh
+const usage = `mica-mesh — private inference mesh
 
 Usage:
   mica-mesh                 Open the guided role picker (also: mica-mesh ui)
   mica-mesh controller      Run the Controller
   mica-mesh agent           Run an Agent
+  mica-mesh owner-key DIR   Issue the remote Controller owner key
+  mica-mesh invite          Create a one-time Agent invitation
+  mica-mesh enrol FILE      Enrol this Agent with its Controller
+  mica-mesh revoke          Withdraw an invitation or revoke an Agent
+  mica-mesh usage DIR       Print private aggregate usage as JSON
   mica-mesh setup           Prepare the Agent model files
   mica-mesh doctor          Check local files and ports
   mica-mesh status          Show the Agents of a Controller
@@ -168,6 +208,12 @@ type option struct{ flag, text, commands string }
 
 var options = []option{
 	{"--local", "Use loopback addresses on this Mac", "controller agent"},
+	{"--mains-only", "Serve only on mains power", "agent"},
+	{"--pause-on-use", "Serve after five minutes without user input", "agent"},
+	{"--remote", "Connect to the enrolled remote Controller", "agent"},
+	{"--session-listen HOST:PORT", "Remote Agent listener (default HTTPS host, port 5443)", "controller"},
+	{"--remote DIR", "Serve HTTPS with credentials from DIR (use --plain)", "controller"},
+	{"--rotate", "Replace the owner key. Restart the Controller to apply", "owner-key"},
 	{"--plain", "Run without the guided screen", "controller agent"},
 	{"--controller", "Run the Controller service", "start"},
 	{"--worker", "Run the Agent service", "start"},
@@ -179,7 +225,7 @@ var options = []option{
 	{"--runtime-binary PATH", "llama-server path (default: installed)", "agent start doctor"},
 	{"--model-path PATH", "GGUF model path (default: managed)", "agent start doctor"},
 	{"--runtime-port PORT", "Loopback runtime port (default 8080)", "agent start doctor"},
-	{"--model ID", "Model ID to serve or request", "controller agent start run doctor"},
+	{"--model ID", "Model ID to serve or request", "controller agent start run doctor setup"},
 	{"--max-output-tokens N", "Output limit, 1–512 (default 128)", "controller run"},
 	{"--timeout DURATION", "Budget per prompt, up to 300s (default 300s)", "controller run"},
 	{"--role agent|controller|client", "Role to check (default agent)", "doctor"},
@@ -187,10 +233,15 @@ var options = []option{
 	{"--yes", "Prepare files without asking (scripts)", "setup"},
 	{"--config PATH", "JSON config (~/.config/mica-mesh/config.json)", "controller agent start status run doctor"},
 	{"--verbose", "Show check details", "doctor"},
-	{"-h, --help", "Show this help", "controller agent start status run doctor setup version"},
+	{"-h, --help", "Show this help", "controller agent start status run doctor setup version owner-key enrol invite revoke usage"},
 }
 
 var commandSummaries = map[string]string{
+	"usage":     "Usage: mica-mesh usage DIR\n\nPrint aggregate counts from the Controller. Redirect stdout to export them.\n",
+	"invite":    "Usage: mica-mesh invite DIR HTTPS_ORIGIN\n\nIssue a ten-minute Agent invitation. Transfer it privately.\n",
+	"enrol":     "Usage: mica-mesh enrol INVITATION_FILE\n\nSave this Mac's remote Agent credential. The runtime stays stopped.\n",
+	"revoke":    "Usage: mica-mesh revoke DIR ENROLMENT_ID\n\nWithdraw an invitation or invalidate an Agent credential.\n",
+	"owner-key": "Usage: mica-mesh owner-key [--rotate] DIR\n\nPrint the new owner API key once. Store it privately.\n",
 	"controller": `Usage: mica-mesh controller [--local] [--plain] [options]
 
 Run the Controller. On a terminal it opens a guided screen that shows
@@ -236,6 +287,11 @@ work together only when their protocol majors match.
 }
 
 var examples = map[string]string{
+	"usage":      "mica-mesh usage /var/lib/mica-mesh > counts.json",
+	"invite":     "umask 077\nmica-mesh invite /var/lib/mica-mesh https://mesh.example.org:8443 > invitation",
+	"enrol":      "mica-mesh enrol invitation",
+	"revoke":     "mica-mesh revoke /var/lib/mica-mesh ENROLMENT_ID",
+	"owner-key":  "mica-mesh owner-key /var/lib/mica-mesh",
 	"controller": "mica-mesh controller --local\nmica-mesh controller --http-listen 127.0.0.1:9000",
 	"agent":      "mica-mesh agent --local\nmica-mesh agent --controller-address 192.168.1.20:50051",
 	"setup":      "mica-mesh setup\nmica-mesh setup --yes",

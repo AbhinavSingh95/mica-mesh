@@ -7,6 +7,7 @@ go_library(
     visibility = ["//:__subpackages__"],
     deps = [
         "//internal/client",
+        "//internal/remote",
         "//protocol/mesh/v1:mesh",
         "@com_github_google_uuid//:uuid",
         "@org_golang_google_grpc//codes",

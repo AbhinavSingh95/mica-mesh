@@ -122,9 +122,11 @@ func (m *screen) workerStatus(w *meshv1.WorkerInfo) (label, action string) {
 	}
 	switch w.State {
 	case meshv1.WorkerState_WORKER_STATE_READY:
-		if eligible(w, m.state.cfg.Model) {
+		if eligible(w, w.GetModel().GetId()) {
 			return "Ready", ""
 		}
+	case meshv1.WorkerState_WORKER_STATE_PAUSED:
+		return "Paused", cleanText(w.GetReport().GetPauseReason())
 	case meshv1.WorkerState_WORKER_STATE_BUSY:
 		return "Busy", "Wait for the current request and its cleanup to finish."
 	case meshv1.WorkerState_WORKER_STATE_STARTING:
@@ -174,7 +176,7 @@ func (m *screen) agentsView() string {
 		}
 		label, action := m.workerStatus(w)
 		out += "\n\n" + m.styles.accent.Bold(true).Render(agentName(w.WorkerId)) + "  " + m.statusLabel(label)
-		out += "\n" + m.detailGroup("", [][2]string{{"Host", w.GetHardware().GetHostname()}, {"Agent listen", w.Endpoint}, {"Model", w.GetModel().GetId()}, {"Agent ID", w.WorkerId}})
+		out += "\n" + m.detailGroup("", [][2]string{{"Host", w.GetHardware().GetHostname()}, {"Endpoint", w.Endpoint}, {"Model", w.GetModel().GetId()}, {"Agent ID", w.WorkerId}})
 		if detail := w.LastError; detail != "" {
 			out += "\n" + m.styles.failure.Render(cleanText(detail))
 		}
@@ -306,6 +308,12 @@ func (m *screen) modelView() string {
 	if m.state.cfg.ModelPath != "" {
 		out += "\n\n" + m.detailGroup("Local files", [][2]string{{"Model path", m.state.cfg.ModelPath}, {"Runtime", m.state.cfg.RuntimeBinary}})
 	}
-	out += "\n\n/setup  Prepare and verify model files.\n/start  Start the Agent with prepared files.\n\nThis MVP uses one configured model. No model catalog is installed."
+	out += "\n\n/setup  Prepare and verify model files.\n/start  Start the Agent with prepared files."
+	if m.state.role == config.RoleWorker && m.state.phase != running {
+		for i, entry := range config.ReleaseModels() {
+			out += fmt.Sprintf("\n%d  %s", i+1, entry.ID)
+		}
+		out += "\nPress the model number to select it before setup."
+	}
 	return out
 }

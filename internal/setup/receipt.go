@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"io"
 	"os"
 	"slices"
@@ -39,11 +40,15 @@ type receipt struct {
 	VerifiedAt     time.Time     `json:"verified_at"`
 }
 
-func modelRecord(model modelDescriptor) receiptModel {
-	return receiptModel{model.id, model.size, model.digest, 2048}
+func modelRecord(model config.ReleaseModel) receiptModel {
+	return receiptModel{model.ID, model.Size, model.SHA256, model.ContextTokens}
 }
-func receiptName(release Release) string {
-	return release.Version + "-" + release.Architecture + ".json"
+func receiptName(release Release, model config.ReleaseModel) string {
+	name := release.Version + "-" + release.Architecture
+	if model.ID != config.ReleaseModels()[0].ID {
+		name += "-" + model.ID
+	}
+	return name + ".json"
 }
 
 // LoadInstallation resolves prepared paths without network access or writes.
@@ -67,7 +72,8 @@ func LoadInstallation(ctx context.Context, layout Layout, release Release) (resu
 		return Installation{}, fmt.Errorf("open setup data directory: %w", err)
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
-	file, err := openPrepared(root, "installations/"+receiptName(release), "setup receipt")
+	model := layout.selectedModel()
+	file, err := openPrepared(root, "installations/"+receiptName(release, model), "setup receipt")
 	if err != nil {
 		return Installation{}, err
 	}
@@ -87,15 +93,14 @@ func LoadInstallation(ctx context.Context, layout Layout, release Release) (resu
 	if err := decoder.Decode(&record); err != nil {
 		return Installation{}, fmt.Errorf("%w: %w", errReceiptUnusable, err)
 	}
-	model := pinnedModel()
 	if record.Schema != 1 || record.Version != release.Version || record.Architecture != release.Architecture || record.Backend != release.Backend || record.RuntimeVersion != release.RuntimeVersion || record.RuntimeCommit != release.RuntimeCommit || !slices.Equal(record.Files, release.Files) || record.Model != modelRecord(model) || record.VerifiedAt.IsZero() {
 		return Installation{}, fmt.Errorf("%w: it differs from the installed release or pinned model", errReceiptUnusable)
 	}
-	modelFile, err := openPrepared(root, "models/"+model.digest+"/model.gguf", "prepared model")
+	modelFile, err := openPrepared(root, "models/"+model.SHA256+"/model.gguf", "prepared model")
 	if err != nil {
 		return Installation{}, err
 	}
-	if err := errors.Join(checkFileSize(ctx, modelFile, model.size, false), modelFile.Close()); err != nil {
+	if err := errors.Join(checkFileSize(ctx, modelFile, model.Size, false), modelFile.Close()); err != nil {
 		return Installation{}, fmt.Errorf("check prepared model: %w; move it aside, then run mica-mesh setup", err)
 	}
 	releaseFD, err := unix.Open(layout.ReleaseRoot, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -147,9 +152,9 @@ func checkFileSize(ctx context.Context, file *os.File, size int64, executable bo
 	}
 	return nil
 }
-func saveReceipt(ctx context.Context, dir, staging *os.File, release Release, model modelDescriptor) (err error) {
+func saveReceipt(ctx context.Context, dir, staging *os.File, release Release, model config.ReleaseModel) (err error) {
 	// Reject an unsafe destination before changing the active receipt.
-	existing, openErr := openRegular(int(dir.Fd()), receiptName(release))
+	existing, openErr := openRegular(int(dir.Fd()), receiptName(release, model))
 	if openErr == nil {
 		if err := existing.Close(); err != nil {
 			return err
@@ -180,7 +185,7 @@ func saveReceipt(ctx context.Context, dir, staging *os.File, release Release, mo
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := unix.Renameat(int(staging.Fd()), name, int(dir.Fd()), receiptName(release)); err != nil {
+	if err := unix.Renameat(int(staging.Fd()), name, int(dir.Fd()), receiptName(release, model)); err != nil {
 		return fmt.Errorf("activate setup receipt: %w; check directory permissions", err)
 	}
 	if err := dir.Sync(); err != nil {

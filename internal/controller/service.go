@@ -5,10 +5,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
+	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
@@ -34,10 +36,12 @@ type workerConnection struct {
 // Lock ordering is service mutex before registry mutex; network and cancellation
 // operations happen outside both. Registry must not be expired by another owner.
 type Service struct {
+	Usage *remote.Usage // Remote Controller only. Set before serving.
 	meshv1.UnimplementedControllerServiceServer
 	mu          sync.Mutex
 	id          string
 	registry    *Registry
+	sessions    map[string]*agentSession
 	ctx         context.Context
 	cancel      context.CancelFunc
 	closed      bool
@@ -63,6 +67,8 @@ func agentHealth(state meshv1.WorkerState) string {
 	switch state {
 	case meshv1.WorkerState_WORKER_STATE_UNHEALTHY:
 		return "unhealthy"
+	case meshv1.WorkerState_WORKER_STATE_PAUSED:
+		return "paused"
 	case meshv1.WorkerState_WORKER_STATE_UNAVAILABLE:
 		return "unavailable"
 	default:
@@ -76,7 +82,7 @@ func New(id string, registry *Registry) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
 	idle := make(chan struct{})
 	close(idle)
-	return &Service{id: id, registry: registry, ctx: ctx, cancel: cancel, active: make(map[Reservation]context.CancelFunc), idle: idle,
+	return &Service{id: id, registry: registry, sessions: make(map[string]*agentSession), ctx: ctx, cancel: cancel, active: make(map[Reservation]context.CancelFunc), idle: idle,
 		connections: make(map[connectionKey]*workerConnection), pending: make(map[string]bool), wake: make(chan struct{}, 1), logged: make(map[string]agentLog)}
 }
 
@@ -89,6 +95,9 @@ func (s *Service) RegisterWorker(ctx context.Context, req *meshv1.RegisterWorker
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, status.Error(codes.Unavailable, "controller is stopping")
+	}
+	if s.registry.authority != nil {
+		return nil, status.Error(codes.PermissionDenied, "join the authenticated Agent session service")
 	}
 	if err := s.registry.Register(req, time.Now()); err != nil {
 		return nil, err
@@ -109,6 +118,9 @@ func (s *Service) Heartbeat(ctx context.Context, req *meshv1.HeartbeatRequest) (
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, status.Error(codes.Unavailable, "controller is stopping")
+	}
+	if s.registry.authority != nil {
+		return nil, status.Error(codes.PermissionDenied, "join the authenticated Agent session service")
 	}
 	if err := s.registry.Heartbeat(req.WorkerId, req.Report, time.Now()); err != nil {
 		return nil, err
@@ -134,7 +146,11 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 		return status.Error(codes.Internal, "generation transport lifetime is not configured")
 	}
 	defer cancel()
-	if _, err := protocol.ValidateRequest(req, s.registry.model.ID); err != nil {
+	modelID := s.registry.model.ID
+	if s.registry.authority != nil {
+		modelID = req.GetModelId()
+	}
+	if _, err := protocol.ValidateRequest(req, modelID); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -148,12 +164,22 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 	reservation, err := s.registry.Reserve(req.ModelId, req.RequestId, time.Now())
 	if err != nil {
 		s.mu.Unlock()
+		if s.registry.authority != nil && status.Code(err) == codes.Unavailable {
+			ids, loadErr := s.registry.ModelIDs()
+			if loadErr != nil {
+				return status.Error(codes.Internal, "cannot read assigned models")
+			}
+			if !slices.Contains(ids, req.ModelId) {
+				return status.Error(codes.NotFound, "model is not assigned")
+			}
+		}
 		return err
 	}
 	if len(s.active) == 0 {
 		s.idle = make(chan struct{})
 	}
 	s.active[reservation] = cancel
+	concurrent := len(s.active)
 	s.mu.Unlock()
 	var terminal *meshv1.Completed
 	begin := time.Now()
@@ -177,60 +203,80 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 		}
 		s.mu.Unlock()
 	}()
+	if s.Usage != nil {
+		if err := s.Usage.Record(req.ModelId, concurrent); err != nil {
+			slog.Error("persist request count", "error", err)
+			return status.Error(codes.Internal, "Controller could not save usage counts")
+		}
+	}
+	dispatch := &meshv1.DispatchRequest{ExpectedWorkerId: reservation.WorkerID, Request: req}
+	if s.registry.authority != nil {
+		stream := s.session(reservation.WorkerID, reservation.Endpoint)
+		if stream == nil {
+			return status.Error(codes.Unavailable, "Agent disconnected")
+		}
+		terminal, result = stream.run(ctx, reservation, dispatch, out)
+		return result
+	}
 	connection, err := s.acquireConnection(reservation.WorkerID, reservation.Endpoint)
 	if err != nil {
 		return proxyError(ctx, err)
 	}
 	defer s.releaseConnection(connection)
-	dispatch := &meshv1.DispatchRequest{ExpectedWorkerId: reservation.WorkerID, Request: req}
 	upstream, err := meshv1.NewWorkerServiceClient(connection.conn).Dispatch(ctx, dispatch,
 		grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes))
 	if err != nil {
 		return proxyError(ctx, err)
 	}
+	terminal, result = proxyEvents(ctx, req, reservation, out, upstream.Recv)
+	return result
+}
+
+func proxyEvents(ctx context.Context, req *meshv1.InferenceRequest, reservation Reservation, out grpc.ServerStreamingServer[meshv1.InferenceEvent], recv func() (*meshv1.InferenceEvent, error)) (*meshv1.Completed, error) {
+	var terminal *meshv1.Completed
 	started := false
 	for {
-		event, err := upstream.Recv()
+		event, err := recv()
 		if err == io.EOF {
 			if !started || terminal == nil {
-				return status.Error(codes.Internal, "worker stream ended without completion")
+				return terminal, status.Error(codes.Internal, "worker stream ended without completion")
 			}
 			if err := ctx.Err(); err != nil {
-				return status.FromContextError(err).Err()
+				return terminal, status.FromContextError(err).Err()
 			}
 			if err := out.Send(&meshv1.InferenceEvent{Payload: &meshv1.InferenceEvent_Completed{Completed: terminal}}); err != nil {
-				return proxyError(ctx, err)
+				return terminal, proxyError(ctx, err)
 			}
 			if err := ctx.Err(); err != nil {
-				return status.FromContextError(err).Err()
+				return terminal, status.FromContextError(err).Err()
 			}
-			return nil
+			return terminal, nil
 		}
 		if err != nil {
-			return proxyError(ctx, err)
+			return terminal, proxyError(ctx, err)
 		}
 		if ctx.Err() != nil {
-			return status.FromContextError(ctx.Err()).Err()
+			return terminal, status.FromContextError(ctx.Err()).Err()
 		}
 		if terminal != nil || event == nil {
-			return status.Error(codes.Internal, "invalid worker stream")
+			return terminal, status.Error(codes.Internal, "invalid worker stream")
 		}
 		switch payload := event.Payload.(type) {
 		case *meshv1.InferenceEvent_Started:
 			e := payload.Started
 			if started || !protocol.ValidStartedWorker(e) || e.RequestId != req.RequestId || e.WorkerId != reservation.WorkerID || e.ModelId != req.ModelId {
-				return status.Error(codes.Internal, "invalid worker stream identity or order")
+				return terminal, status.Error(codes.Internal, "invalid worker stream identity or order")
 			}
 			started = true
 		case *meshv1.InferenceEvent_TextDelta:
 			e := payload.TextDelta
 			if !started || !protocol.ValidTextDelta(e.GetText()) {
-				return status.Error(codes.Internal, "invalid worker text delta")
+				return terminal, status.Error(codes.Internal, "invalid worker text delta")
 			}
 		case *meshv1.InferenceEvent_Completed:
 			e := payload.Completed
 			if !started || !protocol.ValidCompleted(e) {
-				return status.Error(codes.Internal, "invalid worker completion")
+				return terminal, status.Error(codes.Internal, "invalid worker completion")
 			}
 			// Retain only supported terminal metadata, not an entire wire message
 			// whose unknown extension fields could consume the buffering budget.
@@ -245,10 +291,10 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 			}
 			continue
 		default:
-			return status.Error(codes.Internal, "invalid worker stream payload")
+			return terminal, status.Error(codes.Internal, "invalid worker stream payload")
 		}
 		if err := out.Send(event); err != nil {
-			return proxyError(ctx, err)
+			return terminal, proxyError(ctx, err)
 		}
 	}
 }
@@ -352,6 +398,12 @@ func (s *Service) probeLoop() {
 func (s *Service) probeWorker(workerID string) {
 	target, ok := s.registry.ProbeTarget(workerID)
 	if !ok {
+		return
+	}
+	if s.registry.authority != nil {
+		if session := s.session(workerID, target.Endpoint); session != nil {
+			session.send(&meshv1.ControllerFrame{Payload: &meshv1.ControllerFrame_ProbeRevision{ProbeRevision: target.Revision}})
+		}
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, probeTimeout)
@@ -532,6 +584,9 @@ func (s *Service) Close() error {
 	s.mu.Unlock()
 	for _, connection := range connections {
 		err = errors.Join(err, connection.Close())
+	}
+	if s.Usage != nil {
+		err = errors.Join(err, s.Usage.Close())
 	}
 	return err
 }

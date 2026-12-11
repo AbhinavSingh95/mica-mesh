@@ -1,0 +1,564 @@
+package app
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/AbhinavSingh95/mica-mesh/internal/client"
+	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
+	mesh "github.com/AbhinavSingh95/mica-mesh/internal/runtime"
+	"github.com/AbhinavSingh95/mica-mesh/internal/testutil/fakeruntime"
+	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
+)
+
+// Isolate the test root pool. Both shipping TLS clients must verify certificates
+// in the same way as they would on the owner's machine.
+func withRemoteMesh(t *testing.T, test func(*remoteMesh)) {
+	t.Helper()
+	if os.Getenv("MICA_TEST_PRIVATE_ROOT") != "1" {
+		ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+		cmd.Env = append(os.Environ(), "MICA_TEST_PRIVATE_ROOT=1", "GODEBUG=x509usefallbackroots=1")
+		if data, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, data)
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
+	defer cancel()
+	dir := filepath.Join(t.TempDir(), "controller")
+	key, err := remote.IssueOwnerKey(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := httptest.NewTLSServer(nil)
+	pair := fixture.TLS.Certificates[0]
+	roots := x509.NewCertPool()
+	roots.AddCert(fixture.Certificate())
+	x509.SetFallbackRoots(roots)
+	fixture.Close()
+	der, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, block := range map[string]*pem.Block{"server.crt": {Type: "CERTIFICATE", Bytes: pair.Certificate[0]}, "server.key": {Type: "PRIVATE KEY", Bytes: der}} {
+		if err := os.WriteFile(filepath.Join(dir, name), pem.EncodeToMemory(block), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := localConfig()
+	m := &remoteMesh{t: t, ctx: ctx, dir: dir, key: key, cfg: cfg}
+	m.startController("127.0.0.1:0")
+	test(m)
+}
+
+type remoteMesh struct {
+	t          *testing.T
+	ctx        context.Context
+	dir, key   string
+	cfg        config.Config
+	controller *Process
+}
+
+func (m *remoteMesh) startController(sessionAddress string) {
+	t := m.t
+	t.Helper()
+	cl := localListener(t, "127.0.0.1:0")
+	hl := localListener(t, "127.0.0.1:0")
+	controller, err := startWithDiscovery(m.ctx, m.cfg, config.RoleController, nil, cl, nil, hl, Options{Network: Remote, RemoteDir: m.dir, SessionListen: sessionAddress}, testDiscovery())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.controller = controller
+	t.Cleanup(func() {
+		if err := controller.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func (m *remoteMesh) enrol() (string, string) {
+	t, ctx := m.t, m.ctx
+	t.Helper()
+	mac := filepath.Join(t.TempDir(), "agent")
+	token, id, err := remote.Invite(m.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := strings.TrimSuffix(m.controller.APIBaseURL(), "/v1") + "#" + token
+	if err := remote.Enrol(ctx, invite, mac); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Enrol(ctx, invite, mac); err == nil {
+		t.Fatal("spent invitation accepted")
+	}
+	return mac, id
+}
+
+func (m *remoteMesh) post(ctx context.Context, model string, stream bool) (*http.Response, error) {
+	body := fmt.Sprintf(`{"model":%q,"stream":%t,"messages":[{"role":"user","content":"test"}]}`, model, stream)
+	req, err := http.NewRequestWithContext(ctx, "POST", m.controller.APIBaseURL()+"/chat/completions", strings.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+m.key)
+	req.Header.Set("Content-Type", "application/json")
+	return http.DefaultClient.Do(req)
+}
+
+func (m *remoteMesh) startAgent(dir string, model mesh.Model, rt *fakeruntime.Runtime) *Process {
+	cfg := m.cfg
+	cfg.Model, cfg.ModelDescriptor = model.ID, model
+	proc, err := startWithDiscovery(m.ctx, cfg, config.RoleWorker, rt, nil, nil, nil, Options{Network: Remote, RemoteDir: dir}, testDiscovery())
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	m.t.Cleanup(func() {
+		if err := proc.Close(); err != nil {
+			m.t.Error(err)
+		}
+	})
+	return proc
+}
+
+func (m *remoteMesh) waitState(match func([]*meshv1.WorkerInfo) bool) {
+	t, ctx := m.t, m.ctx
+	t.Helper()
+	control, err := client.New(m.controller.ControllerAddress())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	for {
+		rows, err := control.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if match(rows.Workers) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func TestRemoteSession(t *testing.T) {
+	withRemoteMesh(t, func(m *remoteMesh) {
+		ctx := m.ctx
+		post := func(ctx context.Context, stream bool) (*http.Response, error) {
+			return m.post(ctx, m.cfg.Model, stream)
+		}
+		mac, id := m.enrol()
+		runtime := fakeruntime.New()
+		runtime.Events = []mesh.Event{{Kind: mesh.EventStarted}}
+		for range 25 {
+			runtime.Events = append(runtime.Events, mesh.Event{Kind: mesh.EventTextDelta, Text: "red "})
+		}
+		runtime.Events = append(runtime.Events, mesh.Event{Kind: mesh.EventCompleted, FinishReason: "stop"})
+		gate := make(chan struct{})
+		runtime.CleanupGate = gate
+		links := interceptAgentLink(t, mac)
+		agent := m.startAgent(mac, m.cfg.ModelDescriptor, runtime)
+		waitForReadyAgent(t, m.controller)
+		streamCtx, stop := context.WithCancel(ctx)
+		resp, err := post(streamCtx, true)
+		if err != nil {
+			stop()
+			t.Fatal(err)
+		}
+		if resp.StatusCode != 200 {
+			stop()
+			resp.Body.Close()
+			t.Fatalf("stream status %d", resp.StatusCode)
+		}
+		stop()
+		resp.Body.Close()
+		select {
+		case <-runtime.Cleaning:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		resp, err = post(ctx, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 429 {
+			t.Errorf("while cleanup held, status %d", resp.StatusCode)
+		}
+		close(gate)
+		waitForReadyAgent(t, m.controller)
+		resp, err = post(ctx, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || bytes.Count(data, []byte("red ")) != 25 || !bytes.Contains(data, []byte("[DONE]")) {
+			t.Fatalf("incomplete SSE: %s (%v)", data, err)
+		}
+		// The first session already finished these requests. Start a fresh
+		// generation and interrupt its network path with a second Agent ready.
+		originalLink := <-links
+		hold := make(chan struct{})
+		runtime.FirstEventGate = hold
+		waitForReadyAgent(t, m.controller)
+		otherMac, _ := m.enrol()
+		otherRuntime := fakeruntime.New()
+		otherLinks := interceptAgentLink(t, otherMac)
+		otherRuntime.Events = []mesh.Event{{Kind: mesh.EventStarted}, {Kind: mesh.EventTextDelta, Text: "blue "}, {Kind: mesh.EventCompleted, FinishReason: "stop"}}
+		other := m.startAgent(otherMac, m.cfg.ModelDescriptor, otherRuntime)
+		waitAgent(t, other, func(a AgentStatus) bool { return a.Membership.Registered })
+		// Registration order is stable. The first Agent was the sole Agent on
+		// the previous turn of the round-robin scheduler.
+		select {
+		case <-runtime.Admitted:
+		default:
+		}
+		failed := make(chan error, 1)
+		go func() {
+			r, err := post(ctx, false)
+			if err == nil {
+				r.Body.Close()
+				if r.StatusCode != 503 {
+					err = fmt.Errorf("link loss status %d", r.StatusCode)
+				}
+			}
+			failed <- err
+		}()
+		select {
+		case <-runtime.Admitted:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		m.waitState(func(rows []*meshv1.WorkerInfo) bool {
+			for _, row := range rows {
+				if row.WorkerId == other.workerID && row.State == meshv1.WorkerState_WORKER_STATE_READY {
+					return true
+				}
+			}
+			return false
+		})
+		originalLink.Close()
+		if err := <-failed; err != nil {
+			t.Fatal(err)
+		}
+		close(hold)
+		var reconnected net.Conn
+		select {
+		case reconnected = <-links:
+		case <-ctx.Done():
+			t.Fatal("Agent did not reconnect")
+		}
+		m.waitState(func(rows []*meshv1.WorkerInfo) bool {
+			for _, row := range rows {
+				if row.WorkerId == agent.workerID && row.State == meshv1.WorkerState_WORKER_STATE_READY {
+					return true
+				}
+			}
+			return false
+		})
+		if len(otherRuntime.Received()) != 0 {
+			t.Fatal("ambiguous dispatch was replayed on second Agent")
+		}
+		// Hold completion until the client has read text. Cut the actual serving
+		// link with both Agents ready and check the SSE terminal contract.
+		generationDone := make(chan struct{})
+		otherRuntime.CleanupGate = generationDone
+		runtime.CleanupGate = generationDone
+		resp, err = post(ctx, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader := bufio.NewReader(resp.Body)
+		var serving *Process
+		for serving == nil {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				t.Fatalf("read first text: %v", err)
+			}
+			switch {
+			case strings.Contains(line, "red "):
+				serving = agent
+				reconnected.Close()
+			case strings.Contains(line, "blue "):
+				serving = other
+				(<-otherLinks).Close()
+			}
+		}
+		tail, err := io.ReadAll(reader)
+		resp.Body.Close()
+		close(generationDone)
+		if err != nil || !bytes.Contains(tail, []byte(`"error"`)) || bytes.Contains(tail, []byte("[DONE]")) {
+			t.Fatalf("interrupted SSE terminal: %s, %v", tail, err)
+		}
+		m.waitState(func(rows []*meshv1.WorkerInfo) bool {
+			for _, row := range rows {
+				if row.WorkerId == serving.workerID && row.State == meshv1.WorkerState_WORKER_STATE_READY {
+					return true
+				}
+			}
+			return false
+		})
+		if len(runtime.Received())+len(otherRuntime.Received()) != 4 {
+			t.Fatal("partial stream replayed")
+		}
+		if err := other.Close(); err != nil {
+			t.Fatal(err)
+		}
+		m.waitState(func(rows []*meshv1.WorkerInfo) bool {
+			for _, row := range rows {
+				if row.WorkerId == other.workerID && row.State != meshv1.WorkerState_WORKER_STATE_UNAVAILABLE {
+					return false
+				}
+			}
+			return true
+		})
+		resp, err = post(ctx, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("fresh request after reconnect: %d", resp.StatusCode)
+		}
+		if err := remote.Revoke(m.dir, id); err != nil {
+			t.Fatal(err)
+		}
+		waitAgent(t, agent, func(a AgentStatus) bool { return !a.Membership.Registered })
+		if len(runtime.Received())+len(otherRuntime.Received()) != 5 || runtime.Counters().Peak != 1 {
+			t.Fatalf("received %d, counters %+v", len(runtime.Received()), runtime.Counters())
+		}
+	})
+}
+
+// The proxy forwards TLS bytes without terminating TLS. Closing an accepted
+// socket interrupts the link while the same Agent process and runtime stay up.
+func interceptAgentLink(t *testing.T, dir string) <-chan net.Conn {
+	t.Helper()
+	path := filepath.Join(dir, remote.AgentFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var credential map[string]json.RawMessage
+	if err := json.Unmarshal(data, &credential); err != nil {
+		t.Fatal(err)
+	}
+	var target string
+	if err := json.Unmarshal(credential["Address"], &target); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential["Address"], err = json.Marshal(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err = json.Marshal(credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	links := make(chan net.Conn, 4)
+	ctx, cancel := context.WithCancel(t.Context())
+	var tasks sync.WaitGroup
+	tasks.Go(func() {
+		for {
+			down, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			up, err := net.DialTimeout("tcp", target, time.Second)
+			if err != nil {
+				down.Close()
+				return
+			}
+			tasks.Go(func() {
+				defer up.Close()
+				defer down.Close()
+				stop := context.AfterFunc(ctx, func() { up.Close(); down.Close() })
+				defer stop()
+				select {
+				case links <- down:
+				case <-ctx.Done():
+					return
+				}
+				done := make(chan struct{})
+				go func() { io.Copy(up, down); up.Close(); close(done) }()
+				io.Copy(down, up)
+				down.Close()
+				<-done
+			})
+		}
+	})
+	t.Cleanup(func() { cancel(); listener.Close(); tasks.Wait() })
+	return links
+}
+
+func TestRemoteModelRoutingAndRestart(t *testing.T) {
+	withRemoteMesh(t, func(m *remoteMesh) {
+		models := config.ReleaseModels()
+		var macs [2]string
+		var agents [2]*Process
+		var runtimes [2]*fakeruntime.Runtime
+		var gates [2]chan struct{}
+		for i, model := range models {
+			macs[i], _ = m.enrol()
+			gates[i] = make(chan struct{})
+			runtimes[i] = fakeruntime.New()
+			runtimes[i].ReleaseGate = gates[i]
+			agents[i] = m.startAgent(macs[i], model.Model, runtimes[i])
+		}
+		m.waitState(func(rows []*meshv1.WorkerInfo) bool {
+			return len(rows) == 2 && rows[0].State == meshv1.WorkerState_WORKER_STATE_READY && rows[1].State == meshv1.WorkerState_WORKER_STATE_READY
+		})
+		post := func(ctx context.Context, id string, stream bool, want int) *http.Response {
+			t.Helper()
+			resp, err := m.post(ctx, id, stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != want {
+				resp.Body.Close()
+				t.Fatalf("%s: status %d, want %d", id, resp.StatusCode, want)
+			}
+			return resp
+		}
+		firstCtx, cancel := context.WithCancel(m.ctx)
+		defer cancel()
+		first := post(firstCtx, models[0].ID, true, 200)
+		second := post(m.ctx, models[1].ID, true, 200)
+		post(m.ctx, models[0].ID, false, 429).Body.Close()
+		post(m.ctx, "unassigned", false, 404).Body.Close()
+		cancel()
+		first.Body.Close()
+		close(gates[0])
+		close(gates[1])
+		answer, err := io.ReadAll(second.Body)
+		second.Body.Close()
+		if err != nil || !bytes.Contains(answer, []byte("[DONE]")) {
+			t.Fatalf("second stream: %v, %s", err, answer)
+		}
+		for i, rt := range runtimes {
+			received := rt.Received()
+			if len(received) != 1 || received[0].ModelID != models[i].ID {
+				t.Fatalf("model %s routed incorrectly", models[i].ID)
+			}
+		}
+		// Keep one Agent offline while the other reconnects to the restarted Controller.
+		sessionAddress, _, err := remote.AgentIdentity(macs[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := agents[0].Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.controller.Close(); err != nil {
+			t.Fatal(err)
+		}
+		m.startController(sessionAddress)
+		waitForReadyAgent(t, m.controller)
+		post(m.ctx, models[0].ID, false, 503).Body.Close()
+		data, err := remote.UsageReport(m.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var counts struct {
+			Requests map[string]int `json:"requests_by_model"`
+			Peak     int            `json:"peak_concurrent"`
+		}
+		if err := json.Unmarshal(data, &counts); err != nil || len(counts.Requests) != 2 || counts.Requests[models[0].ID] != 1 || counts.Requests[models[1].ID] != 1 || counts.Peak != 2 {
+			t.Fatalf("counts after restart: %s, %v", data, err)
+		}
+		post(m.ctx, models[1].ID, false, 200).Body.Close()
+		if len(runtimes[1].Received()) != 2 {
+			t.Fatal("offline model dispatched to another Agent")
+		}
+	})
+}
+
+func TestRemoteTrustBoundaries(t *testing.T) {
+	withRemoteMesh(t, func(m *remoteMesh) {
+		var requests atomic.Int32
+		destination := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+		defer destination.Close()
+		redirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, destination.URL, http.StatusTemporaryRedirect)
+		}))
+		defer redirect.Close()
+		dir := filepath.Join(t.TempDir(), "agent")
+		if err := remote.Enrol(m.ctx, redirect.URL+"#test-token", dir); err == nil {
+			t.Fatal("followed an enrolment redirect")
+		}
+		wrongHost := strings.Replace(destination.URL, "127.0.0.1", "localhost", 1)
+		if err := remote.Enrol(m.ctx, wrongHost+"#test-token", dir); err == nil {
+			t.Fatal("incorrect certificate hostname accepted")
+		}
+		if got := requests.Load(); got != 0 {
+			t.Fatalf("sent %d HTTP requests to the wrong destination", got)
+		}
+
+		valid, _ := m.enrol()
+		address, _, err := remote.AgentIdentity(valid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, wrongCert := range []bool{false, true} {
+			config := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{"h2"}}
+			if wrongCert {
+				config.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+					return &destination.TLS.Certificates[0], nil
+				}
+			}
+			dialer := tls.Dialer{Config: config}
+			conn, err := dialer.DialContext(m.ctx, "tcp", address)
+			if err != nil {
+				continue
+			}
+			// TLS 1.3 can deliver the server's client-auth alert after Dial returns.
+			if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			_, err = io.WriteString(conn, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+			if err == nil {
+				var one [1]byte
+				_, err = conn.Read(one[:])
+			}
+			conn.Close()
+			if err == nil {
+				t.Fatal("unauthenticated peer received an HTTP/2 response")
+			}
+			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+				t.Fatal("expected TLS rejection, got a timeout")
+			}
+		}
+	})
+}

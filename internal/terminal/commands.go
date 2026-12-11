@@ -34,7 +34,7 @@ func (m *screen) commands() []menuCommand {
 	}
 	if m.state.role == config.RoleWorker {
 		commands = append([]menuCommand{{"setup", "Prepare model files with consent", ""}, {"start", "Start serving requests", ""}, {"profile", "Save optional hardware inventory", ""}, {"model", "Inspect model and file state", ""}}, commands...)
-		commands = append(commands, menuCommand{"stop", "Stop the Agent; keep this workspace open", ""}, menuCommand{"cancel", "Cancel the current setup operation", ""}, menuCommand{"controller", "View or select the Controller address", ""}, menuCommand{"port", "Set the runtime port while stopped", ""})
+		commands = append(commands, menuCommand{"power", "Toggle mains-only serving", ""}, menuCommand{"activity", "Toggle pause during Mac use", ""}, menuCommand{"enrol", "Join a remote Controller with an invitation file", ""}, menuCommand{"stop", "Stop the Agent; keep this workspace open", ""}, menuCommand{"cancel", "Cancel the current setup operation", ""}, menuCommand{"controller", "View or select the Controller address", ""}, menuCommand{"port", "Set the runtime port while stopped", ""})
 	}
 	if m.state.role != 0 {
 		commands = append(commands, menuCommand{"retry", "Retry the operation that failed", ""})
@@ -57,7 +57,7 @@ func (m *screen) commands() []menuCommand {
 			} else if m.state.operationBusy {
 				c.unavailable = "Wait, or use /cancel."
 			}
-		case "setup", "start", "port":
+		case "setup", "start", "port", "power", "activity":
 			if m.state.phase == running {
 				c.unavailable = "Use /stop first."
 			} else if m.state.operationBusy || m.state.phase == stopping {
@@ -81,6 +81,10 @@ func (m *screen) commands() []menuCommand {
 			r := m.state.agent.Report
 			if m.state.phase != failed && !(m.state.phase == running && m.state.role == config.RoleWorker && r != nil && r.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY) {
 				c.unavailable = "Retry is available after a failure."
+			}
+		case "enrol":
+			if m.state.phase == running || m.state.operationBusy {
+				c.unavailable = "Stop the Agent and finish any setup first."
 			}
 		case "controller":
 			if m.state.network != app.Local && m.state.agent.Membership.Registered {
@@ -125,6 +129,13 @@ func (m *screen) activateCommand(name string) {
 	}
 	m.openPanel(homePanel)
 	switch name {
+	case "power":
+		m.send(action{kind: toggleMains})
+	case "activity":
+		m.send(action{kind: toggleActivity})
+	case "enrol":
+		m.editing, m.input = true, enrolAgent
+		m.prompt.Reset()
 	case "profile":
 		m.openPanel(profilePanel)
 		if m.state.phase != running {
@@ -169,6 +180,11 @@ func (m *screen) activateCommand(name string) {
 	case "retry":
 		m.send(action{kind: retry})
 	case "controller":
+		if m.state.network == app.Remote {
+			m.openPanel(statusPanel)
+			m.notice = "Use /enrol while stopped to change the remote Controller."
+			return
+		}
 		if m.state.network == app.Local {
 			m.openPanel(statusPanel)
 			m.notice = "To change the local target, exit and run:\nmica-mesh agent --local\n  --controller-address 127.0.0.1:PORT"

@@ -30,6 +30,7 @@ const (
 	failed
 	idle
 	profiling
+	enrolling
 )
 
 type cleanupState uint8
@@ -55,6 +56,10 @@ const (
 	chooseController
 	changeAddress
 	changePort
+	enrolAgent
+	selectModel
+	toggleMains
+	toggleActivity
 	submit
 	profileMachine
 	prepareModel
@@ -419,6 +424,12 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.state.phase != stopping {
 				m.activateCommand("roles")
 			}
+			break
+		}
+		if m.panelKind == modelPanel && (key == "1" || key == "2") && m.state.role == config.RoleWorker {
+			models := config.ReleaseModels()
+			m.send(action{kind: selectModel, value: models[int(key[0]-'1')].ID})
+			m.openPanel(homePanel)
 			break
 		}
 		if m.panelKind != homePanel {

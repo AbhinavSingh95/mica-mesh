@@ -6,7 +6,7 @@ Mica Mesh is an MVP. Only the latest commit on `main` and the latest release can
 
 ## Security model
 
-Mica Mesh is for a trusted local network. Know these limits before you run it:
+Local and LAN modes use trusted network access. Their boundaries are as follows.
 
 - **No authentication.** The Controller and Agents do not authenticate peers. The Chat Completions API does not authenticate clients.
 - **No encryption on the mesh.** gRPC traffic between the Controller and Agents is not encrypted.
@@ -15,7 +15,11 @@ Mica Mesh is for a trusted local network. Know these limits before you run it:
 - **The model runtime listens only on loopback.** The Agent starts it with an explicit argument list, never through a shell.
 - **The model download is pinned.** Setup downloads one model over HTTPS and checks its size and SHA-256 digest before use.
 
-Do not expose a Controller, an Agent, or the API to the internet or to an untrusted network.
+Keep the local and LAN listeners on trusted interfaces.
+
+In remote mode the Controller authenticates API requests over HTTPS. Its Agent listener requires TLS 1.3 and a current client certificate issued by this Controller. The Mac opens the connection. The local administration RPC remains accessible to processes on the Controller host. Restrict host access to trusted operators.
+
+The owner key controls application access. A ten-minute, single-use invitation enrols an Agent. Treat the invitation and each role’s private state as credentials. The owner can revoke an Agent by its enrolment ID. A connected Agent loses access on its next heartbeat or session expiry. Restart the Controller after replacing the owner key or server certificate. See [Remote Controller](docs/api.md#remote-controller).
 
 ## Report a vulnerability
 
