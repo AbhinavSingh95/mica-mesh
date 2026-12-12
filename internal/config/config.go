@@ -77,10 +77,11 @@ const maxConfigBytes = 64 * 1024
 // AssetFields records explicit asset settings, including empty values.
 type AssetFields struct{ RuntimeBinary, ModelPath bool }
 
-// Loaded keeps configuration values and their asset field presence.
+// Loaded distinguishes explicit settings from defaults that depend on the role.
 type Loaded struct {
-	Config Config
-	Assets AssetFields
+	Config              Config
+	Assets              AssetFields
+	ControllerListenSet bool
 }
 
 // Load overlays strictly typed JSON onto defaults. Only a missing optional file
@@ -113,9 +114,9 @@ func Load(path string, required bool) (Loaded, error) {
 	}
 	// encoding/json accepts null for scalar fields without changing their value;
 	// reject it explicitly so a mistyped setting cannot silently retain a default.
-	var assets AssetFields
+	var loaded Loaded
 	var hasDescriptor bool
-	if err := scanConfig(data, &assets, &hasDescriptor); err != nil {
+	if err := scanConfig(data, &loaded, &hasDescriptor); err != nil {
 		return Loaded{}, fmt.Errorf("decode configuration %q: %w", path, err)
 	}
 	decoded := struct {
@@ -142,12 +143,13 @@ func Load(path string, required bool) (Loaded, error) {
 	if err != nil {
 		return Loaded{}, fmt.Errorf("decode configuration %q timeout: %w", path, err)
 	}
-	return Loaded{Config: cfg, Assets: assets}, nil
+	loaded.Config = cfg
+	return loaded, nil
 }
 
 // Scan tokens for top-level presence and null values. A map would discard null
 // in an earlier duplicate member. Nested keys must not mark asset presence.
-func scanConfig(data []byte, assets *AssetFields, hasDescriptor *bool) error {
+func scanConfig(data []byte, loaded *Loaded, hasDescriptor *bool) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	token, err := decoder.Token()
 	if err != nil {
@@ -172,12 +174,14 @@ func scanConfig(data []byte, assets *AssetFields, hasDescriptor *bool) error {
 			if name, ok := token.(string); ok {
 				// Match encoding/json's accepted case variants at the top level.
 				switch {
+				case strings.EqualFold(name, "controller_listen"):
+					loaded.ControllerListenSet = true
 				case strings.EqualFold(name, "runtime_binary"):
-					assets.RuntimeBinary = true
+					loaded.Assets.RuntimeBinary = true
 				case strings.EqualFold(name, "model_descriptor"):
 					*hasDescriptor = true
 				case strings.EqualFold(name, "model_path"):
-					assets.ModelPath = true
+					loaded.Assets.ModelPath = true
 				}
 				key = false
 				continue

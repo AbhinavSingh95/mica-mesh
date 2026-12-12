@@ -17,17 +17,26 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// RunRemote keeps one authenticated connection to the enrolled Controller.
-// An attempt joins its request and heartbeat owners before reconnecting.
-func (s *Service) RunRemote(ctx context.Context, address string, identity *tls.Config, observe func(MembershipStatus)) (result error) {
-	conn, err := grpc.NewClient("passthrough:///"+address, grpc.WithNoProxy(), grpc.WithTransportCredentials(credentials.NewTLS(identity)), grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes)))
-	if err != nil {
-		return err
-	}
-	defer func() { result = errors.Join(result, conn.Close()) }()
+// RunRemote owns one connection per session. A timed-out stream can leave
+// gRPC's underlying socket open even when that network path no longer works.
+func (s *Service) RunRemote(ctx context.Context, address string, identity *tls.Config, observe func(MembershipStatus)) error {
+	defer func() { observe(MembershipStatus{ControllerAddress: address}) }()
 	delay := time.Second
 	for ctx.Err() == nil {
-		err = s.remoteAttempt(ctx, meshv1.NewAgentSessionsClient(conn), func() { delay = time.Second; observe(MembershipStatus{ControllerAddress: address, Registered: true}) })
+		conn, err := grpc.NewClient("passthrough:///"+address,
+			grpc.WithNoProxy(),
+			grpc.WithTransportCredentials(credentials.NewTLS(identity)),
+			grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes)))
+		if err != nil {
+			return err
+		}
+		err = s.remoteAttempt(ctx, meshv1.NewAgentSessionsClient(conn), func() {
+			delay = time.Second
+			observe(MembershipStatus{ControllerAddress: address, Registered: true})
+		})
+		if closeErr := conn.Close(); closeErr != nil {
+			return errors.Join(err, closeErr)
+		}
 		if ctx.Err() != nil {
 			break
 		}
@@ -37,7 +46,6 @@ func (s *Service) RunRemote(ctx context.Context, address string, identity *tls.C
 		}
 		delay = min(2*delay, 10*time.Second)
 	}
-	observe(MembershipStatus{ControllerAddress: address})
 	return nil
 }
 

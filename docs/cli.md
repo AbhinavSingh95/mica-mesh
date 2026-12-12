@@ -62,17 +62,17 @@ mica-mesh agent --plain [options]
 
 These commands run one role as a foreground service. They ask no questions and never download files. The Agent needs prepared files. If the files are missing, it exits and names `mica-mesh setup`. The plain Controller does not read prompts. Use `run` or the [application API](api.md) to send requests.
 
-Without `--local`, the role writes one line to stderr before it starts, for example `controller listens on 0.0.0.0:50051. Devices on your LAN can connect.` A LAN Controller must find exactly one LAN IPv4 interface to advertise. If the Mac has several, set `--advertise-address`.
+In LAN mode, the role writes one line to stderr before it starts, for example `controller listens on 0.0.0.0:50051. Devices on your LAN can connect.` A LAN Controller must find exactly one LAN IPv4 interface to advertise. If the Mac has several, set `--advertise-address`.
 
 Press **Ctrl-C** or send `SIGTERM` to stop the service. The process stops its services, including the Agent runtime, and exits with status 0 after a clean shutdown.
 
 ### setup
 
 ```sh
-mica-mesh setup [--yes]
+mica-mesh setup [--model ID] [--yes]
 ```
 
-`setup` prepares the pinned model in the Agent data folder, `~/Library/Application Support/Mica Mesh/`. It needs an installed package. It does not read the configuration file and does not start the runtime.
+`setup` prepares the selected release model in the Agent data folder, `~/Library/Application Support/Mica Mesh/`. It needs an installed package. It does not read the configuration file and does not start the runtime.
 
 1. Setup writes the model ID, storage path, size in bytes and HTTPS source to stderr.
 2. Without `--yes`, it asks `Prepare these files? [y/N]`. Type `y` or `yes` to continue. Any other answer stops setup with status 1. Standard input must be a terminal. For scripts, use `--yes`.
@@ -159,18 +159,23 @@ Write an option as `--name value` or `--name=value`.
 | Option | Commands | Default | Description |
 | --- | --- | --- | --- |
 | `--local` | `controller`, `agent` | Off | Use loopback addresses on this Mac and skip LAN discovery |
+| `--remote DIR` | `controller` | Off | Serve HTTPS with the credentials in `DIR`. Use `--plain`. |
+| `--session-listen HOST:PORT` | `controller` | HTTPS host, port `5443` | Listen for remote Agent connections |
+| `--remote` | `agent` | Off | Connect to the enrolled Controller |
+| `--mains-only` | `agent` | Off | Accept new requests only on mains power |
+| `--pause-on-use` | `agent` | Off | Wait for five minutes without local input before accepting new requests |
 | `--plain` | `controller`, `agent` | Off | Run without the guided screen |
 | `--controller` | `start` | Off | Run the Controller service |
 | `--worker` | `start` | Off | Run the Agent service |
 | `--controller-address HOST:PORT` | `agent`, `start`, `status`, `run`, `doctor` | LAN discovery; `127.0.0.1:50051` with `--local` | Controller to use |
-| `--controller-listen HOST:PORT` | `controller`, `start`, `doctor` | `0.0.0.0:50051`; `127.0.0.1:50051` with `--local` | Controller listener |
+| `--controller-listen HOST:PORT` | `controller`, `start`, `doctor` | `0.0.0.0:50051` on LAN, `127.0.0.1:50051` with `--local` or `--remote` | Controller listener |
 | `--http-listen HOST:PORT` | `controller`, `start`, `doctor` | `127.0.0.1:8081` | Application API listener |
 | `--worker-listen HOST:PORT` | `agent`, `start`, `doctor` | `0.0.0.0:50052`; `127.0.0.1:50052` with `--local` | Agent listener |
 | `--advertise-address IPv4` | `controller`, `agent`, `start`, `doctor` | Selected automatically | LAN IPv4 address to announce. It must exist on a local interface. |
 | `--runtime-binary PATH` | `agent`, `start`, `doctor` | Installed runtime | Absolute path to a `llama-server` file |
 | `--model-path PATH` | `agent`, `start`, `doctor` | Managed model | Absolute path to the pinned GGUF model file |
 | `--runtime-port PORT` | `agent`, `start`, `doctor` | `8080` | Loopback port of the runtime |
-| `--model ID` | `controller`, `agent`, `start`, `run`, `doctor` | `qwen2.5-0.5b-instruct-q4_k_m` | Model ID to serve or request |
+| `--model ID` | `controller`, `agent`, `setup`, `start`, `run`, `doctor` | `qwen2.5-0.5b-instruct-q4_k_m` | Model ID to prepare, serve or request |
 | `--max-output-tokens N` | `controller`, `run` | `128` | Output limit for test prompts, from 1 to 512 |
 | `--timeout DURATION` | `controller`, `run` | `300s` | Time limit for each test prompt, up to `300s` |
 | `--role agent\|controller\|client` | `doctor` | `agent` | Role to check |
@@ -183,9 +188,10 @@ Write an option as `--name value` or `--name=value`.
 Rules for options:
 
 - `--local` sets the Controller listener to `127.0.0.1:50051` and the Agent listener to `127.0.0.1:50052`. The Agent then targets `127.0.0.1:50051`. These defaults replace the listener, API, advertise and Controller address values from the configuration file. Explicit flags still apply, but each address must be an IPv4 loopback address.
+- A remote Controller requires a loopback address for its local RPC listener. Use `controller_listen` in the configuration file to select a port. An explicit `--controller-listen` takes precedence.
 - `controller` does not accept `--controller-address`. Use that option with an Agent.
 - Manual paths must be absolute. With only `--model-path`, the Agent uses the installed runtime. The model must match the pinned SHA-256, and the Agent checks it at each start. Builds from source use both manual paths. See [development](development.md).
-- Keep the default `--model`. Managed setup accepts only the pinned model.
+- For managed setup, use a release model ID. Use the same `--model` value for `setup` and `agent`.
 
 ## Configuration file
 
@@ -196,7 +202,7 @@ The file must contain one JSON object and be a regular file (a link to a regular
 | Key | Type | Default | Same as |
 | --- | --- | --- | --- |
 | `controller_address` | `"HOST:PORT"` | Empty (LAN discovery) | `--controller-address` |
-| `controller_listen` | `"HOST:PORT"` | `"0.0.0.0:50051"` | `--controller-listen` |
+| `controller_listen` | `"HOST:PORT"` | `"0.0.0.0:50051"` on LAN, `"127.0.0.1:50051"` with `--local` or `--remote` | `--controller-listen` |
 | `worker_listen` | `"HOST:PORT"` | `"0.0.0.0:50052"` | `--worker-listen` |
 | `http_listen` | `"HOST:PORT"` | `"127.0.0.1:8081"` | `--http-listen` |
 | `advertise_address` | `"IPv4"` | Empty (automatic) | `--advertise-address` |
@@ -323,6 +329,8 @@ Some keyboards need **Fn** for the function keys.
 ## Remote Agent controls
 
 Open `mica-mesh agent --remote` to use an existing enrolment. The workspace starts stopped. Use `/enrol` with a fresh invitation to enrol this Mac or change its Controller. Select a model with `/model`. The release choices are Qwen2.5 Instruct 0.5B and 1.5B in Q4_K_M format. Each has a 2,048-token context. `/setup` shows the download and asks for consent. `/start` starts serving.
+
+While stopped, `/doctor` checks the local runtime port. The remote Agent connects outbound and skips the LAN listener check.
 
 While stopped, `/power` toggles mains-only serving. `/activity` toggles a pause until five minutes have passed since the last local input. Both settings apply to new admissions. A request already running keeps its slot through completion and cleanup. Read the pause reason in Agent status or on the Controller.
 

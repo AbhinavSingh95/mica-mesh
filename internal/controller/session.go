@@ -35,10 +35,32 @@ type agentSession struct {
 	identity, endpoint string
 	ctx                context.Context
 	cancel             context.CancelFunc
-	out                chan *meshv1.ControllerFrame
+	out                chan outboundFrame
 	mu                 sync.Mutex
 	assignment         uint64
 	replies            chan *meshv1.RequestReply
+}
+
+// Only dispatch frames carry a request lifetime. Time spent waiting for
+// the stream writer counts against the original request deadline.
+type outboundFrame struct {
+	frame    *meshv1.ControllerFrame
+	deadline time.Time
+	done     <-chan struct{}
+}
+
+func (m outboundFrame) readyToSend() bool {
+	dispatch := m.frame.GetDispatch()
+	if dispatch == nil {
+		return true
+	}
+	select {
+	case <-m.done:
+		return false
+	default:
+		dispatch.BudgetMs = time.Until(m.deadline).Milliseconds()
+		return dispatch.BudgetMs > 0
+	}
 }
 
 func (s *Service) session(workerID, endpoint string) *agentSession {
@@ -51,6 +73,10 @@ func (s *Service) session(workerID, endpoint string) *agentSession {
 }
 
 func (a *agentSession) send(frame *meshv1.ControllerFrame) bool {
+	return a.enqueue(outboundFrame{frame: frame})
+}
+
+func (a *agentSession) enqueue(frame outboundFrame) bool {
 	select {
 	case <-a.ctx.Done():
 		return false
@@ -89,10 +115,14 @@ func (api *Sessions) Connect(stream grpc.BidiStreamingServer[meshv1.AgentFrame, 
 	if info == nil || info.Endpoint != "" || !api.Authority.Active(cert) {
 		return status.Error(codes.PermissionDenied, "invalid session registration")
 	}
-	a := &agentSession{identity: cert.Subject.CommonName, endpoint: sessionPrefix + cert.Subject.CommonName + "/" + uuid.NewString(), ctx: ctx, cancel: cancel, out: make(chan *meshv1.ControllerFrame, 16)}
+	a := &agentSession{
+		identity: cert.Subject.CommonName,
+		endpoint: sessionPrefix + cert.Subject.CommonName + "/" + uuid.NewString(),
+		ctx:      ctx, cancel: cancel, out: make(chan outboundFrame, 16),
+	}
 	info.Endpoint = a.endpoint
 	s := api.Controller
-	if err := api.join(a, info, cert); err != nil {
+	if err := api.join(a, info); err != nil {
 		return err
 	}
 	done := make(chan struct{})
@@ -103,7 +133,7 @@ func (api *Sessions) Connect(stream grpc.BidiStreamingServer[meshv1.AgentFrame, 
 			case <-ctx.Done():
 				return
 			case msg := <-a.out:
-				if stream.Send(msg) != nil {
+				if msg.readyToSend() && stream.Send(msg.frame) != nil {
 					cancel()
 					return
 				}
@@ -120,6 +150,7 @@ func (api *Sessions) Connect(stream grpc.BidiStreamingServer[meshv1.AgentFrame, 
 		}
 		s.mu.Unlock()
 	}()
+	assigned := false
 	for {
 		frame, err := stream.Recv()
 		if err != nil {
@@ -143,7 +174,21 @@ func (api *Sessions) Connect(stream grpc.BidiStreamingServer[meshv1.AgentFrame, 
 			}
 			expiry.Reset(membershipExpiry)
 		case *meshv1.AgentFrame_Health:
-			s.registry.ApplyProbe(Probe{info.WorkerId, a.endpoint, data.Health.GetRevision()}, data.Health.GetHealth(), nil)
+			probe := Probe{info.WorkerId, a.endpoint, data.Health.GetRevision()}
+			health := data.Health.GetHealth()
+			if !assigned && health.GetReport().GetRuntimeState() == meshv1.RuntimeState_RUNTIME_STATE_READY {
+				if health.WorkerId != info.WorkerId || validateReport(health.Report) != nil {
+					return status.Error(codes.InvalidArgument, "invalid Agent readiness report")
+				}
+				assigned, err = api.confirmModel(ctx, cert, info.Model.Id, probe)
+				if err != nil {
+					return err
+				}
+				if !assigned {
+					continue
+				}
+			}
+			s.registry.ApplyProbe(probe, health, nil)
 		case *meshv1.AgentFrame_Reply:
 			if err := a.receive(data.Reply); err != nil {
 				return err
@@ -154,7 +199,23 @@ func (api *Sessions) Connect(stream grpc.BidiStreamingServer[meshv1.AgentFrame, 
 	}
 }
 
-func (api *Sessions) join(a *agentSession, info *meshv1.RegisterWorkerRequest, cert *x509.Certificate) error {
+// Registration advertises the intended model while the runtime verifies it.
+// Commit the first current ready proof before exposing the slot to admission.
+// Serialize with replacement so an older session cannot overwrite its successor.
+func (api *Sessions) confirmModel(ctx context.Context, cert *x509.Certificate, model string, probe Probe) (bool, error) {
+	api.joinMu.Lock()
+	defer api.joinMu.Unlock()
+	current, ok := api.Controller.registry.ProbeTarget(probe.WorkerID)
+	if !ok || current != probe || ctx.Err() != nil {
+		return false, nil
+	}
+	if err := api.Authority.Assign(cert, model); err != nil {
+		return false, status.Error(codes.Unavailable, "cannot save Agent model assignment")
+	}
+	return true, nil
+}
+
+func (api *Sessions) join(a *agentSession, info *meshv1.RegisterWorkerRequest) error {
 	s := api.Controller
 	if err := s.registry.validateRegistration(info, true); err != nil {
 		return err
@@ -163,9 +224,6 @@ func (api *Sessions) join(a *agentSession, info *meshv1.RegisterWorkerRequest, c
 	defer api.joinMu.Unlock()
 	if row, ok := s.registry.ProbeTarget(info.WorkerId); ok && !strings.HasPrefix(row.Endpoint, sessionPrefix+a.identity+"/") {
 		return status.Error(codes.PermissionDenied, "Agent identity conflict")
-	}
-	if err := api.Authority.Assign(cert, info.Model.Id); err != nil {
-		return status.Error(codes.Unavailable, "cannot save Agent model assignment")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -211,10 +269,6 @@ func (a *agentSession) run(ctx context.Context, r Reservation, d *meshv1.Dispatc
 	if !ok {
 		return nil, status.Error(codes.Internal, "request needs a deadline")
 	}
-	budget := time.Until(deadline).Milliseconds()
-	if budget < 1 {
-		return nil, status.Error(codes.DeadlineExceeded, "request expired")
-	}
 	replies := make(chan *meshv1.RequestReply, protocol.EventWindow+1) // One extra slot for terminal status.
 	a.mu.Lock()
 	a.assignment, a.replies = r.Generation, replies
@@ -224,7 +278,12 @@ func (a *agentSession) run(ctx context.Context, r Reservation, d *meshv1.Dispatc
 		a.assignment, a.replies = 0, nil
 		a.mu.Unlock()
 	}()
-	if !a.send(&meshv1.ControllerFrame{Payload: &meshv1.ControllerFrame_Dispatch{Dispatch: &meshv1.RemoteDispatch{Assignment: r.Generation, Dispatch: d, BudgetMs: budget}}}) {
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	dispatch := &meshv1.RemoteDispatch{Assignment: r.Generation, Dispatch: d}
+	frame := &meshv1.ControllerFrame{Payload: &meshv1.ControllerFrame_Dispatch{Dispatch: dispatch}}
+	if !a.enqueue(outboundFrame{frame: frame, deadline: deadline, done: ctx.Done()}) {
 		return nil, status.Error(codes.Unavailable, "Agent session unavailable")
 	}
 	consumed := 0

@@ -1,11 +1,60 @@
 package remote
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 )
+
+func TestUsageRecoversAdmittedCountsAfterWriteFailure(t *testing.T) {
+	t.Run("next request", func(t *testing.T) { checkUsageRecovery(t, false) })
+	t.Run("shutdown", func(t *testing.T) { checkUsageRecovery(t, true) })
+}
+
+func checkUsageRecovery(t *testing.T, onClose bool) {
+	t.Helper()
+	dir := t.TempDir()
+	usage, err := OpenUsage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make the destination unavailable for one reservation.
+	path := filepath.Join(dir, "usage.json")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := usage.Record("first", 2); err == nil {
+		t.Fatal("failed write reported success")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	var second uint64
+	if onClose {
+		if err := usage.Close(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		defer usage.Close()
+		if err := usage.Record("second", 1); err != nil {
+			t.Fatal(err)
+		}
+		second = 1
+	}
+	data, err := UsageReport(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got usageTotals
+	if err := json.Unmarshal(data, &got); err != nil || got.Requests["first"] != 1 || got.Requests["second"] != second || got.Peak != 2 {
+		t.Fatalf("incorrect recovered counts: %s, %v", data, err)
+	}
+}
 
 func TestIssueAndRotateOwnerKey(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "controller")

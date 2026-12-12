@@ -898,7 +898,9 @@ func (s *session) handle(ctx context.Context, a action) error {
 		go func() {
 			check, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
-			r, err := e.diagnose(check, o.Config, o.Layout, role, doctor.Options{Mode: mode, Local: o.Network == app.Local})
+			r, err := e.diagnose(check, o.Config, o.Layout, role, doctor.Options{
+				Mode: mode, Local: o.Network == app.Local, OutboundOnly: o.Network == app.Remote,
+			})
 			var b strings.Builder
 			for _, c := range r.Checks {
 				fmt.Fprintf(&b, "%s · %s\n%s\n%s\n", c.Name, c.State, c.Detail, c.Action)

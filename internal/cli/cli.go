@@ -218,7 +218,7 @@ var options = []option{
 	{"--controller", "Run the Controller service", "start"},
 	{"--worker", "Run the Agent service", "start"},
 	{"--controller-address HOST:PORT", "Controller to use (default: LAN discovery)", "agent start status run doctor"},
-	{"--controller-listen HOST:PORT", "Controller listener (default 0.0.0.0:50051)", "controller start doctor"},
+	{"--controller-listen HOST:PORT", "Controller listener (LAN 0.0.0.0:50051, local or remote 127.0.0.1:50051)", "controller start doctor"},
 	{"--http-listen HOST:PORT", "Application API (default 127.0.0.1:8081)", "controller start doctor"},
 	{"--worker-listen HOST:PORT", "Agent listener (default 0.0.0.0:50052)", "agent start doctor"},
 	{"--advertise-address IPv4", "LAN IPv4 address to announce", "controller agent start doctor"},

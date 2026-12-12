@@ -54,6 +54,9 @@ type Service struct {
 	queue       []string
 	wake        chan struct{}
 	logged      map[string]agentLog // Last logged state of each retained Agent; sweep owns it.
+
+	// If shutdown times out, the last handler must release the writer lock.
+	closeUsageOnIdle bool
 }
 
 // agentLog is the part of an Agent's state worth a log line. Ready, busy and
@@ -180,6 +183,7 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 	}
 	s.active[reservation] = cancel
 	concurrent := len(s.active)
+	usage := s.Usage
 	s.mu.Unlock()
 	var terminal *meshv1.Completed
 	begin := time.Now()
@@ -193,6 +197,7 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 	defer func() {
 		// This cancel also unblocks the inbound transport Send, unlike a handler-only context.
 		cancel()
+		var releaseUsage bool
 		s.mu.Lock()
 		delete(s.active, reservation)
 		if s.registry.Release(reservation) {
@@ -200,11 +205,17 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 		}
 		if len(s.active) == 0 {
 			close(s.idle)
+			releaseUsage = s.closeUsageOnIdle
 		}
 		s.mu.Unlock()
+		if releaseUsage {
+			if err := usage.Close(); err != nil {
+				slog.Error("close usage after Controller shutdown", "error", err)
+			}
+		}
 	}()
-	if s.Usage != nil {
-		if err := s.Usage.Record(req.ModelId, concurrent); err != nil {
+	if usage != nil {
+		if err := usage.Record(req.ModelId, concurrent); err != nil {
 			slog.Error("persist request count", "error", err)
 			return status.Error(codes.Internal, "Controller could not save usage counts")
 		}
@@ -575,6 +586,12 @@ func (s *Service) Close() error {
 		}
 	}
 	s.mu.Lock()
+	usage := s.Usage
+	s.Usage = nil
+	if usage != nil && len(s.active) != 0 {
+		s.closeUsageOnIdle = true
+		usage = nil
+	}
 	connections := make([]*grpc.ClientConn, 0, len(s.connections))
 	for key, c := range s.connections {
 		c.obsolete = true
@@ -585,8 +602,8 @@ func (s *Service) Close() error {
 	for _, connection := range connections {
 		err = errors.Join(err, connection.Close())
 	}
-	if s.Usage != nil {
-		err = errors.Join(err, s.Usage.Close())
+	if usage != nil {
+		err = errors.Join(err, usage.Close())
 	}
 	return err
 }

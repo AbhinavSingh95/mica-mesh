@@ -165,6 +165,21 @@ func (m *remoteMesh) waitState(match func([]*meshv1.WorkerInfo) bool) {
 	}
 }
 
+func (m *remoteMesh) waitReady(agent *Process, previousEndpoint string) string {
+	m.t.Helper()
+	var endpoint string
+	m.waitState(func(rows []*meshv1.WorkerInfo) bool {
+		for _, row := range rows {
+			if row.WorkerId == agent.workerID && row.Endpoint != previousEndpoint && row.State == meshv1.WorkerState_WORKER_STATE_READY {
+				endpoint = row.Endpoint
+				return true
+			}
+		}
+		return false
+	})
+	return endpoint
+}
+
 func TestRemoteSession(t *testing.T) {
 	withRemoteMesh(t, func(m *remoteMesh) {
 		ctx := m.ctx
@@ -254,14 +269,7 @@ func TestRemoteSession(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
-		m.waitState(func(rows []*meshv1.WorkerInfo) bool {
-			for _, row := range rows {
-				if row.WorkerId == other.workerID && row.State == meshv1.WorkerState_WORKER_STATE_READY {
-					return true
-				}
-			}
-			return false
-		})
+		m.waitReady(other, "")
 		originalLink.Close()
 		if err := <-failed; err != nil {
 			t.Fatal(err)
@@ -273,14 +281,7 @@ func TestRemoteSession(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("Agent did not reconnect")
 		}
-		m.waitState(func(rows []*meshv1.WorkerInfo) bool {
-			for _, row := range rows {
-				if row.WorkerId == agent.workerID && row.State == meshv1.WorkerState_WORKER_STATE_READY {
-					return true
-				}
-			}
-			return false
-		})
+		m.waitReady(agent, "")
 		if len(otherRuntime.Received()) != 0 {
 			t.Fatal("ambiguous dispatch was replayed on second Agent")
 		}
@@ -315,14 +316,7 @@ func TestRemoteSession(t *testing.T) {
 		if err != nil || !bytes.Contains(tail, []byte(`"error"`)) || bytes.Contains(tail, []byte("[DONE]")) {
 			t.Fatalf("interrupted SSE terminal: %s, %v", tail, err)
 		}
-		m.waitState(func(rows []*meshv1.WorkerInfo) bool {
-			for _, row := range rows {
-				if row.WorkerId == serving.workerID && row.State == meshv1.WorkerState_WORKER_STATE_READY {
-					return true
-				}
-			}
-			return false
-		})
+		m.waitReady(serving, "")
 		if len(runtime.Received())+len(otherRuntime.Received()) != 4 {
 			t.Fatal("partial stream replayed")
 		}
@@ -355,9 +349,52 @@ func TestRemoteSession(t *testing.T) {
 	})
 }
 
-// The proxy forwards TLS bytes without terminating TLS. Closing an accepted
-// socket interrupts the link while the same Agent process and runtime stay up.
-func interceptAgentLink(t *testing.T, dir string) <-chan net.Conn {
+// A network change can leave the local socket open with no replies.
+func TestRemoteReconnectAfterSilentLinkLoss(t *testing.T) {
+	withRemoteMesh(t, func(m *remoteMesh) {
+		mac, _ := m.enrol()
+		links := interceptAgentLink(t, mac)
+		rt := fakeruntime.New()
+		agent := m.startAgent(mac, m.cfg.ModelDescriptor, rt)
+		original := m.waitReady(agent, "")
+		select {
+		case link := <-links:
+			link.dropReplies.Store(true)
+		case <-m.ctx.Done():
+			t.Fatal(m.ctx.Err())
+		}
+
+		select {
+		case <-links:
+		case <-time.After(16 * time.Second):
+			t.Fatal("Agent did not open a new connection after session expiry")
+		}
+		m.waitReady(agent, original)
+		resp, err := m.post(m.ctx, m.cfg.Model, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 || rt.Counters().Starts != 1 {
+			t.Fatalf("status %d after reconnect, counters %+v", resp.StatusCode, rt.Counters())
+		}
+	})
+}
+
+type agentLink struct {
+	net.Conn
+	dropReplies atomic.Bool
+}
+
+func (l *agentLink) Write(p []byte) (int, error) {
+	if l.dropReplies.Load() {
+		return len(p), nil
+	}
+	return l.Conn.Write(p)
+}
+
+// The proxy forwards TLS bytes without terminating TLS.
+func interceptAgentLink(t *testing.T, dir string) <-chan *agentLink {
 	t.Helper()
 	path := filepath.Join(dir, remote.AgentFile)
 	data, err := os.ReadFile(path)
@@ -387,15 +424,16 @@ func interceptAgentLink(t *testing.T, dir string) <-chan net.Conn {
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	links := make(chan net.Conn, 4)
+	links := make(chan *agentLink, 4)
 	ctx, cancel := context.WithCancel(t.Context())
 	var tasks sync.WaitGroup
 	tasks.Go(func() {
 		for {
-			down, err := listener.Accept()
+			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
+			down := &agentLink{Conn: conn}
 			up, err := net.DialTimeout("tcp", target, time.Second)
 			if err != nil {
 				down.Close()
@@ -421,6 +459,53 @@ func interceptAgentLink(t *testing.T, dir string) <-chan net.Conn {
 	})
 	t.Cleanup(func() { cancel(); listener.Close(); tasks.Wait() })
 	return links
+}
+
+func TestRemoteModelChangeRequiresVerifiedRuntime(t *testing.T) {
+	withRemoteMesh(t, func(m *remoteMesh) {
+		mac, _ := m.enrol()
+		models := config.ReleaseModels()
+		original, next := models[1].Model, models[0].Model
+		checkModel := func(id string, want int) {
+			t.Helper()
+			req, err := http.NewRequestWithContext(m.ctx, http.MethodGet, m.controller.APIBaseURL()+"/models/"+id, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+m.key)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != want {
+				t.Errorf("model %s returned HTTP %d, want %d", id, resp.StatusCode, want)
+			}
+		}
+		first := m.startAgent(mac, original, fakeruntime.New())
+		waitForReadyAgent(t, m.controller)
+		checkModel(original.ID, 200)
+		if err := first.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		rt := fakeruntime.New()
+		rt.StartError = mesh.ErrInvalidInput
+		failed := m.startAgent(mac, next, rt)
+		waitAgent(t, failed, func(s AgentStatus) bool {
+			return s.Membership.Registered && s.Report.GetRuntimeState() == meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY
+		})
+		checkModel(original.ID, 200)
+		checkModel(next.ID, 404)
+		if err := failed.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		replacement := m.startAgent(mac, next, fakeruntime.New())
+		m.waitReady(replacement, "")
+		checkModel(next.ID, 200)
+		checkModel(original.ID, 404)
+	})
 }
 
 func TestRemoteModelRoutingAndRestart(t *testing.T) {

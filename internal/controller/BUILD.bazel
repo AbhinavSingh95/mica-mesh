@@ -37,6 +37,7 @@ go_test(
     embed = [":controller"],
     deps = [
         "//internal/protocol",
+        "//internal/remote",
         "//internal/runtime",
         "//protocol/mesh/v1:mesh",
         "@org_golang_google_grpc//:grpc",

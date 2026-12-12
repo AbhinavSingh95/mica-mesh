@@ -44,7 +44,7 @@ The context of the pinned model is 2,048 tokens. This budget must hold all messa
 
 ### `GET /v1/models`
 
-In remote mode this endpoint lists the last assigned model of each enrolled Agent, with duplicates removed. Assignments survive disconnection and Controller restart. A Controller with no assignments lists its configured bootstrap model. Local and LAN modes list the configured model.
+In remote mode this endpoint lists each enrolled Agent's last verified model. It lists each model ID once. The Controller records a new assignment when a health probe confirms that the Agent has loaded the model. A failed start, a disconnection or a Controller restart preserves the previous assignment. A Controller with no assignments lists its configured bootstrap model. Local and LAN modes list the configured model.
 
 ```json
 {"object":"list","data":[{"id":"qwen2.5-0.5b-instruct-q4_k_m","object":"model","created":1765200000,"owned_by":"mica-mesh"}]}
@@ -440,3 +440,5 @@ Run `mica-mesh revoke /var/lib/mica-mesh ENROLMENT_ID` on Linux to withdraw an i
 ### Inspect private counts
 
 On the Controller, `mica-mesh usage /var/lib/mica-mesh` prints the period start, reservation count by model and peak simultaneous reservations. A cancelled request counts once if it acquired a slot. Counts contain only aggregates. To make a copy for sharing, redirect the output to a file you choose. The mesh does not send that file.
+
+If the Controller cannot save the counts, it fails the request before dispatch. It keeps the counts in memory and retries the save on the next reservation or during shutdown.

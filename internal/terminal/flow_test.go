@@ -129,6 +129,27 @@ func TestDiagnosisAfterFailedStartupStillReportsPortConflict(t *testing.T) {
 	})
 }
 
+func TestRemoteDiagnosisChecksOnlyRuntimePort(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	cfg := config.Default()
+	cfg.WorkerListen = listener.Addr().String()
+	cfg.RuntimePort = listener.Addr().(*net.TCPAddr).Port
+	e := testEffects()
+	e.diagnose = doctor.Run
+	layout := setup.Layout{ReleaseRoot: t.TempDir(), DataRoot: t.TempDir()}
+	h := startSession(t, Options{Config: cfg, Role: config.RoleWorker, Network: app.Remote, Layout: layout}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: diagnose})
+	s := h.await(t, func(s sessionSnapshot) bool { return strings.Contains(s.diagnosis, "configuration ·") })
+	if strings.Contains(s.diagnosis, "Agent port · failed") || !strings.Contains(s.diagnosis, "runtime port · failed") {
+		t.Errorf("wrong remote port checks: %s", s.diagnosis)
+	}
+}
+
 func TestLocalDiagnosisAcceptsEphemeralListeners(t *testing.T) {
 	for _, role := range []config.Role{config.RoleController, config.RoleWorker} {
 		cfg := config.Default()

@@ -188,10 +188,10 @@ func parse(args []string) (command, error) {
 			return c, err
 		}
 	}
-	if c.remoteDir != "" {
-		if c.local {
-			return c, errors.New("choose either --local or --remote DIR")
-		}
+	if c.remoteDir != "" && c.local {
+		return c, errors.New("choose either --local or --remote")
+	}
+	if c.name == "controller" && c.remoteDir != "" && !loaded.ControllerListenSet {
 		cfg.ControllerListen = "127.0.0.1:50051"
 	}
 	controllerTargetVisited := false

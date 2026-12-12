@@ -140,15 +140,19 @@ func (r *Registry) Heartbeat(workerID string, report *meshv1.WorkerReport, now t
 	if err := validateReport(report); err != nil {
 		return err
 	}
-	owned := proto.Clone(report).(*meshv1.WorkerReport)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	w, ok := r.workers[workerID]
 	if !ok || w.expired(now) {
 		return status.Error(codes.NotFound, "worker membership is unknown or expired; register again")
 	}
-	w.info.Report = owned
 	w.received = now
+	// A delayed probe can span several heartbeats on the remote link. Only
+	// new information can make its observation stale.
+	if proto.Equal(w.info.Report, report) {
+		return nil
+	}
+	w.info.Report = proto.Clone(report).(*meshv1.WorkerReport)
 	// Any observed activity or loss of runtime readiness invalidates cached idle
 	// proof. A later idle heartbeat does not confirm cleanup has finished.
 	if report.PauseReason != "" {
@@ -332,7 +336,7 @@ func (r *Registry) ApplyProbe(probe Probe, health *meshv1.HealthResponse, probeE
 		}
 		w.probeError = ""
 		w.probeState = probePending
-		if health.Report.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_READY {
+		if health.Report.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_READY && health.Report.PauseReason == "" {
 			w.probeState = probeIdle
 			if health.Report.Active || w.reservation != nil {
 				w.probeState = probeOccupied

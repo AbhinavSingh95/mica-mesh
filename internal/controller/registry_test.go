@@ -294,6 +294,38 @@ func TestHeartbeatRefreshDoesNotProbeOrLoseReservation(t *testing.T) {
 	state(t, r, receipt.Add(18*time.Second), meshv1.WorkerState_WORKER_STATE_STARTING)
 	state(t, r, receipt.Add(19*time.Second), meshv1.WorkerState_WORKER_STATE_UNAVAILABLE)
 }
+
+func TestUnchangedHeartbeatPreservesInFlightProbe(t *testing.T) {
+	r := newRegistry()
+	register(t, r, 1)
+	p, _ := r.ProbeTarget(id(1))
+	now := receipt.Add(2 * time.Second)
+	if err := r.Heartbeat(id(1), report(), now); err != nil {
+		t.Fatal(err)
+	}
+	state(t, r, now, meshv1.WorkerState_WORKER_STATE_STARTING)
+	if !r.ApplyProbe(p, &meshv1.HealthResponse{WorkerId: id(1), Report: report()}, nil) {
+		t.Fatal("identical heartbeat invalidated the idle probe")
+	}
+	reserve(t, r, 101, now)
+}
+
+func TestResumeRequiresFreshIdleProbe(t *testing.T) {
+	r := newRegistry()
+	register(t, r, 1)
+	paused := report()
+	paused.PauseReason = "Waiting for mains power"
+	probe(t, r, 1, paused)
+	state(t, r, receipt, meshv1.WorkerState_WORKER_STATE_PAUSED)
+	if err := r.Heartbeat(id(1), report(), receipt); err != nil {
+		t.Fatal(err)
+	}
+	_, err := r.Reserve(model().ID, id(101), receipt)
+	code(t, err, codes.Unavailable)
+	probe(t, r, 1, report())
+	reserve(t, r, 102, receipt)
+}
+
 func TestReregistrationPreservesOverdueCancellation(t *testing.T) {
 	r := newRegistry()
 	ready(t, r, 1)
