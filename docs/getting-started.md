@@ -57,6 +57,8 @@ Use the same release on every Mac. A Controller and an Agent work together only 
 
 Run each role in its own terminal. Either role can start first. An Agent waits for a Controller, and a Controller waits for Agents. The mesh has no request queue: when all Agents are busy, the mesh rejects a new request at once.
 
+If you already have an invitation, go to [Join a remote Controller](#join-a-remote-controller).
+
 ## First run on one Mac
 
 Use two terminal windows on the same Mac. The `--local` option makes both roles use loopback addresses (`127.0.0.1`) and skip LAN discovery.
@@ -137,6 +139,21 @@ mica-mesh run --controller-address 127.0.0.1:50051 "Name three colours."
 Stopping the Controller does not stop the Agent. The Agent keeps its runtime ready and joins again when a Controller returns. Stopping an Agent stops only its own runtime.
 
 The next time you open the Agent, its prepared files are still there. Press **S** to start serving. You do not need to run `/setup` again.
+
+## Join a remote Controller
+
+Use a build with remote support. The earlier `0.1.0-rc.15` package does not have these controls. The Controller runs on the owner's Linux server. You only need the Agent terminal on this Mac.
+
+1. Run `mica-mesh` and choose **Agent**. Press **R** to use a remote Controller. The Agent stays stopped while it checks for a saved credential.
+2. If you see **Join a Controller**, ask the owner for a fresh invitation file. Press **Enter**, drag the file into the terminal and press **Enter** again. You can also paste the file path. The invitation works once and expires after ten minutes.
+3. Press **M** to review the models and download sizes. Use **Up** or **Down** and **Enter** to choose. **Esc** keeps the current model. Choose a model your app will request.
+4. Press **Enter** to check the files. If the Agent asks for approval, review the source, size and destination. Press **Y** to prepare the files or **N** to go back.
+5. Press **S** and wait for **Serving**. Leave this terminal open. The Agent connects out to the Controller.
+6. Press **A** for **App setup**. In your app, select OpenAI-compatible Chat Completions and enter the **Base URL** and **Model ID**. Ask the owner for the private **API key**. Keep it separate from the invitation. Older credentials can lack the HTTPS port. In that case, ask the owner for the full base URL ending in `/v1`.
+
+Send a short prompt from your app. Check `/status` for the last request ID on this Mac. If several Agents serve the same model, another Agent can receive the request. See [Test a remote request](api.md#test-a-remote-request) for a command-line check.
+
+Use `/stop` to stop serving. Next time, choose **Agent**, press **R**, then **S** to reuse the saved credential and prepared files. To change Controller, use `/enrol` while stopped.
 
 ## Use two Macs on a LAN
 

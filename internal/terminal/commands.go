@@ -16,6 +16,7 @@ const (
 	homePanel panelKind = iota
 	helpPanel
 	statusPanel
+	apiPanel
 	agentsPanel
 	logsPanel
 	diagnosisPanel
@@ -28,13 +29,33 @@ type menuCommand struct{ name, description, unavailable string }
 // Commands route to the existing session actions. Views never start a second
 // status poller, runtime, or log owner.
 func (m *screen) commands() []menuCommand {
-	commands := []menuCommand{{"status", "Show role health and addresses", ""}, {"logs", "Read this process's recent logs", ""}, {"doctor", "Check local configuration and files", ""}, {"help", "Show commands and keyboard controls", ""}}
+	commands := []menuCommand{{"status", "Show role health and addresses", ""}}
+	if m.state.role == config.RoleController || m.state.network == app.Remote {
+		commands = append(commands, menuCommand{"api", "App setup and API key guidance", ""})
+	}
+	commands = append(commands,
+		menuCommand{"logs", "Read recent logs", ""},
+		menuCommand{"doctor", "Check local configuration and files", ""},
+		menuCommand{"help", "Show commands and keyboard controls", ""})
 	if m.state.role == config.RoleController {
 		commands = append(commands, menuCommand{"agents", "Show Agent names, health and details", ""}, menuCommand{"clear", "Clear completed test output", ""}, menuCommand{"cancel", "Cancel the current inference request", ""})
 	}
 	if m.state.role == config.RoleWorker {
-		commands = append([]menuCommand{{"setup", "Prepare model files with consent", ""}, {"start", "Start serving requests", ""}, {"profile", "Save optional hardware inventory", ""}, {"model", "Inspect model and file state", ""}}, commands...)
-		commands = append(commands, menuCommand{"power", "Toggle mains-only serving", ""}, menuCommand{"activity", "Toggle pause during Mac use", ""}, menuCommand{"enrol", "Join a remote Controller with an invitation file", ""}, menuCommand{"stop", "Stop the Agent; keep this workspace open", ""}, menuCommand{"cancel", "Cancel the current setup operation", ""}, menuCommand{"controller", "View or select the Controller address", ""}, menuCommand{"port", "Set the runtime port while stopped", ""})
+		if m.state.network == app.LAN {
+			commands = append(commands, menuCommand{"remote", "Use a remote Controller", ""})
+		}
+		commands = append(commands,
+			menuCommand{"model", "View or choose a model", ""},
+			menuCommand{"setup", "Check and prepare model files", ""},
+			menuCommand{"start", "Start serving requests", ""},
+			menuCommand{"stop", "Stop serving and keep this workspace", ""},
+			menuCommand{"enrol", "Join with an invitation file", ""},
+			menuCommand{"profile", "Save optional hardware inventory", ""},
+			menuCommand{"power", "Toggle mains-only serving", ""},
+			menuCommand{"activity", "Toggle pause during Mac use", ""},
+			menuCommand{"cancel", "Cancel the current operation", ""},
+			menuCommand{"controller", "View or select the Controller address", ""},
+			menuCommand{"port", "Set the runtime port while stopped", ""})
 	}
 	if m.state.role != 0 {
 		commands = append(commands, menuCommand{"retry", "Retry the operation that failed", ""})
@@ -57,13 +78,15 @@ func (m *screen) commands() []menuCommand {
 			} else if m.state.operationBusy {
 				c.unavailable = "Wait, or use /cancel."
 			}
-		case "setup", "start", "enrol", "port", "power", "activity":
+		case "setup", "start", "enrol", "remote", "port", "power", "activity":
 			if m.state.phase == running {
 				c.unavailable = "Use /stop first."
 			} else if m.state.operationBusy || m.state.phase == stopping {
 				c.unavailable = "Wait, or use /cancel."
 			} else if m.state.phase == awaitingConsent || m.state.phase == choosingNetwork {
 				c.unavailable = "Finish the choice, or use /cancel."
+			} else if c.name == "start" && m.state.needsEnrolment() {
+				c.unavailable = "Use /enrol first, or /doctor to check again."
 			}
 		case "stop":
 			if m.state.phase == idle && !m.state.operationBusy {
@@ -134,12 +157,20 @@ func (m *screen) activateCommand(name string) {
 	case "enrol":
 		m.editing, m.input = true, enrolAgent
 		m.prompt.Reset()
+	case "remote":
+		m.send(action{kind: useRemoteNetwork})
 	case "profile":
 		m.openPanel(profilePanel)
 		if m.state.phase != running {
 			m.send(action{kind: profileMachine})
 		}
 	case "model":
+		m.modelIndex = 0
+		for i, model := range config.ReleaseModels() {
+			if model.ID == m.state.cfg.Model {
+				m.modelIndex = i
+			}
+		}
 		m.openPanel(modelPanel)
 	case "setup":
 		m.send(action{kind: prepareModel})
@@ -151,6 +182,8 @@ func (m *screen) activateCommand(name string) {
 		m.openPanel(helpPanel)
 	case "status":
 		m.openPanel(statusPanel)
+	case "api":
+		m.openPanel(apiPanel)
 	case "agents":
 		m.openPanel(agentsPanel)
 	case "logs":
@@ -194,6 +227,30 @@ func (m *screen) activateCommand(name string) {
 		m.editing, m.input = true, changePort
 		m.prompt.Reset()
 	}
+}
+
+func (m *screen) modelKey(key string) {
+	models := config.ReleaseModels()
+	switch key {
+	case "up":
+		m.modelIndex = max(0, m.modelIndex-1)
+	case "down":
+		m.modelIndex = min(len(models)-1, m.modelIndex+1)
+	case "tab":
+		m.modelIndex = (m.modelIndex + 1) % len(models)
+	case "1", "2", "enter":
+		if key != "enter" {
+			m.modelIndex = int(key[0] - '1')
+		}
+		id := models[m.modelIndex].ID
+		if id == m.state.cfg.Model || m.send(action{kind: selectModel, value: id}) {
+			m.openPanel(homePanel)
+		}
+		return
+	default:
+		return
+	}
+	m.scroll = 0
 }
 
 func (m *screen) menuKey(v tea.KeyPressMsg) {

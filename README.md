@@ -49,7 +49,9 @@ A maintainer provides the package. Install it, then open a new terminal.
 3. In the Agent workspace, press **Enter** to check the model files. Review the download and press **Y** to prepare them. Then press **S** to start serving.
 4. When the Controller shows **1 ready**, type a prompt and press **Enter**. The answer streams in the Controller terminal.
 
-Keep both terminals open while you work. [Getting started](docs/getting-started.md) explains each step, the LAN setup for two Macs, and where Mica Mesh keeps its files.
+Keep both terminals open while you work. Type `/api` in the Controller to see the settings for your app.
+
+Already have a remote Controller? In a build with remote support, run `mica-mesh`, choose **Agent** and press **R**. See [Join a remote Controller](docs/getting-started.md#join-a-remote-controller) for the invitation and app setup steps.
 
 ## Call the API
 

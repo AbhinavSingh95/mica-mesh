@@ -148,6 +148,48 @@ func TestStoppedAgentIgnoresOldDiscoveryChoices(t *testing.T) {
 	}
 }
 
+func TestModelChoiceIsExplicit(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.modelPrepared = true
+	typeKeys(m, "m")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	typeKeys(m, "M")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.controls.actions) != 0 || !m.state.modelPrepared || m.panelKind != homePanel {
+		t.Fatal("preview, cancel or choosing the same model changed the workspace")
+	}
+	typeKeys(m, "m")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireAction(t, m, action{kind: selectModel, value: config.ReleaseModels()[1].ID})
+	m.state.manualModel = true
+	typeKeys(m, "m2")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.controls.actions) != 0 || !strings.Contains(m.View().Content, "--model-path") {
+		t.Fatal("manual models must remain read-only")
+	}
+}
+
+func TestRemoteShortcutAndInvitationInput(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	typeKeys(m, "r")
+	requireAction(t, m, action{kind: useRemoteNetwork})
+	typeKeys(m, "/remote")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireAction(t, m, action{kind: useRemoteNetwork})
+	m.activateCommand("enrol")
+	m.Update(tea.PasteMsg{Content: "https://example.org:8443#private-token"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.editing || m.prompt.Value() != "" || strings.Contains(m.View().Content, "private-token") || len(m.controls.actions) != 0 {
+		t.Fatal("invitation editor echoed a link or submitted an invalid path")
+	}
+	const path = "~/Downloads/Agent invite"
+	m.Update(tea.PasteMsg{Content: path})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireAction(t, m, action{kind: enrolAgent, value: path})
+}
+
 func TestCommandNameTakesPriorityOverDescription(t *testing.T) {
 	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
 	for _, query := range []string{"model", "mod", "start", "sta", "stop"} {

@@ -57,7 +57,13 @@ func (m *screen) View() tea.View {
 	case m.panelKind == profilePanel:
 		body = m.panel(m.profileView(), m.panelControls(), budget)
 	case m.panelKind == modelPanel:
-		body = m.panel(m.modelView(), m.panelControls(), budget)
+		controls := m.panelControls()
+		if m.canSelectModel() {
+			controls = "↑/↓ Select · Enter Choose · Esc Back · PgUp/PgDn Details"
+		}
+		body = m.panel(m.modelView(), controls, budget)
+	case m.panelKind == apiPanel:
+		body = m.panel(m.apiView(), m.panelControls(), budget)
 	case m.panelKind == statusPanel:
 		body = m.panel(m.statusView(), m.panelControls(), budget)
 	case m.panelKind == agentsPanel:
@@ -68,16 +74,28 @@ func (m *screen) View() tea.View {
 		label, editor := "Controller address", m.prompt
 		editor.Placeholder = "HOST:PORT, for example 192.168.1.20:50051"
 		if m.input == enrolAgent {
-			label, editor.Placeholder = "Agent invitation file · Drag it here or paste its path", "~/Downloads/invitation"
+			label, editor.Placeholder = "Agent invitation file", "~/Downloads/invitation"
 			if m.state.enrolment.info.Address != "" {
-				label += "\nA successful enrolment replaces the credential for " + cleanText(m.state.enrolment.info.Address)
+				label += "\nReplaces access to " + cleanText(m.state.enrolment.info.Address) + " on success."
+			} else {
+				label += "\nDrag the file here or paste its path."
+				if m.roomy() {
+					label += "\nThe owner issues this file with mica-mesh invite. It works once for 10 minutes."
+				}
 			}
 		}
 		if m.input == changePort {
 			label, editor.Placeholder = "Runtime port", "1–65535"
 		}
 		body, cursor = m.editorView(label, editor)
-		body += "\n" + m.controlsView("Enter Apply · Esc Back")
+		if m.notice != "" {
+			body += "\n" + m.wrap(m.styles.waiting.Render(cleanText(m.notice)))
+		}
+		controls := "Enter Apply · Esc Back"
+		if m.input == enrolAgent {
+			controls = "Enter Enrol · Esc Back"
+		}
+		body += "\n" + m.controlsView(controls)
 	case m.state.phase == picking:
 		body = m.pickerView(budget)
 	case m.state.phase == choosingNetwork:
@@ -214,10 +232,10 @@ func (m *screen) editorView(label string, editor textarea.Model) (string, *tea.C
 }
 
 func (m *screen) pickerView(budget int) string {
-	text := m.brandView() + m.styles.accent.Bold(true).Render("Choose a role") + "\nOne role per terminal.\n"
-	for i, choice := range []struct{ name, description string }{
-		{"Controller", "Connect Agents and test inference."},
-		{"Agent", "Prepare the model and serve requests."},
+	text := m.brandView() + m.styles.accent.Bold(true).Render("Choose a role") + m.styles.muted.Render(" · One per terminal")
+	for i, choice := range []struct{ name, description, short string }{
+		{"Controller", "Send app requests to available Agents.", "Route requests"},
+		{"Agent", "Run a model on this Mac for a Controller.", "Run a model"},
 	} {
 		prefix := "  "
 		style := m.styles.muted
@@ -226,9 +244,24 @@ func (m *screen) pickerView(budget int) string {
 		}
 		line := style.Bold(true).Render(prefix + choice.name)
 		if m.roomy() {
-			line = m.card(line + "\n  " + choice.description)
+			card := m.styles.border
+			if i == m.selection {
+				card = card.BorderForeground(m.styles.accent.GetForeground())
+			}
+			line = card.Width(m.contentWidth()).Padding(0, 1).Render(line + "\n  " + choice.description)
+		} else {
+			line += m.styles.muted.Render("  ·  " + choice.short)
 		}
 		text += "\n" + line
+	}
+	if m.state.notice != "" {
+		text += "\n" + m.styles.failure.Render(cleanText(m.state.notice))
+	} else if m.state.network == app.LAN {
+		hint := "Remote? Choose Agent, then press R."
+		if m.roomy() {
+			hint = "\nRemote Controller? Choose Agent, then press R."
+		}
+		text += "\n" + m.styles.muted.Render(hint)
 	}
 	return m.panel(text, "↑/↓ Select · Enter Open · F1 Help · Ctrl-C or q Exit", budget)
 }
@@ -244,6 +277,8 @@ func (m *screen) phaseLabel() string {
 		return "Stopped"
 	case enrolling:
 		return "Enrolling"
+	case checkingRemote:
+		return "Checking credential"
 	case profiling:
 		return "Profiling"
 	case checking:
@@ -289,7 +324,7 @@ func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea
 	if len(m.records) == 0 && !m.requestBusy() && m.roomy() && m.height >= 28 {
 		header = m.brandView() + header
 	}
-	header += "\n" + m.styles.muted.Render("Each prompt is a new request.")
+	header += "\n" + m.styles.muted.Render(spread("Each prompt is a new request.", "/api App setup", m.contentWidth()))
 	if notice := m.cleanupNotice(); notice != "" {
 		header = m.styles.waiting.Render("Cleanup unconfirmed · /help") + "\n" + header
 	}
@@ -409,6 +444,9 @@ func (m *screen) controllerView(budget int) (string, *tea.Cursor) {
 		}
 		body := m.section("Waiting for an Agent") + "\n" + where + "\n" + m.styles.accent.Render(m.peerCommand()) +
 			"\nUse /setup, then /start. Leave both terminals open."
+		if m.roomy() {
+			body += "\n\nUse /api to connect an app."
+		}
 		if m.state.discoveryProblem != "" {
 			body += "\n\n" + m.styles.failure.Render(cleanText(m.state.discoveryProblem))
 		}
@@ -509,7 +547,7 @@ func (m *screen) agentStatusView() string {
 // The card shows a runtime from /start until it stops.
 func (m *screen) agentStopped() bool {
 	switch m.state.phase {
-	case idle, enrolling, profiling, checking, preparing, failed:
+	case idle, enrolling, checkingRemote, profiling, checking, preparing, failed:
 		return true
 	}
 	return false
@@ -517,70 +555,119 @@ func (m *screen) agentStopped() bool {
 
 func (m *screen) agentView(budget int) string {
 	if m.agentStopped() {
-		out := m.brandView() + m.styles.accent.Bold(true).Render("Agent workspace")
-		profile := "Not saved"
-		if !m.state.profile.CapturedAt.IsZero() {
-			profile = "Saved " + m.state.profile.CapturedAt.Local().Format("02 Jan 15:04")
-		}
-		model := "Not checked"
-		if m.state.modelPrepared {
-			model = "Prepared"
-		}
-		gap := "\n"
-		if m.roomy() {
-			gap = "\n\n"
-		}
-		var next string
-		notice := m.state.notice
-		switch {
-		case m.state.phase == failed:
-			// The failure and its recovery take the place of the next step.
-			head, rest, _ := strings.Cut(notice, "\n")
-			next, notice = m.styles.failure.Render("✗ "+cleanText(head)), ""
-			if rest != "" {
-				next += "\n" + cleanText(rest)
-			}
-		case m.state.phase == profiling:
-			next = m.styles.accent.Render(m.activity() + " Collecting hardware information…")
-		case m.state.phase == enrolling:
-			next = m.styles.accent.Render(m.activity() + " Enrolling with the Controller…")
-		case m.state.phase == preparing:
-			next = m.preparationView()
-		case m.state.phase == checking || m.state.operationBusy:
-			next = m.styles.accent.Render(m.activity() + " Checking local files…")
-		case m.state.needsEnrolment():
-			next = m.styles.accent.Render("Enter Join a Controller (/enrol)") + "\n" + cleanText(m.state.enrolment.problem)
-		case m.state.modelPrepared:
-			next = m.styles.accent.Render("S Start serving (/start)")
-		default:
-			next = m.styles.accent.Render("Enter Prepare files (/setup)") + "\n" + m.styles.muted.Render("S Start serving (/start)")
-		}
-		out += gap + next
-		if notice != "" {
-			out += "\n" + cleanText(notice)
-		}
-		if address := m.state.enrolment.info.Address; address != "" {
-			out += gap + m.styles.muted.Render("Saved Controller · "+cleanText(address))
-		}
-		out += gap + m.detailGroup("", [][2]string{{"Runtime", "Stopped"}, {"Model", m.agentModel() + " · " + model}, {"Profile", profile}})
-		out += "\n" + m.styles.muted.Render("Use /profile for optional inventory.")
-		if m.state.profileNotice != "" {
-			out += "\n" + cleanText(m.state.profileNotice)
-		}
-		if m.notice != "" {
-			out += "\n" + cleanText(m.notice)
-		}
-		footer := "/ Commands · Ctrl-C Exit"
-		if m.state.operationBusy {
-			footer = "/cancel Cancel · / Commands · Ctrl-C Cancel"
-		} else if m.state.phase == failed {
-			footer = "/retry · /doctor · /roles · " + footer
-		}
-		if lipgloss.Height(m.wrap(out))+lipgloss.Height(m.controlsView(footer)) > budget {
-			footer = "PgUp/PgDn Details · " + footer
-		}
-		return m.panel(out, footer, budget)
+		return m.workspaceView(budget)
 	}
+	return m.liveAgentView(budget)
+}
+
+func (m *screen) workspaceView(budget int) string {
+	title := m.styles.accent.Bold(true).Render("Agent workspace")
+	idleNow := m.state.phase == idle && !m.state.operationBusy
+	if idleNow {
+		var hint string
+		switch m.state.network {
+		case app.LAN:
+			hint = "R Remote"
+			if m.roomy() {
+				hint = "R Use a remote Controller"
+			}
+		case app.Remote:
+			hint = "F3 Roles"
+			if !m.state.needsEnrolment() {
+				hint = "A App setup"
+			}
+		}
+		if hint != "" {
+			title = spread(title, m.styles.accent.Render(hint), m.contentWidth())
+		}
+	}
+	out := title
+	profile := "Not saved"
+	if !m.state.profile.CapturedAt.IsZero() {
+		profile = "Saved " + m.state.profile.CapturedAt.Local().Format("02 Jan 15:04")
+	}
+	model := "Not checked"
+	if m.state.modelPrepared {
+		model = "Prepared"
+	}
+	gap := "\n"
+	if m.roomy() {
+		gap = "\n\n"
+	}
+	var next string
+	notice := m.state.notice
+	switch {
+	case m.state.phase == failed:
+		// The failure and its recovery take the place of the next step.
+		head, rest, _ := strings.Cut(notice, "\n")
+		next, notice = m.styles.failure.Render("✗ "+cleanText(head)), ""
+		if rest != "" {
+			next += "\n" + cleanText(rest)
+		}
+	case m.state.phase == profiling:
+		next = m.styles.accent.Render(m.activity() + " Collecting hardware information…")
+	case m.state.phase == enrolling:
+		next = m.styles.accent.Render(m.activity() + " Enrolling with the Controller…")
+	case m.state.phase == checkingRemote:
+		next = m.styles.accent.Render(m.activity() + " Checking saved credential…")
+	case m.state.phase == preparing:
+		next = m.preparationView()
+	case m.state.phase == checking || m.state.operationBusy:
+		next = m.styles.accent.Render(m.activity() + " Checking local files…")
+	case m.state.needsEnrolment():
+		next = m.styles.accent.Bold(true).Render("Enter Join a Controller (/enrol)") + "\n" + cleanText(m.state.enrolment.problem)
+	case m.state.modelPrepared:
+		next = m.styles.accent.Bold(true).Render("S Start serving (/start)")
+	default:
+		next = m.styles.accent.Bold(true).Render("Enter Prepare files (/setup)") + "\n" + m.styles.muted.Render("S Start serving (/start)")
+		if m.roomy() {
+			next += m.styles.muted.Render("  ·  If files are ready")
+		}
+	}
+	out += gap + next
+	if notice != "" {
+		out += "\n" + cleanText(notice)
+	}
+	if address := m.state.enrolment.info.Address; address != "" {
+		out += gap + m.styles.muted.Render("Saved Controller · "+cleanText(address))
+	}
+	if m.notice != "" {
+		out += "\n" + m.styles.waiting.Render(cleanText(m.notice))
+	}
+	if m.roomy() {
+		out += gap + m.detailGroup("", [][2]string{{"Runtime", "Stopped"}, {"Model", m.agentModel()}, {"Files", model}, {"Profile", profile}})
+	} else {
+		out += gap + m.styles.muted.Render("Stopped · "+cleanText(m.agentModel()))
+		out += "\n" + m.styles.muted.Render("Files · "+model)
+	}
+	if idleNow && m.roomy() {
+		out += "\n\n" + m.styles.muted.Render("/power Mains only "+onOff(m.state.cfg.MainsOnly)+" · /activity Pause during use "+onOff(m.state.cfg.PauseOnUse))
+		out += "\n" + m.styles.muted.Render("Use /profile for optional inventory.")
+	}
+	if m.state.profileNotice != "" {
+		out += "\n" + cleanText(m.state.profileNotice)
+	}
+	footer := "/ Commands · Ctrl-C Exit"
+	if m.state.operationBusy {
+		footer = "/cancel Cancel · / Commands · Ctrl-C Cancel"
+	} else if m.state.phase == failed {
+		footer = "/retry · /doctor · /roles · " + footer
+	} else {
+		footer = "M Model · " + footer
+		if m.roomy() {
+			footer += " · F2 Doctor · F3 Roles"
+		}
+	}
+	rows := lipgloss.Height(m.wrap(out)) + lipgloss.Height(m.controlsView(footer))
+	if rows > budget {
+		footer = "PgUp/PgDn Details · " + footer
+	} else if brand := m.brandView(); rows+strings.Count(brand, "\n") <= budget {
+		out = brand + out
+	}
+	return m.panel(out, footer, budget)
+}
+
+func (m *screen) liveAgentView(budget int) string {
 	name := ""
 	if m.state.agent.WorkerID != "" {
 		name = m.styles.accent.Bold(true).Render(agentName(m.state.agent.WorkerID))
@@ -632,6 +719,9 @@ func (m *screen) agentView(budget int) string {
 		}
 	}
 	if m.state.phase == running {
+		if m.state.network == app.Remote {
+			footer = "A App setup · " + footer
+		}
 		switch {
 		case m.state.agent.Membership.Registered && m.roomy():
 			out += "\n\n" + m.styles.muted.Render("Leave this terminal open. Use /status for details or /stop to stop serving.")

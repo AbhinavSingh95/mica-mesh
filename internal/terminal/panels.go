@@ -68,17 +68,19 @@ func (m *screen) helpView() string {
 	if m.state.role == config.RoleWorker {
 		text = m.section("Help") + "\n\nAgent opens stopped. Type / to find a command.\n"
 		if m.state.network == app.Remote {
-			text += "Use /enrol with a one-time invitation file from the owner.\nA saved credential is reused on the next remote start.\n/status shows the session, API details and last request ID.\n"
+			text += "Use /enrol once with an invitation file from the owner.\nPress A for app settings. Use /status for the last request ID.\n"
+		} else if m.state.network == app.LAN {
+			text += "Press R to use a saved remote Controller or join with an invitation.\n"
 		}
-		text += "Use /setup to check the model files. Press S for /start to serve.\n/stop keeps your files. /profile saves optional hardware information.\n"
+		text += "Press M to inspect the model. Use /setup to prepare the files.\nPress S to start serving. /stop keeps your files.\n/profile saves optional hardware information.\n"
 	}
 	text += "\n" + m.section("Commands")
 	for _, c := range m.commands() {
 		text += "\n" + m.styles.accent.Render(fmt.Sprintf("/%-11s", c.name)) + " " + c.description
 	}
-	keys := [][2]string{{"Enter", "Send or select"}, {"Ctrl-J", "New line"}, {"Ctrl-C", "Cancel active work. In a running role, press twice to exit."}, {"PgUp/PgDn", "Scroll history or details"}, {"F1", "Help"}, {"F2", "Doctor"}, {"F3", "Roles"}, {"F5", "Retry"}}
+	keys := [][2]string{{"Ctrl-C", "Cancel active work. In a running role, press twice to exit."}, {"PgUp/PgDn", "Scroll history or details"}, {"F1", "Help"}, {"F2", "Doctor"}, {"F3", "Roles"}, {"F5", "Retry"}}
 	if m.state.role == config.RoleController {
-		keys = append(keys[:2:2], append([][2]string{{"Shift-Enter", "New line, where the terminal supports it"}, {"↑/↓", "Recall an earlier prompt"}, {"Esc", "Cancel the running answer"}}, keys[2:]...)...)
+		keys = append([][2]string{{"Enter", "Send or select"}, {"Ctrl-J", "New line"}, {"Shift-Enter", "New line, where the terminal supports it"}, {"↑/↓", "Recall an earlier prompt"}, {"Esc", "Cancel the running answer"}}, keys...)
 	}
 	if m.state.role == config.RoleWorker {
 		keys = append(keys, [2]string{"F4", "Controller address"}, [2]string{"F6", "Runtime port"})
@@ -120,6 +122,42 @@ func (m *screen) statusView() string {
 	}
 	if m.state.notice != "" {
 		out += "\n\n" + cleanText(m.state.notice)
+	}
+	return out
+}
+
+// Show only the Controller's application endpoint. The Agent session and
+// loopback runtime ports cannot accept application requests.
+func (m *screen) apiView() string {
+	base := m.state.apiBaseURL
+	key := "No key required. If the app requires one, enter local."
+	remote := m.state.network == app.Remote
+	if remote {
+		base = m.state.enrolment.info.APIBaseURL
+		key = "Ask the Controller owner for the API key. Enter it only in your app."
+		if m.state.enrolment.info.Address == "" {
+			return m.section("App setup") + "\n\nUse /enrol to join a remote Controller first.\nAsk the owner for an invitation file."
+		}
+		if base == "" {
+			base = "Ask the owner for the HTTPS base URL ending in /v1."
+		}
+	} else if base == "" {
+		return m.section("App setup") + "\n\nStart the Controller to see its application URL."
+	}
+	out := m.section("App setup") + "\nUse OpenAI-compatible Chat Completions."
+	for _, field := range [][2]string{{"Base URL", base}, {"Model ID", m.state.cfg.Model}, {"API key", key}} {
+		out += "\n\n" + m.styles.accent.Bold(true).Render(field[0]) + "\n" + cleanText(field[1])
+	}
+	if remote {
+		out += "\nThe invitation file is for Agent enrolment only."
+	}
+	out += "\n\n" + m.section("Test the connection")
+	if remote && m.state.phase != running {
+		out += "\nUse /start to serve on this Mac."
+	}
+	out += "\nSend a short message in your app. Check /status on the serving Agent."
+	if remote && m.state.agent.Requests.LastID != "" {
+		out += "\nLast request ID on this Mac\n" + cleanText(m.state.agent.Requests.LastID)
 	}
 	return out
 }
@@ -310,20 +348,38 @@ func (m *screen) profileView() string {
 func (m *screen) modelView() string {
 	state := "Not checked in this session"
 	if m.state.modelPrepared {
-		state = "Prepared files; runtime readiness is checked at /start"
+		state = "Prepared. Runtime readiness is checked at /start."
 	}
-	out := m.section("Model") + "\n\n" + m.detailGroup("Current model", [][2]string{{"Model", m.state.cfg.Model}, {"State", state}, {"Context tokens", fmt.Sprint(m.state.cfg.ModelDescriptor.ContextTokens)}})
+	out := m.section("Model")
+	if m.canSelectModel() {
+		out += "  Choose before setup"
+		for i, entry := range config.ReleaseModels() {
+			label := fmt.Sprintf("%d  %s · %.0f MB", i+1, entry.Name, float64(entry.Size)/1e6)
+			if entry.ID == m.state.cfg.Model {
+				label += "  ✓"
+			}
+			if m.modelIndex == i {
+				out += "\n" + m.styles.selected.Bold(true).Render("› "+label)
+			} else {
+				out += "\n  " + label
+			}
+			if m.roomy() {
+				out += "\n     " + m.styles.muted.Render(entry.ID)
+			}
+		}
+		out += "\n" + m.styles.muted.Render("✓ Current model · Choose one, then use /setup.")
+	}
+	out += "\n\n" + m.detailGroup("Current model", [][2]string{{"Model ID", m.state.cfg.Model}, {"Files", state}, {"Context tokens", fmt.Sprint(m.state.cfg.ModelDescriptor.ContextTokens)}})
 	if m.state.cfg.ModelPath != "" {
 		out += "\n\n" + m.detailGroup("Local files", [][2]string{{"Model path", m.state.cfg.ModelPath}, {"Runtime", m.state.cfg.RuntimeBinary}})
 	}
-	out += "\n\n/setup  Prepare and verify model files.\n/start  Start the Agent with prepared files."
 	if m.state.manualModel {
 		out += "\nRestart without --model-path to select a managed model."
-	} else if m.canSelectModel() {
-		for i, entry := range config.ReleaseModels() {
-			out += fmt.Sprintf("\n%d  %s · %.0f MB", i+1, entry.ID, float64(entry.Size)/1e6)
-		}
-		out += "\nPress the model number to select it before setup."
+	} else if m.state.phase == running {
+		out += "\nUse /stop before changing the model."
+	}
+	if m.state.phase == idle {
+		out += "\n\n/setup  Prepare and verify model files.\n/start  Start the Agent with prepared files."
 	}
 	return out
 }

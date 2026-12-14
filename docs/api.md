@@ -28,7 +28,7 @@ mica-mesh controller --http-listen 192.168.1.20:8081
 
 The `--local` flag forces a loopback address. If the port is in use, the Controller does not start, and the error tells you to choose another `--http-listen` port.
 
-The Controller shows the base URL in its `/status` view and in its log line `application API listening`. If you listen on all interfaces (for example `0.0.0.0:8081`), the displayed URL uses `127.0.0.1`. Applications on other Macs must use the LAN address of the Controller Mac.
+Use `/api` in the Controller to see the app settings. The base URL also appears in `/status` and the log line `application API listening`. If you listen on all interfaces (for example `0.0.0.0:8081`), the displayed URL uses `127.0.0.1`. Applications on other Macs must use the LAN address of the Controller Mac.
 
 Local and LAN listeners use plain HTTP. Keep those listeners on trusted interfaces. For an internet-facing deployment, use the [remote Controller](#remote-controller).
 
@@ -439,7 +439,7 @@ Run `mica-mesh revoke /var/lib/mica-mesh ENROLMENT_ID` on Linux to withdraw an i
 
 ### Test a remote request
 
-Open `/status` on the Agent. Copy **Application API** and **Model ID**. The **Outbound session** address is for the Agent. If an older enrolment lacks the HTTPS port, get the base URL from the owner. The **Enrolment ID** is the value for `revoke`. The **Agent ID** changes each time the Agent starts.
+Press **A** or open `/api` on the remote Agent. Copy **Base URL** and **Model ID** into your app. If an older enrolment lacks the HTTPS port, get the base URL from the owner. In `/status`, the **Outbound session** address is for the Agent. The **Enrolment ID** is the value for `revoke`. The **Agent ID** changes each time the Agent starts.
 
 The API key is the private value printed once by `mica-mesh owner-key` on the Controller. Each holder can use the full inference API. Keep it separate from the Agent invitation. For this example, save the key alone on one line in a private file on the client. Set `KEY_FILE` to that file and change the example URL and model ID. The command passes the key through standard input.
 

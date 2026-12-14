@@ -424,16 +424,21 @@ func invitationPath(input string) string {
 }
 
 func (s *session) completeOperation(r operationResult) {
-	if r.kind == enrolling {
+	if r.kind == enrolling || r.kind == checkingRemote {
 		s.state.phase = idle
 		if r.err != nil {
-			s.state.notice = "Enrolment failed: " + cleanText(r.err.Error()) + ". Use /enrol to retry."
+			s.state.notice = cleanText(r.err.Error())
+			if r.kind == enrolling {
+				s.state.notice = "Enrolment failed: " + s.state.notice + ". Use /enrol to retry."
+			}
 		} else {
 			s.options = r.options
 			s.options.Network, s.state.network = app.Remote, app.Remote
 			s.state.canChooseLocal = false
 			s.state.enrolment = r.enrolment
-			s.state.notice = "Credential saved. Next time, open mica-mesh agent --remote."
+			if r.kind == enrolling {
+				s.state.notice = "Credential saved. Next time, choose Agent and press R."
+			}
 		}
 		s.publish()
 		return
@@ -455,7 +460,7 @@ func (s *session) completeOperation(r operationResult) {
 		s.state.profile, s.state.profilePath = r.profile, r.profilePath
 		s.state.profileNotice = "Hardware profile saved."
 		s.state.phase = idle
-		s.state.notice = "Use /setup to prepare the model, or /start to start Agent."
+		s.state.notice = ""
 		s.publish()
 		return
 	}
@@ -488,7 +493,7 @@ func (s *session) completeOperation(r operationResult) {
 				s.state.phase = awaitingConsent
 			} else {
 				s.state.phase = idle
-				s.state.notice = "Model files are prepared. Use /start to start Agent."
+				s.state.notice = "Model files are prepared."
 			}
 		} else if r.needsConsent {
 			// Missing files are a normal first step, not a runtime failure.
@@ -506,7 +511,7 @@ func (s *session) completeOperation(r operationResult) {
 		s.state.cfg = r.options.Config
 		s.state.modelPrepared = true
 		s.state.phase = idle
-		s.state.notice = "Model files are prepared. Use /start to start Agent."
+		s.state.notice = "Model files are prepared."
 	case starting:
 		s.process = r.process
 		s.state.endpoint = r.process.endpoint
@@ -612,7 +617,7 @@ func (s *session) cancelAgent(ctx context.Context) error {
 	s.choiceMu.Lock()
 	s.choice = ""
 	s.choiceMu.Unlock()
-	s.state.notice = "Agent is stopped. Use /profile, /setup, or /start."
+	s.state.notice = "Agent is stopped."
 	if err != nil {
 		s.state.notice = "Agent stopped with an error: " + cleanText(err.Error()) + ". Use /doctor."
 	}
@@ -716,12 +721,14 @@ func (s *session) fail(err error) {
 	s.publish()
 }
 func (s *session) handle(ctx context.Context, a action) error {
-	if s.operation != nil && (a.kind == consent || a.kind == acceptNetwork || a.kind == useLocalNetwork || a.kind == chooseInterface) {
-		s.state.notice = "An operation is in progress. Use /cancel, or wait for it to finish."
-		s.publish()
-		return nil
+	var blocked bool
+	switch a.kind {
+	case consent, acceptNetwork, useLocalNetwork, chooseInterface:
+		blocked = s.operation != nil
+	case toggleMains, toggleActivity, selectModel, useRemoteNetwork, enrolAgent, profileMachine, prepareModel, startAgent, changePort, changeAddress, retry:
+		blocked = s.state.role == config.RoleWorker && (s.operation != nil || s.state.phase == awaitingConsent || s.state.phase == choosingNetwork)
 	}
-	if s.state.role == config.RoleWorker && (a.kind == toggleMains || a.kind == toggleActivity || a.kind == selectModel || a.kind == enrolAgent || a.kind == profileMachine || a.kind == prepareModel || a.kind == startAgent || a.kind == changePort || a.kind == changeAddress || a.kind == retry) && (s.operation != nil || s.state.phase == awaitingConsent || s.state.phase == choosingNetwork) {
+	if blocked {
 		s.state.notice = "An operation is in progress. Use /cancel, or wait for it to finish."
 		s.publish()
 		return nil
@@ -754,22 +761,29 @@ func (s *session) handle(ctx context.Context, a action) error {
 		}
 		s.state.cfg = s.options.Config
 		s.publish()
-	case enrolAgent:
+	case useRemoteNetwork, enrolAgent:
 		if s.state.role != config.RoleWorker || s.process != nil {
 			return nil
 		}
-		s.operationAction = enrolAgent
-		s.state.phase = enrolling
+		kind := enrolling
+		if a.kind == useRemoteNetwork {
+			if s.state.network != app.LAN {
+				return nil
+			}
+			kind = checkingRemote
+		}
+		s.operationAction = a.kind
+		s.state.phase = kind
 		s.state.notice = ""
 		s.operation = make(chan operationResult, 1)
 		out, parent, o := s.operation, s.roleCtx, s.options
 		go func() {
 			dir, err := o.Layout.ManagedDataRoot()
-			if err == nil {
+			if err == nil && kind == enrolling {
 				err = remote.EnrolFile(parent, invitationPath(a.value), dir)
 			}
 			o.RemoteDir = dir
-			r := operationResult{kind: enrolling, options: o, err: err}
+			r := operationResult{kind: kind, options: o, err: err}
 			if err == nil {
 				r.enrolment = checkEnrolment(dir)
 			}

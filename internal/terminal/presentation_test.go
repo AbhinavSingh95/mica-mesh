@@ -19,6 +19,57 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func TestRemoteRouteVisibleFromPicker(t *testing.T) {
+	for _, size := range []tea.WindowSizeMsg{{Width: 40, Height: 12}, {Width: 60, Height: 24}, {Width: 80, Height: 24}} {
+		m := newScreen(Options{Config: config.Default()})
+		m.Update(size)
+		text := ansi.Strip(m.View().Content)
+		if !strings.Contains(text, "Controller") || !strings.Contains(text, "Choose Agent, then press R.") || !strings.Contains(text, "Enter Open") {
+			t.Errorf("missing role guidance:\n%s", text)
+		}
+		m.state.role, m.state.phase = config.RoleWorker, idle
+		text = ansi.Strip(m.View().Content)
+		for _, hint := range []string{"R ", "M Model", "Enter Prepare files", "S Start serving"} {
+			if !strings.Contains(text, hint) {
+				t.Errorf("missing %q:\n%s", hint, text)
+			}
+		}
+	}
+}
+
+func TestAppSetupShowsOnlyApplicationEndpoint(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Remote})
+	typeKeys(m, "a")
+	if !strings.Contains(m.View().Content, "/enrol") {
+		t.Fatal("missing invitation guidance")
+	}
+	info := &m.state.enrolment.info
+	info.Address = "mesh.example.org:5443"
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "Ask the owner") || strings.Contains(text, "https://") {
+		t.Fatalf("older credentials require the owner to supply the HTTPS address: %s", text)
+	}
+	info.APIBaseURL = "https://mesh.example.org:9443/v1"
+	m.state.agent.Requests.LastID = "last-request-id"
+	text := ansi.Strip(m.View().Content)
+	for _, want := range []string{info.APIBaseURL, m.state.cfg.Model, "API key", "invitation file", m.state.agent.Requests.LastID} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, ":5443") || strings.Contains(text, ":8080") || len(m.controls.actions) != 0 {
+		t.Fatal("app setup exposed another service or started an operation")
+	}
+
+	m = readyScreen()
+	m.state.apiBaseURL = "http://127.0.0.1:12345/v1"
+	typeKeys(m, "/api")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	text = ansi.Strip(m.View().Content)
+	if !strings.Contains(text, m.state.apiBaseURL) || !strings.Contains(text, "No key required") {
+		t.Fatalf("missing local app settings:\n%s", text)
+	}
+}
+
 func TestRemoteWorkspaceAndRequestDetails(t *testing.T) {
 	cfg := config.Default()
 	cfg.ControllerAddress = "lan.example.org:50051"

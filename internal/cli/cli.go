@@ -192,10 +192,10 @@ Usage:
   mica-mesh start           Run services without the guided screen
   mica-mesh version         Show the version and protocol
 
-Run one role in each terminal. On a terminal, controller and agent open a
-guided screen; --plain runs foreground services instead. Agent opens stopped:
-press Enter for /setup, then S for /start. Each Controller prompt is a new
-request. History is not model context.
+Run one role in each terminal. Use --plain for foreground services.
+Agent opens stopped. Press R to use a remote Controller. Press Enter for
+/setup, then S for /start. Each Controller prompt is a new request.
+History is not model context.
 
 Try it on one Mac:
   mica-mesh controller --local     # terminal 1
@@ -254,7 +254,9 @@ connected Agents and sends test prompts. Applications use its API.
 	"agent": `Usage: mica-mesh agent [--local | --remote] [--plain] [options]
 
 Run an Agent. On a terminal it opens a guided workspace, stopped.
-With --remote, use /enrol once with the owner's invitation file.
+Press R for a remote Controller, or open this workspace with --remote.
+Use /enrol once with the owner's invitation file. Press A for app setup.
+Press M to choose a model before setup.
 Use /setup to prepare files, then S for /start. /stop keeps your files.
 Use /status to see the model ID and recent request activity.
 /profile saves optional hardware information.

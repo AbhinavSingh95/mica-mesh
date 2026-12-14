@@ -30,6 +30,7 @@ const (
 	failed
 	idle
 	profiling
+	checkingRemote
 	enrolling
 )
 
@@ -48,6 +49,7 @@ const (
 	chooseRole actionKind = iota
 	acceptNetwork
 	useLocalNetwork
+	useRemoteNetwork
 	consent
 	retry
 	returnToPicker
@@ -148,6 +150,7 @@ type screen struct {
 	panelKind                panelKind
 	menu                     bool
 	menuSelection            int
+	modelIndex               int
 	logsPaused               bool
 	input                    actionKind
 	editing                  bool
@@ -352,6 +355,8 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if previous.role != m.state.role {
 			m.openPanel(homePanel)
 			m.prompt.Reset()
+		} else if m.panelKind == homePanel && m.state.role == config.RoleWorker && (previous.phase != m.state.phase || previous.network != m.state.network) {
+			m.scroll = 0
 		}
 	case diagnosticsMsg:
 		if m.console != nil {
@@ -419,6 +424,11 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if key == "esc" {
+			if m.editing {
+				m.prompt.Reset()
+			} else if m.panelKind == homePanel && m.state.role == config.RoleWorker && (m.state.phase == awaitingConsent || m.state.phase == choosingNetwork) {
+				m.send(action{kind: cancelOperation})
+			}
 			m.openPanel(homePanel)
 			m.selection = 0
 			break
@@ -437,10 +447,8 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
-		if m.panelKind == modelPanel && (key == "1" || key == "2") && m.canSelectModel() {
-			models := config.ReleaseModels()
-			m.send(action{kind: selectModel, value: models[int(key[0]-'1')].ID})
-			m.openPanel(homePanel)
+		if m.panelKind == modelPanel && m.canSelectModel() {
+			m.modelKey(key)
 			break
 		}
 		if m.panelKind != homePanel {
@@ -448,8 +456,13 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.editing {
 			if key == "enter" {
+				if m.input == enrolAgent && strings.TrimSpace(m.prompt.Value()) == "" {
+					m.notice = "Drag in the invitation file or paste its path."
+					break
+				}
 				if m.send(action{kind: m.input, value: m.prompt.Value()}) {
 					m.editing = false
+					m.notice = ""
 					m.prompt.Reset()
 				}
 				break
@@ -538,8 +551,16 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
+		if m.state.role == config.RoleWorker && m.state.network == app.Remote && (key == "a" || key == "A") {
+			m.activateCommand("api")
+			break
+		}
 		if m.state.role == config.RoleWorker && m.state.phase == idle && !m.state.operationBusy && !v.IsRepeat {
 			switch {
+			case (key == "r" || key == "R") && m.state.network == app.LAN:
+				m.activateCommand("remote")
+			case key == "m" || key == "M":
+				m.activateCommand("model")
 			case key == "enter" && m.state.needsEnrolment():
 				m.activateCommand("enrol")
 			case key == "enter" && !m.state.modelPrepared:
@@ -586,6 +607,10 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if m.editing || m.panelKind == homePanel && m.canEdit() {
+			if m.editing && m.input == enrolAgent && strings.Contains(v.Content, "://") {
+				m.notice = "Use the file path. Keep the invitation link private."
+				break
+			}
 			var accepted bool
 			m.prompt, accepted = updatePrompt(m.prompt, v)
 			if !accepted {

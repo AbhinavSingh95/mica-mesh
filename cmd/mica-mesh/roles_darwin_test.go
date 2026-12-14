@@ -16,6 +16,28 @@ import (
 	"time"
 )
 
+func TestFirstRemoteVisitFromRolePicker(t *testing.T) {
+	home := t.TempDir()
+	p := startTerminal(t, stockCLI(t), nil, terminalEnvironment("HOME="+home))
+	p.await("Choose a role")
+	p.send("\x1b[B\r")
+	p.await("R Use a remote Controller")
+	p.send("r")
+	p.await("Enter Join a Controller")
+	p.send("\r")
+	p.await("Agent invitation file")
+	p.send("\x1b")
+	p.await("Enter Join a Controller")
+	p.send("m")
+	p.await("Choose before setup")
+	p.send("\x1b[B\r")
+	p.await("Selected qwen2.5-1.5b")
+	p.finish(nil, "/quit\r")
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("browsing remote setup changed the home directory: %v, %v", entries, err)
+	}
+}
+
 func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 	for _, order := range []string{"agent-first", "controller-first"} {
 		t.Run(order, func(t *testing.T) {

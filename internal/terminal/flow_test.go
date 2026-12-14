@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -97,6 +98,36 @@ func (h *sessionHarness) await(t *testing.T, p func(sessionSnapshot) bool) sessi
 	}
 }
 func (h *sessionHarness) act(a action) { h.controls.actions <- a }
+
+func TestRemoteChoiceChecksOnlySavedAccess(t *testing.T) {
+	dir := t.TempDir()
+	e := testEffects()
+	e.interfaces = func() ([]discovery.InterfaceAddress, error) {
+		t.Error("remote choice enumerated LAN interfaces")
+		return nil, nil
+	}
+	e.start = func(context.Context, config.Config, config.Role, app.Options) (*roleHandle, error) {
+		return nil, errors.New("unexpected start")
+	}
+	h := startSession(t, Options{Config: config.Default(), Layout: setup.Layout{DataRoot: dir}}, e)
+	h.act(action{kind: chooseRole, role: config.RoleWorker})
+	h.await(t, func(s sessionSnapshot) bool { return s.role == config.RoleWorker && !s.operationBusy })
+	h.act(action{kind: prepareModel})
+	h.await(t, func(s sessionSnapshot) bool { return s.modelPrepared })
+	h.act(action{kind: useRemoteNetwork})
+	s := h.await(t, func(s sessionSnapshot) bool { return s.network == app.Remote && !s.operationBusy })
+	if !s.needsEnrolment() || !s.modelPrepared || s.canChooseLocal || s.phase != idle {
+		t.Fatal("remote choice must preserve prepared files and wait for an invitation")
+	}
+	h.act(action{kind: startAgent})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && strings.Contains(s.notice, "/enrol") })
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatalf("unexpected credential files: %v, %v", files, err)
+	}
+	h.act(action{kind: returnToPicker})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == picking && s.network == app.LAN })
+}
+
 func TestControllerSkipsModelSetup(t *testing.T) {
 	e := testEffects()
 	e.check = func(context.Context, Options) (Options, bool, error) {
