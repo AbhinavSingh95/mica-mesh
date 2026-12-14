@@ -264,8 +264,10 @@ func TestRoleScreenColorPolicyThroughPTY(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
 				data := make(chan string, 1)
+				drained := make(chan struct{})
 				master.SetReadDeadline(time.Now().Add(3 * time.Second))
 				go func() {
+					defer close(drained)
 					var buf [8192]byte
 					var out strings.Builder
 					for out.Len() < 128*1024 {
@@ -276,9 +278,11 @@ func TestRoleScreenColorPolicyThroughPTY(t *testing.T) {
 						}
 					}
 					data <- out.String()
+					// The renderer can still write another frame and restore the
+					// terminal after the footer appears. Drain until c.run returns.
+					io.Copy(io.Discard, master)
 				}()
 				var output string
-				received := false
 				m := newScreen(Options{Config: config.Default(), Role: role})
 				label := "Stopped"
 				if role == config.RoleController {
@@ -288,16 +292,13 @@ func TestRoleScreenColorPolicyThroughPTY(t *testing.T) {
 				err = c.run(ctx, m, func(ctx context.Context, p *tea.Program) error {
 					select {
 					case output = <-data:
-						received = true
 						return nil
 					case <-ctx.Done():
 						return ctx.Err()
 					}
 				})
-				if !received {
-					master.SetReadDeadline(time.Now())
-					output = <-data // Join the owned reader even after a failure.
-				}
+				master.SetReadDeadline(time.Now())
+				<-drained
 				if err != nil {
 					t.Fatal(err)
 				}
