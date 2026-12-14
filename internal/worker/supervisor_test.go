@@ -128,7 +128,7 @@ func TestPermanentStartErrorDoesNotRetry(t *testing.T) {
 	if reason := s.Report().LastError; reason == "" || strings.Contains(reason, path) {
 		t.Errorf("unexpected public failure reason %q", reason)
 	}
-	if !strings.Contains(s.LocalReport().LastError, path) {
+	if report, _ := s.LocalReport(); !strings.Contains(report.LastError, path) {
 		t.Error("Agent operator lost the failing path")
 	}
 	cancel()

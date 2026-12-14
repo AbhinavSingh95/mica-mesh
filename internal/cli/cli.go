@@ -92,6 +92,9 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 			if err == nil {
 				err = remote.EnrolFile(ctx, c.prompt, dir)
 			}
+			if err == nil {
+				_, err = fmt.Fprintln(stderr, "Credential saved. Run mica-mesh agent --remote, then /setup and /start.")
+			}
 		case "usage":
 			var data []byte
 			data, err = remote.UsageReport(c.remoteDir)
@@ -248,10 +251,12 @@ Run the Controller. On a terminal it opens a guided screen that shows
 connected Agents and sends test prompts. Applications use its API.
 --plain runs a foreground service; use run to send prompts.
 `,
-	"agent": `Usage: mica-mesh agent [--local] [--plain] [options]
+	"agent": `Usage: mica-mesh agent [--local | --remote] [--plain] [options]
 
 Run an Agent. On a terminal it opens a guided workspace, stopped.
-Press Enter for /setup, then S for /start. /stop keeps your files.
+With --remote, use /enrol once with the owner's invitation file.
+Use /setup to prepare files, then S for /start. /stop keeps your files.
+Use /status to see the model ID and recent request activity.
 /profile saves optional hardware information.
 --plain serves prepared files in the foreground. It never downloads.
 `,

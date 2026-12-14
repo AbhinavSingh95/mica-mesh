@@ -57,7 +57,7 @@ func (m *screen) commands() []menuCommand {
 			} else if m.state.operationBusy {
 				c.unavailable = "Wait, or use /cancel."
 			}
-		case "setup", "start", "port", "power", "activity":
+		case "setup", "start", "enrol", "port", "power", "activity":
 			if m.state.phase == running {
 				c.unavailable = "Use /stop first."
 			} else if m.state.operationBusy || m.state.phase == stopping {
@@ -82,12 +82,10 @@ func (m *screen) commands() []menuCommand {
 			if m.state.phase != failed && !(m.state.phase == running && m.state.role == config.RoleWorker && r != nil && r.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY) {
 				c.unavailable = "Retry is available after a failure."
 			}
-		case "enrol":
-			if m.state.phase == running || m.state.operationBusy {
-				c.unavailable = "Stop the Agent and finish any setup first."
-			}
 		case "controller":
-			if m.state.network != app.Local && m.state.agent.Membership.Registered {
+			if m.state.network == app.Remote {
+				c.description = "Show the remote session and application API"
+			} else if m.state.network == app.LAN && m.state.agent.Membership.Registered {
 				c.unavailable = "Already connected. Stop this role before changing Controller."
 			}
 		}

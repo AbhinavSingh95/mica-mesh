@@ -109,8 +109,12 @@ func (m *remoteMesh) enrol() (string, string) {
 	if err := remote.Enrol(ctx, invite, mac); err != nil {
 		t.Fatal(err)
 	}
-	if err := remote.Enrol(ctx, invite, mac); err == nil {
-		t.Fatal("spent invitation accepted")
+	if err := remote.Enrol(ctx, invite, mac); err == nil || !strings.Contains(err.Error(), "already used") || strings.Contains(err.Error(), token) {
+		t.Fatal("spent invitation needs a safe recovery message")
+	}
+	info, _, err := remote.AgentIdentity(mac)
+	if err != nil || info.APIBaseURL != m.controller.APIBaseURL() || info.EnrolmentID != id || info.ExpiresAt.IsZero() {
+		t.Fatalf("wrong saved Controller details: %+v (%v)", info, err)
 	}
 	return mac, id
 }
@@ -241,6 +245,10 @@ func TestRemoteSession(t *testing.T) {
 		hold := make(chan struct{})
 		runtime.FirstEventGate = hold
 		waitForReadyAgent(t, m.controller)
+		state, _ := agent.AgentStatus()
+		if r := state.Requests; r.Finished != 2 || r.Succeeded != 1 || r.LastID == "" || r.LastID != resp.Header.Get("X-Request-Id") || r.LastEnd.IsZero() {
+			t.Fatalf("local summary after cancellation, busy rejection and streamed response: %+v", r)
+		}
 		otherMac, _ := m.enrol()
 		otherRuntime := fakeruntime.New()
 		otherLinks := interceptAgentLink(t, otherMac)
@@ -559,7 +567,7 @@ func TestRemoteModelRoutingAndRestart(t *testing.T) {
 			}
 		}
 		// Keep one Agent offline while the other reconnects to the restarted Controller.
-		sessionAddress, _, err := remote.AgentIdentity(macs[0])
+		info, _, err := remote.AgentIdentity(macs[0])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -569,7 +577,7 @@ func TestRemoteModelRoutingAndRestart(t *testing.T) {
 		if err := m.controller.Close(); err != nil {
 			t.Fatal(err)
 		}
-		m.startController(sessionAddress)
+		m.startController(info.Address)
 		waitForReadyAgent(t, m.controller)
 		post(m.ctx, models[0].ID, false, 503).Body.Close()
 		data, err := remote.UsageReport(m.dir)
@@ -612,7 +620,7 @@ func TestRemoteTrustBoundaries(t *testing.T) {
 		}
 
 		valid, _ := m.enrol()
-		address, _, err := remote.AgentIdentity(valid)
+		info, _, err := remote.AgentIdentity(valid)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -624,7 +632,7 @@ func TestRemoteTrustBoundaries(t *testing.T) {
 				}
 			}
 			dialer := tls.Dialer{Config: config}
-			conn, err := dialer.DialContext(m.ctx, "tcp", address)
+			conn, err := dialer.DialContext(m.ctx, "tcp", info.Address)
 			if err != nil {
 				continue
 			}

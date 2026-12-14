@@ -40,6 +40,7 @@ type Service struct {
 	hardware      *meshv1.HardwareInfo
 	rt            mesh.Runtime
 	report        *meshv1.WorkerReport
+	requests      RequestSummary
 	localDetail   string // Runtime diagnostics for the operator on this Agent.
 	revision      uint64
 	lifecycle     lifecycle
@@ -62,15 +63,25 @@ func (s *Service) Report() *meshv1.WorkerReport {
 	return proto.Clone(s.report).(*meshv1.WorkerReport)
 }
 
-// LocalReport adds the runtime detail that is private to this Agent.
-func (s *Service) LocalReport() *meshv1.WorkerReport {
+// RequestSummary counts finished attempts on this Agent since startup. The
+// result describes local generation, not delivery to the application.
+type RequestSummary struct {
+	Finished, Succeeded uint64
+	LastID              string
+	LastResult          codes.Code
+	LastEnd             time.Time
+	LastDuration        time.Duration
+}
+
+// LocalReport snapshots activity and private diagnostics together.
+func (s *Service) LocalReport() (*meshv1.WorkerReport, RequestSummary) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	report := proto.Clone(s.report).(*meshv1.WorkerReport)
 	if s.localDetail != "" {
 		report.LastError = diagnostic(strings.TrimSpace(report.LastError + " " + s.localDetail))
 	}
-	return report
+	return report, s.requests
 }
 
 // Health returns the process identity and current local ownership/readiness.
@@ -129,20 +140,27 @@ func (s *Service) generate(ctx context.Context, cancel context.CancelFunc, dispa
 	var terminal *meshv1.Completed
 	begin := time.Now()
 	defer func() {
-		attrs := []any{"request_id", id, "result", status.Code(result).String(), "duration_ms", time.Since(begin).Milliseconds()}
-		if terminal != nil && terminal.OutputTokens != nil {
-			attrs = append(attrs, "output_tokens", *terminal.OutputTokens)
-		}
-		slog.Info("request finished", attrs...)
-	}()
-	defer func() {
+		end, code := time.Now(), status.Code(result)
+		elapsed := end.Sub(begin)
 		s.mu.Lock()
+		s.requests.Finished++
+		if code == codes.OK {
+			s.requests.Succeeded++
+		}
+		s.requests.LastID, s.requests.LastResult = id, code
+		s.requests.LastEnd, s.requests.LastDuration = end, elapsed
 		s.activeCancel = nil
 		s.activeDone = nil
 		s.updateActivityLocked()
 		s.revision++
 		close(done)
 		s.mu.Unlock()
+
+		attrs := []any{"request_id", id, "result", code.String(), "duration_ms", elapsed.Milliseconds()}
+		if terminal != nil && terminal.OutputTokens != nil {
+			attrs = append(attrs, "output_tokens", *terminal.OutputTokens)
+		}
+		slog.Info("request finished", attrs...)
 	}()
 	err = s.rt.Generate(ctx, validated, func(e mesh.Event) error {
 		if err := ctx.Err(); err != nil {

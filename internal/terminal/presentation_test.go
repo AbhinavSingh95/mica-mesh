@@ -19,6 +19,52 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func TestRemoteWorkspaceAndRequestDetails(t *testing.T) {
+	cfg := config.Default()
+	cfg.ControllerAddress = "lan.example.org:50051"
+	m := newScreen(Options{Config: cfg, Role: config.RoleWorker, Network: app.Remote})
+	m.state.enrolment.problem = "No saved credential. Ask the owner for an invitation file."
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "Enter Join a Controller (/enrol)") || strings.Contains(text, "Start serving") {
+		t.Fatalf("remote first step: %s", text)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.editing || m.input != enrolAgent || len(m.controls.actions) != 0 {
+		t.Fatal("Enter should open the invitation editor without starting work")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m.state.enrolment.problem = ""
+	info := &m.state.enrolment.info
+	info.Address, info.ExpiresAt = "mesh.example.org:5443", time.Now().AddDate(1, 0, 0)
+	if text := ansi.Strip(m.statusView()); !strings.Contains(text, info.Address) || strings.Contains(text, "lan.example.org") || !strings.Contains(text, "Ask the owner") {
+		t.Fatalf("existing credential with unknown HTTPS port: %s", text)
+	}
+	info.APIBaseURL = "https://mesh.example.org:9443/v1"
+	m.state.phase = running
+	m.state.statusAt = m.state.now
+	m.state.agent.Report = &meshv1.WorkerReport{RuntimeState: meshv1.RuntimeState_RUNTIME_STATE_READY}
+	m.state.agent.Membership.Registered = true
+	r := &m.state.agent.Requests
+	r.Succeeded, r.Finished, r.LastDuration, r.LastEnd = 1, 2, 230*time.Millisecond, m.state.now
+	r.LastID = "00000000-0000-4000-8000-000000000001"
+	for _, size := range []tea.WindowSizeMsg{{Width: 40, Height: 12}, {Width: 80, Height: 24}} {
+		m.Update(size)
+		if text := ansi.Strip(m.View().Content); !strings.Contains(text, "1 of 2 successful") || !strings.Contains(text, "230 ms") {
+			t.Fatalf("request activity missing: %s", text)
+		}
+	}
+	m.activateCommand("status")
+	text := ansi.Strip(m.View().Content)
+	for _, want := range []string{info.Address, info.APIBaseURL, cfg.Model, r.LastID, "Credential expiry"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("remote status missing %q: %s", want, text)
+		}
+	}
+	if strings.Contains(text, "Agent listen") || strings.Contains(text, "lan.example.org") {
+		t.Errorf("LAN configuration leaked into remote status: %s", text)
+	}
+}
+
 func TestAgentWorkspaceShowsStorageAndCompactNextAction(t *testing.T) {
 	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
 	m.state.profilePath = filepath.Join("/private/owned-data", setup.HardwareProfileFilename)

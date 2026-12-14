@@ -192,7 +192,7 @@ The [troubleshooting guide](troubleshooting.md) covers discovery, permissions, p
 
 ## Stage 2 remote checkpoint
 
-Use a Linux x86-64 Controller with a trusted DNS name, an Apple silicon Agent on the home network and a client on a mobile hotspot. The Mac needs outbound TCP to the Controller. Record host roles, architecture, release or commit, request IDs and outcomes. Omit keys, invitations and request content. Follow [Remote Controller](api.md#remote-controller) for setup.
+Use a Linux x86-64 Controller with a trusted certificate for its public hostname or IP address, an Apple silicon Agent on the home network and a client on a mobile hotspot. The Mac needs outbound TCP to the Controller. Record host roles, architecture, release or commit, request IDs and outcomes. Omit keys, invitations and request content. Follow [Remote Controller](api.md#remote-controller) for setup and [test a remote request](api.md#test-a-remote-request) to match client and Agent IDs.
 
 1. Before enrolment, list the models with the owner key. A completion for the bootstrap model returns 503. Check that a missing key and a wrong key both return 401. The private usage count stays at zero.
 2. Enrol the Agent, then try the same invitation again. The second use must fail. Start the prepared Agent. On the Linux host, confirm its model, process ID and ready state with `mica-mesh status --controller-address 127.0.0.1:50051`.

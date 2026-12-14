@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 )
@@ -65,7 +66,11 @@ func (m *screen) commandMenuView(budget int) (string, *tea.Cursor) {
 func (m *screen) helpView() string {
 	text := m.section("Help") + "\n\nRun one role in each terminal.\nController accepts prompts. Agent owns the runtime.\nEach prompt is a new request. History is not model context.\n\nType / to find a command. Use ↑/↓, Tab and Enter.\nEsc returns without changing your draft.\nType // to begin a prompt with a literal slash.\nPasted text stays literal.\n"
 	if m.state.role == config.RoleWorker {
-		text += "\nAgent opens stopped. Press Enter for /setup to check the model files.\nOnce prepared, press S for /start to serve requests.\n/stop keeps your files. /profile saves optional hardware information.\n"
+		text = m.section("Help") + "\n\nAgent opens stopped. Type / to find a command.\n"
+		if m.state.network == app.Remote {
+			text += "Use /enrol with a one-time invitation file from the owner.\nA saved credential is reused on the next remote start.\n/status shows the session, API details and last request ID.\n"
+		}
+		text += "Use /setup to check the model files. Press S for /start to serve.\n/stop keeps your files. /profile saves optional hardware information.\n"
 	}
 	text += "\n" + m.section("Commands")
 	for _, c := range m.commands() {
@@ -87,14 +92,17 @@ func (m *screen) helpView() string {
 
 func (m *screen) statusView() string {
 	out := m.section("Status") + "\n" + m.diagnosisStatus()
-	if strings.Contains(m.notice, "\n") {
+	if m.notice != "" {
 		out += "\n\n" + cleanText(m.notice)
 	}
 	if m.state.role == config.RoleWorker {
+		if m.state.phase == running && (m.state.agent.Requests.Finished != 0 || m.state.agent.Report.GetActive()) {
+			out += "\n\n" + m.requestActivity(true)
+		}
+		out += "\n\n" + m.agentDetails()
 		if m.state.profilePath != "" {
 			out += "\n\n" + m.detailGroup("Storage", [][2]string{{"Managed directory", filepath.Dir(m.state.profilePath)}})
 		}
-		out += "\n\n" + m.agentDetails()
 	} else {
 		endpoint := m.state.endpoint
 		if endpoint == "" {
@@ -309,9 +317,11 @@ func (m *screen) modelView() string {
 		out += "\n\n" + m.detailGroup("Local files", [][2]string{{"Model path", m.state.cfg.ModelPath}, {"Runtime", m.state.cfg.RuntimeBinary}})
 	}
 	out += "\n\n/setup  Prepare and verify model files.\n/start  Start the Agent with prepared files."
-	if m.state.role == config.RoleWorker && m.state.phase != running {
+	if m.state.manualModel {
+		out += "\nRestart without --model-path to select a managed model."
+	} else if m.canSelectModel() {
 		for i, entry := range config.ReleaseModels() {
-			out += fmt.Sprintf("\n%d  %s", i+1, entry.ID)
+			out += fmt.Sprintf("\n%d  %s · %.0f MB", i+1, entry.ID, float64(entry.Size)/1e6)
 		}
 		out += "\nPress the model number to select it before setup."
 	}

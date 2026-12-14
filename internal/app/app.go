@@ -154,9 +154,9 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 	scheme := "http"
 	var authority *remote.Authority
 	var sessionTLS *tls.Config
-	var agentAddress string
+	var agentInfo remote.AgentInfo
 	if options.Network == Remote && roles == config.RoleWorker {
-		agentAddress, sessionTLS, err = remote.AgentIdentity(options.RemoteDir)
+		agentInfo, sessionTLS, err = remote.AgentIdentity(options.RemoteDir)
 		if err != nil {
 			return nil, err
 		}
@@ -245,7 +245,11 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 			launch(func() error { return serve(ctx, api, hl) })
 			stopAPI = func() error { return shutdownAPI(api, apiClient) }
 			p.apiBaseURL = scheme + "://" + controllerEndpoint(hl.Addr()) + "/v1"
-			slog.Info("application API listening", "base_url", p.apiBaseURL, "path", chatapi.Path)
+			if options.Network == Remote {
+				slog.Info("remote listeners ready", "https", hl.Addr().String(), "agent_sessions", sl.Addr().String(), "path", chatapi.Path)
+			} else {
+				slog.Info("application API listening", "base_url", p.apiBaseURL, "path", chatapi.Path)
+			}
 		}
 		if options.Network == LAN {
 			p.advertisedControllerAddress = net.JoinHostPort(advertisement.IPv4, fmt.Sprint(advertisement.Port))
@@ -266,8 +270,8 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 		p.hostname = profile.Hostname
 		launch(func() error { return svc.RunRuntime(ctx) })
 		if options.Network == Remote {
-			p.endpoint = agentAddress
-			launch(func() error { return svc.RunRemote(ctx, agentAddress, sessionTLS, p.observeMembership) })
+			p.endpoint = agentInfo.Address
+			launch(func() error { return svc.RunRemote(ctx, agentInfo.Address, sessionTLS, p.observeMembership) })
 		} else {
 			p.endpoint = wl.Addr().String()
 			g := server()

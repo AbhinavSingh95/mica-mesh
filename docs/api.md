@@ -428,7 +428,7 @@ umask 077
 mica-mesh invite /var/lib/mica-mesh https://mesh.example.org:8443 > invitation
 ```
 
-1. Open `mica-mesh agent` on the Mac. Select `/enrol` and enter the invitation file path. The Agent saves its credential in the existing Mica Mesh data directory and stays stopped.
+1. Open `mica-mesh agent --remote` on the Mac. Press **Enter** for `/enrol` and drag in the invitation file or paste its path. The Agent saves its credential in the existing Mica Mesh data directory and stays stopped.
 2. Use `/model` to select a release model, then `/setup` to verify its files. Approve the displayed download if needed.
 3. Use `/start`. The Agent opens one outbound connection. Keep the Mac’s inbound router ports closed. On a later launch, use `mica-mesh agent --remote` and `/start` to reuse its credential.
 4. Run `mica-mesh status --controller-address 127.0.0.1:50051` on Linux. Wait for the Agent to reach `WORKER_STATE_READY`. Configure the application with the HTTPS base URL and owner key. Use zero SDK retries when checking a single attempt.
@@ -436,6 +436,23 @@ mica-mesh invite /var/lib/mica-mesh https://mesh.example.org:8443 > invitation
 The Controller routes each request to one ready Agent with the exact requested model. A busy matching Agent gives HTTP 429. If all matching Agents are disconnected or paused, expect 503. An unknown model gives 404. A lost session ends the request. After partial output the client receives an SSE error when still reachable. It can start a fresh request once the Agent reconnects and passes a health probe.
 
 Run `mica-mesh revoke /var/lib/mica-mesh ENROLMENT_ID` on Linux to withdraw an invitation or revoke the credential it issued. After a lost enrolment reply or an expired Agent certificate, revoke the old ID and issue a new invitation. Client certificates are valid for one year. Keep the Controller state directory on a persistent volume with mode 0700.
+
+### Test a remote request
+
+Open `/status` on the Agent. Copy **Application API** and **Model ID**. The **Outbound session** address is for the Agent. If an older enrolment lacks the HTTPS port, get the base URL from the owner. The **Enrolment ID** is the value for `revoke`. The **Agent ID** changes each time the Agent starts.
+
+The API key is the private value printed once by `mica-mesh owner-key` on the Controller. Each holder can use the full inference API. Keep it separate from the Agent invitation. For this example, save the key alone on one line in a private file on the client. Set `KEY_FILE` to that file and change the example URL and model ID. The command passes the key through standard input.
+
+```sh
+BASE_URL='https://mesh.example.org:8443/v1'
+KEY_FILE="$HOME/owner.key"
+awk 'NR == 1 { print "Authorization: Bearer " $1 }' "$KEY_FILE" |
+  curl -sS -i --max-time 60 "$BASE_URL/chat/completions" \
+    -H @- -H 'Content-Type: application/json' \
+    -d '{"model":"qwen2.5-0.5b-instruct-q4_k_m","messages":[{"role":"user","content":"Name three colours."}],"max_completion_tokens":32}'
+```
+
+Expect HTTP 200 and an answer. Match `X-Request-Id` to **Last request ID** on the serving Agent. For streaming, add `"stream":true` to the JSON object and `-N` to `curl`. A successful stream ends with `[DONE]`.
 
 ### Inspect private counts
 

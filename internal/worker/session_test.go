@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,14 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 )
+
+func TestRemoteRefusalSurvivesTransportRetries(t *testing.T) {
+	lost := remoteProblem(codes.Unavailable, "")
+	denied := remoteProblem(codes.PermissionDenied, lost)
+	if !strings.Contains(lost, "Reconnecting") || !strings.Contains(denied, "/enrol") || remoteProblem(codes.Unavailable, denied) != denied {
+		t.Errorf("misleading reconnect guidance: %q then %q", lost, denied)
+	}
+}
 
 type slowConsumer struct {
 	meshv1.UnimplementedAgentSessionsServer

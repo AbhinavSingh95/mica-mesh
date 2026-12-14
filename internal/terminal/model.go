@@ -104,6 +104,7 @@ type sessionSnapshot struct {
 	statusAt, now              time.Time
 	statusError                bool
 	agent                      app.AgentStatus
+	enrolment                  enrolment
 	candidates                 []discovery.Candidate
 	interfaces                 []discovery.InterfaceAddress
 	progress                   setup.Progress
@@ -113,8 +114,18 @@ type sessionSnapshot struct {
 	profilePath, profileNotice string
 	operationBusy              bool
 	modelPrepared              bool
+	manualModel                bool
 	submissions                uint64
 }
+
+func (s *sessionSnapshot) needsEnrolment() bool {
+	return s.network == app.Remote && s.enrolment.problem != ""
+}
+
+func (m *screen) canSelectModel() bool {
+	return m.state.role == config.RoleWorker && !m.state.manualModel && !m.state.operationBusy && (m.state.phase == idle || m.state.phase == failed)
+}
+
 type observationMsg struct{}
 type record struct {
 	id, prompt, response, worker, finish, failure string
@@ -426,7 +437,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
-		if m.panelKind == modelPanel && (key == "1" || key == "2") && m.state.role == config.RoleWorker {
+		if m.panelKind == modelPanel && (key == "1" || key == "2") && m.canSelectModel() {
 			models := config.ReleaseModels()
 			m.send(action{kind: selectModel, value: models[int(key[0]-'1')].ID})
 			m.openPanel(homePanel)
@@ -474,7 +485,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.activateCommand("retry")
 			break
 		}
-		if key == "f4" && m.state.role == config.RoleWorker && !m.state.agent.Membership.Registered {
+		if key == "f4" && m.state.role == config.RoleWorker {
 			m.activateCommand("controller")
 			break
 		}
@@ -529,6 +540,8 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.state.role == config.RoleWorker && m.state.phase == idle && !m.state.operationBusy && !v.IsRepeat {
 			switch {
+			case key == "enter" && m.state.needsEnrolment():
+				m.activateCommand("enrol")
 			case key == "enter" && !m.state.modelPrepared:
 				m.activateCommand("setup")
 			case key == "s" || key == "S":

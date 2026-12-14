@@ -125,7 +125,10 @@ func TestCancelRetainsLocalGuard(t *testing.T) {
 	signalWait(t, rt.Admitted)
 	cancel()
 	signalWait(t, rt.Cleaning)
-	r := s.Report()
+	r, summary := s.LocalReport()
+	if summary.Finished != 0 {
+		t.Error("reported completion while cleanup was still running")
+	}
 	if !r.Active || r.ActiveRequestId == nil {
 		t.Error("cleanup lost activity")
 	}
@@ -142,6 +145,9 @@ func TestCancelRetainsLocalGuard(t *testing.T) {
 	if status.Code(resultWait(t, done)) != codes.Canceled {
 		t.Error("lost cancellation")
 	}
+	if _, summary := s.LocalReport(); summary.Finished != 1 || summary.Succeeded != 0 || summary.LastResult != codes.Canceled {
+		t.Errorf("expected only the canceled attempt, got %+v", summary)
+	}
 	if s.Report().Active || rt.Counters().Peak != 1 {
 		t.Fatal("incorrect final capacity")
 	}
@@ -156,6 +162,9 @@ func TestRuntimeErrorsMapToStatus(t *testing.T) {
 			rt.GenerateError = tc.err
 			s := ready(t, rt)
 			err := generate(t, s, request(), &stream{ctx: context.Background()})
+			if _, summary := s.LocalReport(); summary.Finished != 1 || summary.Succeeded != 0 || summary.LastResult != tc.code {
+				t.Errorf("incorrect local result: %+v", summary)
+			}
 			if status.Code(err) != tc.code || strings.Contains(err.Error(), "private") {
 				t.Errorf("error=%v", err)
 			}

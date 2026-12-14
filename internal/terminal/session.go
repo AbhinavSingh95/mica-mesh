@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -156,6 +157,7 @@ func capacityFresh(at, now time.Time) bool {
 // result; replaceable progress lives in observations. No effect runs in tea.Cmd.
 type operationResult struct {
 	kind         flow
+	enrolment    enrolment
 	profile      setup.HardwareProfile
 	profilePath  string
 	options      Options
@@ -369,11 +371,16 @@ func (s *session) beginRole(parent context.Context, role config.Role) {
 	s.observations.mu.Unlock()
 	if role == config.RoleWorker {
 		s.state.phase = idle
+		s.state.manualModel = s.options.Assets.ModelPath
 		s.operation = make(chan operationResult, 1)
 		out, ctx, o, e := s.operation, s.roleCtx, s.options, s.effects
 		go func() {
 			p, path, err := e.loadProfile(ctx, o)
-			out <- operationResult{kind: idle, profile: p, profilePath: path, err: err}
+			r := operationResult{kind: idle, profile: p, profilePath: path, err: err}
+			if o.Network == app.Remote {
+				r.enrolment = checkEnrolment(o.RemoteDir)
+			}
+			out <- r
 		}()
 		s.publish()
 		return
@@ -382,6 +389,40 @@ func (s *session) beginRole(parent context.Context, role config.Role) {
 	s.beginNetwork()
 	s.publish()
 }
+
+// Keep only display data in the workspace. Startup rechecks the credential.
+type enrolment struct {
+	info    remote.AgentInfo
+	problem string
+}
+
+func checkEnrolment(dir string) enrolment {
+	info, _, err := remote.AgentIdentity(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return enrolment{problem: "No saved credential. Ask the owner for an invitation file."}
+	}
+	if err != nil {
+		return enrolment{problem: err.Error()}
+	}
+	return enrolment{info: info}
+}
+
+// Accept paths pasted from Finder or a terminal without evaluating shell input.
+func invitationPath(input string) string {
+	path := strings.TrimSpace(input)
+	if len(path) >= 2 && (path[0] == '\'' || path[0] == '"') && path[0] == path[len(path)-1] {
+		path = path[1 : len(path)-1]
+	} else {
+		path = strings.ReplaceAll(path, "\\ ", " ")
+	}
+	if strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, path[2:])
+		}
+	}
+	return path
+}
+
 func (s *session) completeOperation(r operationResult) {
 	if r.kind == enrolling {
 		s.state.phase = idle
@@ -390,13 +431,16 @@ func (s *session) completeOperation(r operationResult) {
 		} else {
 			s.options = r.options
 			s.options.Network, s.state.network = app.Remote, app.Remote
-			s.state.notice = "Enrolled. Use /setup to prepare the model, then /start."
+			s.state.canChooseLocal = false
+			s.state.enrolment = r.enrolment
+			s.state.notice = "Credential saved. Next time, open mica-mesh agent --remote."
 		}
 		s.publish()
 		return
 	}
 	if r.kind == idle {
 		s.state.phase = idle
+		s.state.enrolment = r.enrolment
 		s.state.profilePath = r.profilePath
 		if r.err == nil {
 			s.state.profile, s.state.profilePath = r.profile, r.profilePath
@@ -487,6 +531,7 @@ func (s *session) completeOperation(r operationResult) {
 		s.startPoll()
 	default:
 		s.state.diagnosis = r.diagnosis
+		s.state.enrolment = r.enrolment
 	}
 	s.publish()
 }
@@ -526,6 +571,11 @@ func (s *session) beginNetwork() {
 	}()
 }
 func (s *session) beginAgentOperation(kind actionKind) {
+	if kind == startAgent && s.state.needsEnrolment() {
+		s.state.notice = "Use /enrol before starting. If you replaced the credential, run /doctor."
+		s.publish()
+		return
+	}
 	s.operationAction = kind
 	s.state.notice = ""
 	s.operation = make(chan operationResult, 1)
@@ -697,10 +747,10 @@ func (s *session) handle(ctx context.Context, a action) error {
 			s.state.notice = "Selected " + model.ID + ". Use /setup."
 		case toggleMains:
 			s.options.Config.MainsOnly = !s.options.Config.MainsOnly
-			s.state.notice = fmt.Sprintf("Serve only on mains power: %t", s.options.Config.MainsOnly)
+			s.state.notice = "Serve only on mains power · " + onOff(s.options.Config.MainsOnly)
 		case toggleActivity:
 			s.options.Config.PauseOnUse = !s.options.Config.PauseOnUse
-			s.state.notice = fmt.Sprintf("Pause until the Mac is idle for five minutes: %t", s.options.Config.PauseOnUse)
+			s.state.notice = "Pause until the Mac is idle for five minutes · " + onOff(s.options.Config.PauseOnUse)
 		}
 		s.state.cfg = s.options.Config
 		s.publish()
@@ -710,15 +760,20 @@ func (s *session) handle(ctx context.Context, a action) error {
 		}
 		s.operationAction = enrolAgent
 		s.state.phase = enrolling
+		s.state.notice = ""
 		s.operation = make(chan operationResult, 1)
 		out, parent, o := s.operation, s.roleCtx, s.options
 		go func() {
 			dir, err := o.Layout.ManagedDataRoot()
 			if err == nil {
-				err = remote.EnrolFile(parent, a.value, dir)
+				err = remote.EnrolFile(parent, invitationPath(a.value), dir)
 			}
 			o.RemoteDir = dir
-			out <- operationResult{kind: enrolling, options: o, err: err}
+			r := operationResult{kind: enrolling, options: o, err: err}
+			if err == nil {
+				r.enrolment = checkEnrolment(dir)
+			}
+			out <- r
 		}()
 		s.publish()
 	case profileMachine, prepareModel, startAgent:
@@ -902,6 +957,15 @@ func (s *session) handle(ctx context.Context, a action) error {
 				Mode: mode, Local: o.Network == app.Local, OutboundOnly: o.Network == app.Remote,
 			})
 			var b strings.Builder
+			result := operationResult{kind: picking}
+			if o.Network == app.Remote {
+				result.enrolment = checkEnrolment(o.RemoteDir)
+				if problem := result.enrolment.problem; problem != "" {
+					fmt.Fprintf(&b, "Agent credential · failed\n%s\nUse /enrol with a fresh invitation.\n", problem)
+				} else {
+					fmt.Fprintf(&b, "Agent credential · passed\n%s · Expires %s\n", result.enrolment.info.Address, result.enrolment.info.ExpiresAt.Local().Format("02 Jan 2006"))
+				}
+			}
 			for _, c := range r.Checks {
 				fmt.Fprintf(&b, "%s · %s\n%s\n%s\n", c.Name, c.State, c.Detail, c.Action)
 			}
@@ -913,7 +977,8 @@ func (s *session) handle(ctx context.Context, a action) error {
 			case err != nil:
 				b.WriteString(err.Error())
 			}
-			out <- operationResult{kind: picking, diagnosis: b.String()}
+			result.diagnosis = b.String()
+			out <- result
 		}()
 		s.publish()
 	}

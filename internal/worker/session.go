@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"log/slog"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -20,8 +21,10 @@ import (
 // RunRemote owns one connection per session. A timed-out stream can leave
 // gRPC's underlying socket open even when that network path no longer works.
 func (s *Service) RunRemote(ctx context.Context, address string, identity *tls.Config, observe func(MembershipStatus)) error {
+	observe(MembershipStatus{ControllerAddress: address})
 	defer func() { observe(MembershipStatus{ControllerAddress: address}) }()
 	delay := time.Second
+	var problem string
 	for ctx.Err() == nil {
 		conn, err := grpc.NewClient("passthrough:///"+address,
 			grpc.WithNoProxy(),
@@ -32,6 +35,8 @@ func (s *Service) RunRemote(ctx context.Context, address string, identity *tls.C
 		}
 		err = s.remoteAttempt(ctx, meshv1.NewAgentSessionsClient(conn), func() {
 			delay = time.Second
+			problem = ""
+			slog.Info("remote Agent connected", "controller", address, "worker_id", s.id)
 			observe(MembershipStatus{ControllerAddress: address, Registered: true})
 		})
 		if closeErr := conn.Close(); closeErr != nil {
@@ -40,13 +45,32 @@ func (s *Service) RunRemote(ctx context.Context, address string, identity *tls.C
 		if ctx.Err() != nil {
 			break
 		}
-		observe(MembershipStatus{ControllerAddress: address, Problem: "Remote session interrupted. Check connectivity and enrolment. " + status.Code(err).String()})
+		if next := remoteProblem(status.Code(err), problem); next != problem {
+			problem = next
+			slog.Warn("remote Agent disconnected", "controller", address, "reason", problem)
+			observe(MembershipStatus{ControllerAddress: address, Problem: problem})
+		}
 		if waitOrWake(ctx, membershipJitter(delay, rand.Int64N), nil) != nil {
 			break
 		}
 		delay = min(2*delay, 10*time.Second)
 	}
 	return nil
+}
+
+// After revocation, later TLS handshakes can fail before gRPC gets another
+// status. Preserve the Controller's refusal until a session succeeds.
+func remoteProblem(code codes.Code, previous string) string {
+	switch code {
+	case codes.PermissionDenied, codes.Unauthenticated:
+		return "The Controller refused this Agent. Check enrolment with the owner. Use /stop, then /enrol with a new invitation."
+	case codes.InvalidArgument, codes.FailedPrecondition, codes.Unimplemented:
+		return "The Controller rejected the session. Check that both ends use compatible versions."
+	}
+	if previous != "" {
+		return previous
+	}
+	return "Reconnecting automatically. Check the network, session port and enrolment with the owner."
 }
 
 type remoteRequest struct {

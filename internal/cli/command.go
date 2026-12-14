@@ -159,11 +159,18 @@ func parse(args []string) (command, error) {
 		return c, errors.New("start requires --controller or --worker")
 	}
 	required := false
+	var lanFlag string
 	f.Visit(func(v *flag.Flag) {
-		if v.Name == "config" {
+		switch v.Name {
+		case "config":
 			required = true
+		case "controller-address", "worker-listen", "advertise-address":
+			lanFlag = v.Name
 		}
 	})
+	if c.remoteAgent && lanFlag != "" {
+		return c, fmt.Errorf("--%s cannot be used with --remote. The Agent connects out to the Controller saved by /enrol", lanFlag)
+	}
 	if !required {
 		home, err := os.UserHomeDir()
 		if err != nil {

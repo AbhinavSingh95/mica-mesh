@@ -47,7 +47,8 @@ In all other cases, Mica Mesh uses plain mode. In plain mode with no command, it
 | --- | --- |
 | `mica-mesh` or `mica-mesh ui` | The role picker, with two choices: **Controller** and **Agent**. The picker reads only the default configuration file. |
 | `mica-mesh controller` | The Controller. Without `--local`, it first asks about network access. With `--local`, it starts at once on loopback. |
-| `mica-mesh agent` | The Agent workspace, stopped. The Agent prepares files only after `/setup` and your approval, and starts only after `/start`. Without `--local`, `/start` asks about network access. |
+| `mica-mesh agent` | Open the Agent workspace, stopped. Use `/setup` to prepare files. In LAN mode, `/start` asks about network access. |
+| `mica-mesh agent --remote` | Open the stopped [remote workspace](#remote-agent-controls). Enrol once, then use `/start` to connect out to your Controller. |
 
 At the **Network access** screen, press **L** to start on the selected LAN interface. A role that you opened from the picker also offers **M** for **This Mac only**, which applies the same loopback policy as `--local`. On this build, **Enter** and **N** never open LAN access. Package `0.1.0-rc.15` shows **N** for **Start on LAN** and **L** for **This Mac only**. Follow the labels on your screen.
 
@@ -255,7 +256,7 @@ In guided mode, type `/` to open the command menu. In the Controller, type `/` i
 
 | Command | Role | Action |
 | --- | --- | --- |
-| `/status` | Both | Show role health, addresses and the model. The Agent also shows its data folder. |
+| `/status` | Both | Show role health, addresses and the model ID. The Agent also shows request activity, identity and its data folder. |
 | `/logs` | Both | Show recent logs from this process |
 | `/doctor` | Both | Check local configuration and files (same as **F2**) |
 | `/help` | Both | Show commands and keys (same as **F1**) |
@@ -266,15 +267,18 @@ In guided mode, type `/` to open the command menu. In the Controller, type `/` i
 | `/clear` | Controller | Clear completed test output. A cleanup warning stays. |
 | `/cancel` | Controller | Cancel the current request |
 | `/setup` | Agent | Check the model files and prepare them after your approval. The Agent stays stopped. |
+| `/enrol` | Agent | Join a remote Controller with an invitation file. A successful enrolment replaces the saved credential. |
+| `/power` | Agent | Toggle mains-only serving while stopped. |
+| `/activity` | Agent | Toggle the pause during local use while stopped. |
 | `/start` | Agent | Check the prepared files and start serving |
 | `/stop` | Agent | Stop serving. The workspace stays open and the files stay prepared. |
 | `/profile` | Agent | When stopped, collect and save a hardware inventory. When serving, show the saved record. |
 | `/model` | Agent | Show the model ID, file state, context size and file paths |
 | `/cancel` | Agent | Cancel a file check, setup, profile or start that is in progress |
-| `/controller` | Agent | On the LAN, enter a Controller address (same as **F4**). A stopped Agent saves the address, and `/start` connects to it. With `--local`, show how to restart with another address. |
+| `/controller` | Agent | On the LAN, enter a Controller address (same as **F4**). In remote mode, inspect the saved session and application addresses. With `--local`, show how to restart with another address. |
 | `/port` | Agent | Change the runtime port while stopped (same as **F6**). `/start` applies it. |
 
-The menu shows why a command is unavailable. `/setup`, `/start` and `/port` need a stopped Agent; use `/stop` first. `/controller` is unavailable while the Agent is connected.
+The menu shows why a command is unavailable. Use `/stop` before `/setup`, `/start`, `/port` or `/enrol`. A connected LAN Agent cannot change its Controller.
 
 ## Keyboard controls
 
@@ -285,7 +289,8 @@ The menu shows why a command is unavailable. `/setup`, `/start` and `/port` need
 | **L** | Network access | Start on the selected LAN interface |
 | **M** | Network access, role opened from the picker | Use this Mac only (loopback) |
 | **Enter** | Network access, no interface found | Check the LAN again |
-| **Enter** | Stopped Agent, files not known to be prepared | Check and prepare the files (`/setup`) |
+| **Enter** | Stopped remote Agent without a usable credential | Open the invitation file prompt (`/enrol`) |
+| **Enter** | Other stopped Agents with files still to check | Check and prepare the files (`/setup`) |
 | **S** | Stopped Agent | Start serving (`/start`). If the files need setup, the Agent stays stopped and says so. |
 | **Y** / **N** | Setup approval | Prepare the files, or go back |
 | **Up** / **Down**, **Enter** | Running LAN Agent that found several Controllers | Select a Controller and connect |
@@ -328,9 +333,13 @@ Some keyboards need **Fn** for the function keys.
 
 ## Remote Agent controls
 
-Open `mica-mesh agent --remote` to use an existing enrolment. The workspace starts stopped. Use `/enrol` with a fresh invitation to enrol this Mac or change its Controller. Select a model with `/model`. The release choices are Qwen2.5 Instruct 0.5B and 1.5B in Q4_K_M format. Each has a 2,048-token context. `/setup` shows the download and asks for consent. `/start` starts serving.
+Open `mica-mesh agent --remote`. The workspace checks the saved credential locally and stays stopped. On first use, press **Enter** and drag the invitation file into the terminal. You can also paste its path. Use `/enrol` to change the Controller. The saved address is for outbound sessions. Omit `--controller-address`, `--worker-listen` and `--advertise-address`.
 
-While stopped, `/doctor` checks the local runtime port. The remote Agent connects outbound and skips the LAN listener check.
+Use `/model` to select Qwen2.5 Instruct 0.5B or 1.5B in Q4_K_M format. Each has a 2,048-token context. `/setup` shows the download and asks for consent. Once the files are ready, press **S** to start. On later launches you can press **S** directly.
+
+The home screen counts requests that finished on this Agent since `/start`. A cancellation counts as a finished attempt. A rejection before admission does not. The result describes local generation. Check the client for delivery. Use `/status` to compare the last request ID with the client's `X-Request-Id` header. The summary resets on restart. [Controller usage counts](api.md#inspect-private-counts) persist separately.
+
+While stopped, `/doctor` checks the saved credential and local runtime port. It skips the LAN listener and makes no connection. Only a live session confirms that the Controller still accepts this Mac.
 
 While stopped, `/power` toggles mains-only serving. `/activity` toggles a pause until five minutes have passed since the last local input. Both settings apply to new admissions. A request already running keeps its slot through completion and cleanup. Read the pause reason in Agent status or on the Controller.
 

@@ -86,7 +86,7 @@ Streaming, limits, and error codes are in the [API reference](docs/api.md).
 | Cancellation, cleanup, Agent loss, and Controller restart | Implemented; automated tests and one-Mac native checks pass |
 | Two-Mac test | Passed on 9 December 2026: all 11 checks with an Intel Controller and two Agents on one Apple silicon Mac. Agents on two separate Apple silicon Macs not yet tested. See the [runbook](docs/two-mac-test.md). |
 | Intel Controller | CI cross-builds it and smoke-checks it on an Intel runner. Passed the two-Mac test as the Controller. |
-| Remote Linux Controller and Mac Agent | An OpenAI Python client completed JSON and streamed requests through a local Linux x86-64 container to an M4 Pro. The public-host and hotspot check is pending. |
+| Remote Linux Controller and Mac Agent | A public Linux x86-64 Controller routed JSON and streaming requests to an M4 Pro. A separate client also confirmed a successful request. Cancellation and recovery after a simulated Agent stall passed. A physical network change remains to be tested. |
 | Signed and notarized package | Pending |
 
 The Stage 2 checkpoint also requires two physical Apple silicon Agents and four weeks of outside use.

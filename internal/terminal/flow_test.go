@@ -141,12 +141,45 @@ func TestRemoteDiagnosisChecksOnlyRuntimePort(t *testing.T) {
 	e := testEffects()
 	e.diagnose = doctor.Run
 	layout := setup.Layout{ReleaseRoot: t.TempDir(), DataRoot: t.TempDir()}
-	h := startSession(t, Options{Config: cfg, Role: config.RoleWorker, Network: app.Remote, Layout: layout}, e)
+	h := startSession(t, Options{Config: cfg, Role: config.RoleWorker, Network: app.Remote, Layout: layout, RemoteDir: layout.DataRoot}, e)
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
 	h.act(action{kind: diagnose})
 	s := h.await(t, func(s sessionSnapshot) bool { return strings.Contains(s.diagnosis, "configuration ·") })
 	if strings.Contains(s.diagnosis, "Agent port · failed") || !strings.Contains(s.diagnosis, "runtime port · failed") {
 		t.Errorf("wrong remote port checks: %s", s.diagnosis)
+	}
+	if !strings.Contains(s.diagnosis, "Agent credential · failed") || !strings.Contains(s.diagnosis, "/enrol") {
+		t.Errorf("no recovery for missing enrolment: %s", s.diagnosis)
+	}
+}
+
+func TestRemoteAgentRequiresEnrolmentBeforeStartup(t *testing.T) {
+	e := testEffects()
+	e.check = func(context.Context, Options) (Options, bool, error) {
+		t.Error("checked model files before enrolment")
+		return Options{}, false, errors.New("unexpected setup")
+	}
+	dir := t.TempDir()
+	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Remote, Layout: setup.Layout{DataRoot: dir}, RemoteDir: dir}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy && s.needsEnrolment() })
+	h.act(action{kind: startAgent})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && strings.Contains(s.notice, "/enrol") })
+	h.act(action{kind: enrolAgent, value: "https://example.org#PRIVATE_TOKEN"})
+	s := h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && strings.Contains(s.notice, "Enrolment failed") })
+	if strings.Contains(s.notice, "PRIVATE_TOKEN") || !s.needsEnrolment() {
+		t.Fatal("an invalid invitation path exposed its contents or changed enrolment")
+	}
+}
+
+func TestInvitationPath(t *testing.T) {
+	t.Setenv("HOME", "/Users/test")
+	for _, input := range []string{"~/Mesh Files/invite", " '/Users/test/Mesh Files/invite' ", "\"/Users/test/Mesh Files/invite\"", "/Users/test/Mesh\\ Files/invite "} {
+		if got := invitationPath(input); got != "/Users/test/Mesh Files/invite" {
+			t.Errorf("invitationPath(%q) = %q", input, got)
+		}
+	}
+	if got := invitationPath("$HOME/$(whoami)"); got != "$HOME/$(whoami)" {
+		t.Error("expanded shell syntax in invitation path")
 	}
 }
 

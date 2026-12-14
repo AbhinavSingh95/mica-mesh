@@ -68,7 +68,10 @@ func (m *screen) View() tea.View {
 		label, editor := "Controller address", m.prompt
 		editor.Placeholder = "HOST:PORT, for example 192.168.1.20:50051"
 		if m.input == enrolAgent {
-			label, editor.Placeholder = "Agent invitation file", "Path to the file from your Controller"
+			label, editor.Placeholder = "Agent invitation file · Drag it here or paste its path", "~/Downloads/invitation"
+			if m.state.enrolment.info.Address != "" {
+				label += "\nA successful enrolment replaces the credential for " + cleanText(m.state.enrolment.info.Address)
+			}
 		}
 		if m.input == changePort {
 			label, editor.Placeholder = "Runtime port", "1–65535"
@@ -470,7 +473,7 @@ func (m *screen) agentStatusView() string {
 	membership := "Waiting for Controller"
 	if m.state.agent.Membership.Registered {
 		membership = "Connected"
-	} else if m.state.agent.Membership.ControllerAddress != "" {
+	} else if m.state.agent.Membership.ControllerAddress != "" || m.state.network == app.Remote {
 		membership = "Connecting"
 	}
 	if m.state.phase != running {
@@ -486,7 +489,7 @@ func (m *screen) agentStatusView() string {
 		runtimeLine += " " + m.activity()
 	}
 	memberLine := m.statusLabel(membership)
-	if address := m.state.agent.Membership.ControllerAddress; address != "" {
+	if address := m.agentController(); address != "" {
 		memberLine += m.styles.muted.Render(" · " + cleanText(address))
 	}
 	if m.state.phase == running && membership != "Connected" {
@@ -494,6 +497,9 @@ func (m *screen) agentStatusView() string {
 	}
 	if reason := m.state.agent.Report.GetPauseReason(); reason != "" && m.state.phase == running {
 		memberLine += "\nServing paused · " + cleanText(reason)
+	}
+	if problem := m.state.agent.Membership.Problem; problem != "" && !m.state.agent.Membership.Registered {
+		memberLine += "\n" + m.styles.failure.Render(cleanText(problem))
 	}
 	return style.Bold(true).Render(runtimeLine) + "\n" + memberLine
 }
@@ -503,7 +509,7 @@ func (m *screen) agentStatusView() string {
 // The card shows a runtime from /start until it stops.
 func (m *screen) agentStopped() bool {
 	switch m.state.phase {
-	case idle, profiling, checking, preparing, failed:
+	case idle, enrolling, profiling, checking, preparing, failed:
 		return true
 	}
 	return false
@@ -524,11 +530,7 @@ func (m *screen) agentView(budget int) string {
 		if m.roomy() {
 			gap = "\n\n"
 		}
-		// S always starts: /start checks the files and names /setup if they are missing.
-		next := m.styles.accent.Render("Enter Prepare files (/setup)") + "\n" + m.styles.muted.Render("S Start serving (/start)")
-		if m.state.modelPrepared {
-			next = m.styles.accent.Render("S Start serving (/start)")
-		}
+		var next string
 		notice := m.state.notice
 		switch {
 		case m.state.phase == failed:
@@ -540,17 +542,28 @@ func (m *screen) agentView(budget int) string {
 			}
 		case m.state.phase == profiling:
 			next = m.styles.accent.Render(m.activity() + " Collecting hardware information…")
+		case m.state.phase == enrolling:
+			next = m.styles.accent.Render(m.activity() + " Enrolling with the Controller…")
 		case m.state.phase == preparing:
 			next = m.preparationView()
 		case m.state.phase == checking || m.state.operationBusy:
 			next = m.styles.accent.Render(m.activity() + " Checking local files…")
+		case m.state.needsEnrolment():
+			next = m.styles.accent.Render("Enter Join a Controller (/enrol)") + "\n" + cleanText(m.state.enrolment.problem)
+		case m.state.modelPrepared:
+			next = m.styles.accent.Render("S Start serving (/start)")
+		default:
+			next = m.styles.accent.Render("Enter Prepare files (/setup)") + "\n" + m.styles.muted.Render("S Start serving (/start)")
 		}
 		out += gap + next
-		out += gap + m.detailGroup("", [][2]string{{"Model", model}, {"Runtime", "Stopped"}, {"Profile", profile}})
-		out += "\n" + m.styles.muted.Render("Use /profile for optional inventory.")
 		if notice != "" {
-			out += "\n\n" + cleanText(notice)
+			out += "\n" + cleanText(notice)
 		}
+		if address := m.state.enrolment.info.Address; address != "" {
+			out += gap + m.styles.muted.Render("Saved Controller · "+cleanText(address))
+		}
+		out += gap + m.detailGroup("", [][2]string{{"Runtime", "Stopped"}, {"Model", m.agentModel() + " · " + model}, {"Profile", profile}})
+		out += "\n" + m.styles.muted.Render("Use /profile for optional inventory.")
 		if m.state.profileNotice != "" {
 			out += "\n" + cleanText(m.state.profileNotice)
 		}
@@ -577,20 +590,17 @@ func (m *screen) agentView(budget int) string {
 		inner -= 4 // Card border and padding.
 	}
 	out := spread(name, m.agentChip(), inner) + "\n" + m.agentStatusView() + "\n" + m.styles.muted.Render("Model    "+cleanText(m.agentModel()))
+	if m.state.phase == running && m.state.agent.Membership.Registered {
+		out += "\n" + m.requestActivity(false)
+	}
 	if m.roomy() {
 		out = m.card(out)
 	}
 	if m.state.agent.Report != nil && m.state.agent.Report.LastError != "" {
 		out += "\n" + m.styles.failure.Render(cleanText(m.state.agent.Report.LastError)) + "\n/stop, then /port to change the runtime port. /doctor shows details."
 	}
-	if m.state.phase == running && !m.state.agent.Membership.Registered {
-		problem := m.state.agent.Membership.Problem
-		if problem == "" {
-			problem = m.state.discoveryProblem
-		}
-		if problem != "" {
-			out += "\n" + m.styles.failure.Render(cleanText(problem))
-		}
+	if m.state.phase == running && !m.state.agent.Membership.Registered && m.state.agent.Membership.Problem == "" && m.state.discoveryProblem != "" {
+		out += "\n" + m.styles.failure.Render(cleanText(m.state.discoveryProblem))
 	}
 	if m.state.notice != "" {
 		out += "\n" + m.styles.waiting.Render(cleanText(m.state.notice))
@@ -624,7 +634,7 @@ func (m *screen) agentView(budget int) string {
 	if m.state.phase == running {
 		switch {
 		case m.state.agent.Membership.Registered && m.roomy():
-			out += "\n\n" + m.styles.muted.Render("Leave this terminal open to serve requests.")
+			out += "\n\n" + m.styles.muted.Render("Leave this terminal open. Use /status for details or /stop to stop serving.")
 		case !m.state.agent.Membership.Registered && len(m.state.candidates) == 0:
 			if command := m.peerCommand(); command != "" {
 				where := "On the Controller Mac, run"
@@ -633,7 +643,9 @@ func (m *screen) agentView(budget int) string {
 				}
 				out += "\n" + where + "\n" + m.styles.accent.Render(command)
 			} else if m.state.network == app.Remote {
-				out += "\nCheck the remote Controller and this Mac’s connection. Use /status for the session address."
+				if m.state.agent.Membership.Problem == "" {
+					out += "\nOpening an outbound session. Use /status for details."
+				}
 			} else {
 				out += "\nCheck the Controller at " + cleanText(m.state.cfg.ControllerAddress) + ". Use /controller for connection options."
 			}
@@ -645,10 +657,10 @@ func (m *screen) agentView(budget int) string {
 	return m.panel(out, footer, budget)
 }
 
-// agentModel names the served model; the default model has a short name.
+// agentModel keeps the home card compact. /status shows the exact API model ID.
 func (m *screen) agentModel() string {
-	if m.state.cfg.Model == config.Default().Model {
-		return "Qwen2.5 0.5B"
+	if model, ok := config.LookupModel(m.state.cfg.Model); ok {
+		return model.Name
 	}
 	return m.state.cfg.Model
 }
@@ -715,29 +727,88 @@ func (m *screen) diagnosisView(text string) string {
 	return strings.Join(out, "\n")
 }
 
+func (m *screen) agentController() string {
+	if address := m.state.agent.Membership.ControllerAddress; address != "" {
+		return address
+	}
+	if m.state.network == app.Remote {
+		if m.state.agent.Endpoint != "" {
+			return m.state.agent.Endpoint
+		}
+		return m.state.enrolment.info.Address
+	}
+	return m.state.cfg.ControllerAddress
+}
+
+func (m *screen) requestActivity(details bool) string {
+	r := m.state.agent.Requests
+	count, last := "None finished yet", ""
+	if r.Finished > 0 {
+		count = fmt.Sprintf("%d of %d successful", r.Succeeded, r.Finished)
+		last = r.LastResult.String() + " · " + duration(r.LastDuration) + " · " + r.LastEnd.Local().Format("15:04:05")
+	}
+	if !details {
+		out := "Requests  " + count
+		if r.Finished != 0 {
+			out += "\nLast      " + last
+		}
+		return out
+	}
+	rows := [][2]string{{"Finished", count}}
+	if id := m.state.agent.Report.GetActiveRequestId(); id != "" {
+		rows = append(rows, [2]string{"Active request", id})
+	}
+	if r.Finished != 0 {
+		rows = append(rows, [2]string{"Last result", last}, [2]string{"Last request ID", r.LastID})
+	}
+	return m.detailGroup("Requests since start", rows)
+}
+
 func (m *screen) agentDetails() string {
 	endpoint := m.state.agent.Endpoint
 	if endpoint == "" {
 		endpoint = m.listener()
 	}
-	controller := m.state.agent.Membership.ControllerAddress
-	if controller == "" {
-		controller = m.state.cfg.ControllerAddress
-	}
+	controller := m.agentController()
 	if controller == "" {
 		controller = "Not selected"
 	}
-	agentAddress := [2]string{"Agent listen", endpoint}
+	connections := [][2]string{{"Agent listen", endpoint}, {"Controller address", controller}}
 	if m.state.network == app.Remote {
-		agentAddress = [2]string{"Agent connection", "Outbound"}
+		info := m.state.enrolment.info
+		connections = [][2]string{{"Outbound session", controller}}
+		if info.Address != "" && info.Address == controller {
+			api := info.APIBaseURL
+			if api == "" {
+				api = "Ask the owner for the HTTPS base URL"
+			}
+			connections = append(connections, [2]string{"Application API", api}, [2]string{"Credential expiry", info.ExpiresAt.Local().Format("02 Jan 2006")})
+		} else if m.state.needsEnrolment() {
+			connections = append(connections, [2]string{"Enrolment", m.state.enrolment.problem + " Use /enrol."})
+		}
 	}
-	out := m.detailGroup("Connections", [][2]string{agentAddress, {"Runtime address", fmt.Sprintf("127.0.0.1:%d", m.state.cfg.RuntimePort)}, {"Controller address", controller}}) + "\n\n" +
-		m.detailGroup("Model", [][2]string{{"Model", m.agentModel()}})
-	out += "\n\n" + m.detailGroup("Serving rules", [][2]string{{"Mains only", fmt.Sprint(m.state.cfg.MainsOnly)}, {"Pause during use", fmt.Sprint(m.state.cfg.PauseOnUse)}})
+	connections = append(connections, [2]string{"Runtime address", fmt.Sprintf("127.0.0.1:%d", m.state.cfg.RuntimePort)})
+	out := m.detailGroup("Connections", connections) + "\n\n" +
+		m.detailGroup("Model", [][2]string{{"Model ID", m.state.cfg.Model}})
+	var identity [][2]string
 	if m.state.agent.WorkerID != "" || m.state.agent.Hostname != "" {
-		out += "\n\n" + m.detailGroup("Identity", [][2]string{{"Name", agentName(m.state.agent.WorkerID)}, {"Host", m.state.agent.Hostname}, {"Agent ID", m.state.agent.WorkerID}})
+		identity = [][2]string{{"Name", agentName(m.state.agent.WorkerID)}, {"Host", m.state.agent.Hostname}, {"Agent ID", m.state.agent.WorkerID}}
 	}
+	if info := m.state.enrolment.info; info.EnrolmentID != "" && info.Address == controller {
+		identity = append(identity, [2]string{"Enrolment ID", info.EnrolmentID})
+	}
+	if len(identity) > 0 {
+		out += "\n\n" + m.detailGroup("Identity", identity)
+	}
+	out += "\n\n" + m.detailGroup("Serving rules", [][2]string{{"Mains only", onOff(m.state.cfg.MainsOnly)}, {"Pause during use", onOff(m.state.cfg.PauseOnUse)}})
 	return out
+}
+
+func onOff(enabled bool) string {
+	if enabled {
+		return "On"
+	}
+	return "Off"
 }
 
 // labelWidth fits the longest detail label, "Controller endpoint".

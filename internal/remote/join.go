@@ -64,14 +64,23 @@ func (a *Authority) EnrolHandler(port int) http.Handler {
 // Origin accepts an HTTPS origin only. Errors omit the input, which may contain a token.
 func Origin(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") || (u.Path != "" && u.Path != "/") {
 		return nil, errors.New("supply the public HTTPS origin for this Controller")
+	}
+	if strings.HasSuffix(u.Host, ":") || u.Port() != "" && !validPort(u.Port()) {
+		return nil, errors.New("supply a Controller port from 1 to 65535")
 	}
 	return u, nil
 }
 
+func validPort(port string) bool {
+	n, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && n != 0
+}
+
 type agentFile struct {
 	Address string
+	APIPort string // Empty for credentials saved before we recorded the HTTPS port.
 	PEM     []byte
 }
 
@@ -133,8 +142,12 @@ func Enrol(ctx context.Context, invitation, dir string) error {
 		return fmt.Errorf("connect to the Controller. Check its hostname and HTTPS certificate: %w", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusCreated {
-		return fmt.Errorf("Controller returned HTTP %d. Request a fresh invitation", response.StatusCode)
+	switch response.StatusCode {
+	case http.StatusCreated:
+	case http.StatusUnauthorized:
+		return errors.New("the invitation is invalid, expired or already used. Ask the owner for a new one")
+	default:
+		return fmt.Errorf("Controller returned HTTP %d. Ask the owner to check the Controller", response.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, 8193))
 	if err != nil {
@@ -148,35 +161,72 @@ func Enrol(ctx context.Context, invitation, dir string) error {
 	if err != nil || !pub.Equal(cert.PublicKey) {
 		return errors.New("issued certificate does not match the Agent key")
 	}
+	if err := checkAgentCertificate(cert); err != nil {
+		return err
+	}
 	bundle, err := keyPairPEM(result.Certificate, priv)
 	if err != nil {
 		return err
 	}
-	data, err = json.Marshal(agentFile{net.JoinHostPort(u.Hostname(), strconv.Itoa(result.Port)), bundle})
+	saved := agentFile{Address: net.JoinHostPort(u.Hostname(), strconv.Itoa(result.Port)), APIPort: u.Port(), PEM: bundle}
+	if saved.APIPort == "" {
+		saved.APIPort = "443"
+	}
+	data, err = json.Marshal(saved)
 	if err != nil {
 		return err
 	}
 	return publish(filepath.Join(dir, AgentFile), data, true)
 }
 
-// AgentIdentity loads only at explicit remote start. The server uses the same
-// public DNS name as the trusted HTTPS enrolment endpoint.
-func AgentIdentity(dir string) (string, *tls.Config, error) {
+// AgentInfo is safe to display. Only the session owner needs the key pair.
+type AgentInfo struct {
+	Address, APIBaseURL, EnrolmentID string
+	ExpiresAt                        time.Time
+}
+
+func checkAgentCertificate(cert *x509.Certificate) error {
+	now := time.Now()
+	if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+		return errors.New("Agent certificate is outside its validity period. Check this Mac’s clock or enrol again")
+	}
+	return nil
+}
+
+// AgentIdentity checks the saved credential locally. Only a successful
+// session can confirm that the Controller still accepts this Agent.
+func AgentIdentity(dir string) (AgentInfo, *tls.Config, error) {
 	data, err := readRecord(filepath.Join(dir, AgentFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return AgentInfo{}, nil, fmt.Errorf("no saved Agent credential. Use /enrol with an invitation file: %w", err)
+	}
 	if err != nil {
-		return "", nil, fmt.Errorf("read Agent identity: %w. Enrol this Mac first", err)
+		return AgentInfo{}, nil, fmt.Errorf("read Agent identity: %w. Check file permissions", err)
 	}
 	var saved agentFile
 	if err := json.Unmarshal(data, &saved); err != nil {
-		return "", nil, errors.New("invalid Agent credential. Enrol this Mac again")
+		return AgentInfo{}, nil, errors.New("invalid Agent credential. Enrol this Mac again")
 	}
-	host, _, err := net.SplitHostPort(saved.Address)
-	if err != nil || host == "" {
-		return "", nil, errors.New("invalid saved Controller address. Enrol this Mac again")
+	target, err := Origin("https://" + saved.Address)
+	if err != nil || target.Host != saved.Address || target.Port() == "" || saved.APIPort != "" && !validPort(saved.APIPort) {
+		return AgentInfo{}, nil, errors.New("invalid saved Controller address. Enrol this Mac again")
 	}
 	pair, err := tls.X509KeyPair(saved.PEM, saved.PEM)
 	if err != nil {
-		return "", nil, errors.New("invalid Agent key pair. Enrol this Mac again")
+		return AgentInfo{}, nil, errors.New("invalid Agent key pair. Enrol this Mac again")
 	}
-	return saved.Address, &tls.Config{MinVersion: tls.VersionTLS13, ServerName: host, Certificates: []tls.Certificate{pair}}, nil
+	if pair.Leaf == nil {
+		pair.Leaf, err = x509.ParseCertificate(pair.Certificate[0])
+		if err != nil {
+			return AgentInfo{}, nil, err
+		}
+	}
+	if err := checkAgentCertificate(pair.Leaf); err != nil {
+		return AgentInfo{}, nil, err
+	}
+	info := AgentInfo{Address: saved.Address, EnrolmentID: pair.Leaf.Subject.CommonName, ExpiresAt: pair.Leaf.NotAfter}
+	if saved.APIPort != "" {
+		info.APIBaseURL = "https://" + net.JoinHostPort(target.Hostname(), saved.APIPort) + "/v1"
+	}
+	return info, &tls.Config{MinVersion: tls.VersionTLS13, ServerName: target.Hostname(), Certificates: []tls.Certificate{pair}}, nil
 }

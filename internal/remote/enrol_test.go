@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,54 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
+
+func TestSavedAgentCredentialWithoutAPIPort(t *testing.T) {
+	dir := t.TempDir()
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	cert := &x509.Certificate{NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}
+	for _, expired := range []bool{false, true} {
+		if expired {
+			cert.NotAfter = now.Add(-time.Minute)
+		}
+		der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair, err := keyPairPEM(der, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(map[string]any{"Address": "mesh.example.org:5443", "PEM": pair})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, AgentFile), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		info, identity, err := AgentIdentity(dir)
+		if expired {
+			if err == nil || identity != nil {
+				t.Error("accepted an expired credential")
+			}
+		} else if err != nil || info.Address != "mesh.example.org:5443" || info.APIBaseURL != "" || identity.ServerName != "mesh.example.org" {
+			t.Fatalf("old credential: %+v, %v", info, err)
+		}
+	}
+}
+
+func TestInvitationRejectsInvalidPortsAndFragments(t *testing.T) {
+	for _, suffix := range []string{":", ":0", ":65536", "#", "#token"} {
+		if _, err := Origin("https://mesh.example.org" + suffix); err == nil {
+			t.Errorf("accepted an invitation origin ending in %q", suffix)
+		}
+	}
+}
 
 func TestInvitationExpiryReuseAndRevocation(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "controller")

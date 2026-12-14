@@ -507,6 +507,18 @@ func TestControllerNeedsNoAssets(t *testing.T) {
 	}
 }
 
+func TestRemoteAgentRejectsLANOverrides(t *testing.T) {
+	for flag, value := range map[string]string{
+		"--controller-address": "127.0.0.1:50051",
+		"--worker-listen":      "0.0.0.0:50052",
+		"--advertise-address":  "192.168.1.2",
+	} {
+		if _, err := parse([]string{"agent", "--remote", flag, value}); err == nil || !strings.Contains(err.Error(), flag) {
+			t.Errorf("remote Agent with %s: %v", flag, err)
+		}
+	}
+}
+
 func TestRemoteControllerListenerPrecedence(t *testing.T) {
 	for _, tc := range []struct {
 		config, flag, want string
