@@ -112,7 +112,7 @@ func TestStockGuidedAgentConsentHasNoEffects(t *testing.T) {
 			p := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
 			p.await("Agent workspace")
 			p.await("Ctrl-C Exit")
-			p.await("Enter Prepare files")
+			p.await("[Enter] Prepare files")
 			p.send("\r")
 			p.await("Y Prepare")
 			for _, text := range []string{"qwen2.5-0.5b-instruct-q4_k_m", "491400032", "https://huggingface.co/", "/model.gguf"} {
@@ -340,7 +340,7 @@ func TestStockGuidedSetupOffersConsentForStaleReceipt(t *testing.T) {
 	}
 	proxy := newHeldSetupProxy(t)
 	p := startTerminal(t, binary, []string{"agent", "--local"}, proxy.env(t, home))
-	p.await("Enter Prepare files")
+	p.await("[Enter] Prepare files")
 	p.send("\r")
 	p.await("Y Prepare")
 	p.send("n")

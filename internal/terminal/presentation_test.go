@@ -19,21 +19,41 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-func TestRemoteRouteVisibleFromPicker(t *testing.T) {
-	for _, size := range []tea.WindowSizeMsg{{Width: 40, Height: 12}, {Width: 60, Height: 24}, {Width: 80, Height: 24}} {
+func TestRoleAndAgentActionsStayTogether(t *testing.T) {
+	for _, size := range []tea.WindowSizeMsg{
+		{Width: 40, Height: 12}, {Width: 60, Height: 24}, {Width: 80, Height: 24},
+		{Width: 210, Height: 84}, {Width: 350, Height: 84},
+	} {
 		m := newScreen(Options{Config: config.Default()})
 		m.Update(size)
-		text := ansi.Strip(m.View().Content)
-		if !strings.Contains(text, "Controller") || !strings.Contains(text, "Choose Agent, then press R.") || !strings.Contains(text, "Enter Open") {
-			t.Errorf("missing role guidance:\n%s", text)
+		// Read the first terminal-sized block. A control at the far edge of a
+		// desktop window is easy to miss even if it exists in the full output.
+		firstBlock := func() string {
+			lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+			lines = lines[:min(20, len(lines))]
+			for i, line := range lines {
+				lines[i] = ansi.Truncate(line, 80, "")
+			}
+			return strings.Join(lines, "\n")
 		}
-		m.state.role, m.state.phase = config.RoleWorker, idle
-		text = ansi.Strip(m.View().Content)
-		for _, hint := range []string{"R ", "M Model", "Enter Prepare files", "S Start serving"} {
-			if !strings.Contains(text, hint) {
-				t.Errorf("missing %q:\n%s", hint, text)
+		picker := firstBlock()
+		for _, want := range []string{"Controller", "Agent", "Enter Open"} {
+			if !strings.Contains(picker, want) {
+				t.Errorf("%v: missing %q:\n%s", size, want, picker)
 			}
 		}
+		if strings.Contains(picker, "press R") || strings.Contains(picker, "Remote?") {
+			t.Errorf("picker offers an Agent-only shortcut:\n%s", picker)
+		}
+		m.state.role, m.state.phase, m.state.canChooseLocal = config.RoleWorker, idle, true
+		text := firstBlock()
+		for _, hint := range []string{"[R] Use a remote Controller", "[Enter] Prepare files", "[S] Start with prepared files", "/ Commands", "Ctrl-C Exit"} {
+			if !strings.Contains(text, hint) {
+				t.Errorf("%v: missing %q:\n%s", size, hint, text)
+			}
+		}
+		typeKeys(m, "R")
+		requireAction(t, m, action{kind: useRemoteNetwork})
 	}
 }
 
@@ -76,7 +96,7 @@ func TestRemoteWorkspaceAndRequestDetails(t *testing.T) {
 	m := newScreen(Options{Config: cfg, Role: config.RoleWorker, Network: app.Remote})
 	m.state.enrolment.problem = "No saved credential. Ask the owner for an invitation file."
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
-	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "Enter Join a Controller (/enrol)") || strings.Contains(text, "Start serving") {
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "[Enter] Join a Controller") || strings.Contains(text, "[S] Start") {
 		t.Fatalf("remote first step: %s", text)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -87,6 +107,9 @@ func TestRemoteWorkspaceAndRequestDetails(t *testing.T) {
 	m.state.enrolment.problem = ""
 	info := &m.state.enrolment.info
 	info.Address, info.ExpiresAt = "mesh.example.org:5443", time.Now().AddDate(1, 0, 0)
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "[A] App setup") || !strings.Contains(text, info.Address) || strings.Contains(text, "[R] Use a remote Controller") {
+		t.Fatalf("saved remote workspace has the wrong connection controls:\n%s", text)
+	}
 	if text := ansi.Strip(m.statusView()); !strings.Contains(text, info.Address) || strings.Contains(text, "lan.example.org") || !strings.Contains(text, "Ask the owner") {
 		t.Fatalf("existing credential with unknown HTTPS port: %s", text)
 	}
@@ -124,7 +147,7 @@ func TestAgentWorkspaceShowsStorageAndCompactNextAction(t *testing.T) {
 	}
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
 	text := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Enter Prepare files", "/setup", "Stopped", "/ Commands"} {
+	for _, want := range []string{"[Enter] Prepare files", "[M] Model", "Stopped", "/ Commands"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("compact workspace hides %q: %s", want, text)
 		}
@@ -543,13 +566,15 @@ func TestAgentWorkspaceHomeExplainsNextStep(t *testing.T) {
 	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
 	m.state.phase = idle
 	text := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Agent workspace", "Stopped", "/setup", "/profile", "optional", "/ Commands"} {
+	for _, want := range []string{"Agent workspace", "Stopped", "[Enter] Prepare files", "[M] Change model", "Profile", "Optional", "/ Commands"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("workspace missing %q:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "Waiting for Controller") || strings.Contains(text, "Runtime address") {
-		t.Fatalf("stopped Agent looks like a running service:\n%s", text)
+	for _, detail := range []string{"Waiting for Controller", "Runtime address", "/power", "/activity", "/profile"} {
+		if strings.Contains(text, detail) {
+			t.Errorf("unexpected %q on the stopped Agent home:\n%s", detail, text)
+		}
 	}
 }
 
@@ -607,17 +632,17 @@ func TestModelPreparationFinishesWithoutAnnouncingStartup(t *testing.T) {
 func TestWorkspaceBrandingIsQuietAndResponsive(t *testing.T) {
 	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
 	m.state.phase = idle
-	if !strings.Contains(ansi.Strip(m.View().Content), "MICA MESH") {
-		t.Fatal("standard workspace has no mesh wordmark")
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "o───o") || strings.Count(strings.ToLower(text), "mica mesh") != 1 {
+		t.Fatalf("expected a single product name and mesh mark:\n%s", text)
 	}
 	m.activateCommand("logs")
-	if strings.Contains(ansi.Strip(m.View().Content), "MICA MESH") {
-		t.Fatal("wordmark crowds the log view")
+	if strings.Contains(ansi.Strip(m.View().Content), "o───o") {
+		t.Fatal("mesh mark crowds the log view")
 	}
 	m.openPanel(homePanel)
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
 	v := m.View()
-	if strings.Contains(ansi.Strip(v.Content), "MICA MESH") || !strings.Contains(ansi.Strip(v.Content), "/ Commands") || lipgloss.Height(v.Content) > 12 {
+	if strings.Contains(ansi.Strip(v.Content), "o───o") || !strings.Contains(ansi.Strip(v.Content), "/ Commands") || lipgloss.Height(v.Content) > 12 {
 		t.Fatalf("compact workspace lost controls or kept decorative rows:\n%s", ansi.Strip(v.Content))
 	}
 }

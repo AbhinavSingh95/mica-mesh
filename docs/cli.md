@@ -339,7 +339,9 @@ Some keyboards need **Fn** for the function keys.
 
 ## Remote Agent controls
 
-Run `mica-mesh`, choose **Agent** and press **R**, or open `mica-mesh agent --remote` directly. The workspace checks the saved credential locally and stays stopped. On first use, press **Enter** and drag the invitation file into the terminal. You can also paste its path. Use `/enrol` to change the Controller. The saved address is for outbound sessions. Omit `--controller-address`, `--worker-listen` and `--advertise-address`.
+Run `mica-mesh` and choose **Agent**. In the Agent workspace, press **R** for **Use a remote Controller**. You can also open `mica-mesh agent --remote` directly.
+
+The Agent checks its saved credential on this Mac and stays stopped. If it shows **Join a Controller**, press **Enter** and drag the invitation file into the terminal. You can also paste its path. After enrolment, the workspace shows the saved Controller and **A** opens app setup. Use `/enrol` to change the Controller. Omit `--controller-address`, `--worker-listen` and `--advertise-address`.
 
 Use `/model` to select Qwen2.5 Instruct 0.5B or 1.5B in Q4_K_M format. Each has a 2,048-token context. `/setup` shows the download and asks for consent. Once the files are ready, press **S** to start. On later launches you can press **S** directly.
 

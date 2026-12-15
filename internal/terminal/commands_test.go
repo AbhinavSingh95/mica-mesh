@@ -59,17 +59,17 @@ func TestStoppedAgentShortcutRunsVisibleAction(t *testing.T) {
 		prepared       bool
 		want           actionKind
 	}{
-		{"setup", "Enter Prepare files", tea.KeyPressMsg{Code: tea.KeyEnter}, false, prepareModel},
-		{"start", "S Start serving", tea.KeyPressMsg{Code: 's', Text: "s"}, true, startAgent},
+		{"setup", "[Enter] Prepare files", tea.KeyPressMsg{Code: tea.KeyEnter}, false, prepareModel},
+		{"start", "[S] Start serving", tea.KeyPressMsg{Code: 's', Text: "s"}, true, startAgent},
 		// A returning Agent has not checked its files yet; /start checks them.
-		{"start", "S Start serving", tea.KeyPressMsg{Code: 's', Text: "s"}, false, startAgent},
+		{"start", "[S] Start with prepared files", tea.KeyPressMsg{Code: 's', Text: "s"}, false, startAgent},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
 			m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
 			m.state.modelPrepared = tc.prepared
 			text := ansi.Strip(m.View().Content)
-			for _, want := range []string{tc.label, "/" + tc.command, "/ Commands", "Ctrl-C", "Stopped"} {
+			for _, want := range []string{tc.label, "/ Commands", "Ctrl-C", "Stopped"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("compact Agent hides %q:\n%s", want, text)
 				}

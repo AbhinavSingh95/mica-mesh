@@ -144,7 +144,7 @@ The next time you open the Agent, its prepared files are still there. Press **S*
 
 Use a build with remote support. The earlier `0.1.0-rc.15` package does not have these controls. The Controller runs on the owner's Linux server. You only need the Agent terminal on this Mac.
 
-1. Run `mica-mesh` and choose **Agent**. Press **R** to use a remote Controller. The Agent stays stopped while it checks for a saved credential.
+1. Run `mica-mesh` and choose **Agent**. In the Agent workspace, press **R** beside **Controller**. The Agent stays stopped while it checks for a saved credential.
 2. If you see **Join a Controller**, ask the owner for a fresh invitation file. Press **Enter**, drag the file into the terminal and press **Enter** again. You can also paste the file path. The invitation works once and expires after ten minutes.
 3. Press **M** to review the models and download sizes. Use **Up** or **Down** and **Enter** to choose. **Esc** keeps the current model. Choose a model your app will request.
 4. Press **Enter** to check the files. If the Agent asks for approval, review the source, size and destination. Press **Y** to prepare the files or **N** to go back.

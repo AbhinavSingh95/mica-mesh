@@ -231,40 +231,46 @@ func (m *screen) editorView(label string, editor textarea.Model) (string, *tea.C
 	return label + "\n" + input, cursor
 }
 
+// Short menus keep their controls next to the choices, even in a tall terminal.
+// Longer notices use the same scrolling and pinned controls as other panels.
+func (m *screen) homeMenu(text, controls string, budget int) string {
+	footer := m.controlsView(controls)
+	rows := lipgloss.Height(m.wrap(text)) + lipgloss.Height(footer)
+	switch {
+	case rows > budget:
+		return m.panel(text, "PgUp/PgDn Details · "+controls, budget)
+	case rows < budget:
+		return text + "\n\n" + footer
+	}
+	return text + "\n" + footer
+}
+
 func (m *screen) pickerView(budget int) string {
-	text := m.brandView() + m.styles.accent.Bold(true).Render("Choose a role") + m.styles.muted.Render(" · One per terminal")
-	for i, choice := range []struct{ name, description, short string }{
-		{"Controller", "Send app requests to available Agents.", "Route requests"},
-		{"Agent", "Run a model on this Mac for a Controller.", "Run a model"},
+	text := m.heading("Choose a role", "One per terminal")
+	for i, role := range []struct{ name, detail, short string }{
+		{"Controller", "Route app requests to available Agents.", "Route requests"},
+		{"Agent", "Run a model for a local or remote Controller.", "Run a model"},
 	} {
-		prefix := "  "
-		style := m.styles.muted
+		prefix, style := "  ", m.styles.strong
+		border := m.styles.muted
 		if i == m.selection {
-			prefix, style = "› ", m.styles.selected
+			prefix, style = "› ", m.styles.selected.Bold(true)
+			border = m.styles.accent
 		}
-		line := style.Bold(true).Render(prefix + choice.name)
+		name := style.Render(prefix + role.name)
 		if m.roomy() {
-			card := m.styles.border
-			if i == m.selection {
-				card = card.BorderForeground(m.styles.accent.GetForeground())
-			}
-			line = card.Width(m.contentWidth()).Padding(0, 1).Render(line + "\n  " + choice.description)
+			rail := border.Render("│")
+			text += "\n\n" + rail + " " + name + "\n" + rail + "   " + m.styles.muted.Render(role.detail)
 		} else {
-			line += m.styles.muted.Render("  ·  " + choice.short)
+			text += "\n" + name + m.styles.muted.Render("  ·  "+role.short)
 		}
-		text += "\n" + line
 	}
 	if m.state.notice != "" {
 		text += "\n" + m.styles.failure.Render(cleanText(m.state.notice))
-	} else if m.state.network == app.LAN {
-		hint := "Remote? Choose Agent, then press R."
-		if m.roomy() {
-			hint = "\nRemote Controller? Choose Agent, then press R."
-		}
-		text += "\n" + m.styles.muted.Render(hint)
 	}
-	return m.panel(text, "↑/↓ Select · Enter Open · F1 Help · Ctrl-C or q Exit", budget)
+	return m.homeMenu(text, "↑/↓ Select · Enter Open · F1 Help · Ctrl-C or q Exit", budget)
 }
+
 func (m *screen) listener() string {
 	if m.state.role == config.RoleController {
 		return m.state.cfg.ControllerListen
@@ -322,7 +328,7 @@ func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea
 		header = spread(header, m.styles.muted.Render("API "+cleanText(m.state.apiBaseURL)), m.contentWidth())
 	}
 	if len(m.records) == 0 && !m.requestBusy() && m.roomy() && m.height >= 28 {
-		header = m.brandView() + header
+		header = m.heading("MICA MESH", "Inference, together.") + "\n\n" + header
 	}
 	header += "\n" + m.styles.muted.Render(spread("Each prompt is a new request.", "/api App setup", m.contentWidth()))
 	if notice := m.cleanupNotice(); notice != "" {
@@ -561,110 +567,145 @@ func (m *screen) agentView(budget int) string {
 }
 
 func (m *screen) workspaceView(budget int) string {
-	title := m.styles.accent.Bold(true).Render("Agent workspace")
-	idleNow := m.state.phase == idle && !m.state.operationBusy
-	if idleNow {
-		var hint string
-		switch m.state.network {
-		case app.LAN:
-			hint = "R Remote"
-			if m.roomy() {
-				hint = "R Use a remote Controller"
-			}
-		case app.Remote:
-			hint = "F3 Roles"
-			if !m.state.needsEnrolment() {
-				hint = "A App setup"
-			}
-		}
-		if hint != "" {
-			title = spread(title, m.styles.accent.Render(hint), m.contentWidth())
-		}
+	if m.state.phase == idle && !m.state.operationBusy {
+		return m.idleWorkspace(budget)
 	}
-	out := title
-	profile := "Not saved"
-	if !m.state.profile.CapturedAt.IsZero() {
-		profile = "Saved " + m.state.profile.CapturedAt.Local().Format("02 Jan 15:04")
-	}
-	model := "Not checked"
-	if m.state.modelPrepared {
-		model = "Prepared"
-	}
-	gap := "\n"
-	if m.roomy() {
-		gap = "\n\n"
-	}
-	var next string
-	notice := m.state.notice
-	switch {
-	case m.state.phase == failed:
-		// The failure and its recovery take the place of the next step.
-		head, rest, _ := strings.Cut(notice, "\n")
-		next, notice = m.styles.failure.Render("✗ "+cleanText(head)), ""
+	out := m.styles.accent.Bold(true).Render("Agent workspace")
+	switch m.state.phase {
+	case failed:
+		head, rest, _ := strings.Cut(m.state.notice, "\n")
+		out += "\n" + m.styles.failure.Render("✗ "+cleanText(head))
 		if rest != "" {
-			next += "\n" + cleanText(rest)
+			out += "\n" + cleanText(rest)
 		}
-	case m.state.phase == profiling:
-		next = m.styles.accent.Render(m.activity() + " Collecting hardware information…")
-	case m.state.phase == enrolling:
-		next = m.styles.accent.Render(m.activity() + " Enrolling with the Controller…")
-	case m.state.phase == checkingRemote:
-		next = m.styles.accent.Render(m.activity() + " Checking saved credential…")
-	case m.state.phase == preparing:
-		next = m.preparationView()
-	case m.state.phase == checking || m.state.operationBusy:
-		next = m.styles.accent.Render(m.activity() + " Checking local files…")
-	case m.state.needsEnrolment():
-		next = m.styles.accent.Bold(true).Render("Enter Join a Controller (/enrol)") + "\n" + cleanText(m.state.enrolment.problem)
-	case m.state.modelPrepared:
-		next = m.styles.accent.Bold(true).Render("S Start serving (/start)")
+	case profiling:
+		out += "\n" + m.styles.accent.Render(m.activity()+" Collecting hardware information…")
+	case enrolling:
+		out += "\n" + m.styles.accent.Render(m.activity()+" Enrolling with the Controller…")
+	case checkingRemote:
+		out += "\n" + m.styles.accent.Render(m.activity()+" Checking saved credential…")
+	case preparing:
+		out += "\n" + m.preparationView()
 	default:
-		next = m.styles.accent.Bold(true).Render("Enter Prepare files (/setup)") + "\n" + m.styles.muted.Render("S Start serving (/start)")
-		if m.roomy() {
-			next += m.styles.muted.Render("  ·  If files are ready")
-		}
+		out += "\n" + m.styles.accent.Render(m.activity()+" Checking local files…")
 	}
-	out += gap + next
-	if notice != "" {
-		out += "\n" + cleanText(notice)
-	}
-	if address := m.state.enrolment.info.Address; address != "" {
-		out += gap + m.styles.muted.Render("Saved Controller · "+cleanText(address))
+	if m.state.phase != failed && m.state.notice != "" {
+		out += "\n" + cleanText(m.state.notice)
 	}
 	if m.notice != "" {
 		out += "\n" + m.styles.waiting.Render(cleanText(m.notice))
 	}
-	if m.roomy() {
-		out += gap + m.detailGroup("", [][2]string{{"Runtime", "Stopped"}, {"Model", m.agentModel()}, {"Files", model}, {"Profile", profile}})
-	} else {
-		out += gap + m.styles.muted.Render("Stopped · "+cleanText(m.agentModel()))
-		out += "\n" + m.styles.muted.Render("Files · "+model)
+	out += "\n\n" + m.detailGroup("", [][2]string{{"Runtime", "Stopped"}, {"Model", m.agentModel()}})
+	footer := "/cancel Cancel · / Commands · Ctrl-C Cancel"
+	if m.state.phase == failed {
+		footer = "/retry · /doctor · /roles · / Commands · Ctrl-C Exit"
 	}
-	if idleNow && m.roomy() {
-		out += "\n\n" + m.styles.muted.Render("/power Mains only "+onOff(m.state.cfg.MainsOnly)+" · /activity Pause during use "+onOff(m.state.cfg.PauseOnUse))
-		out += "\n" + m.styles.muted.Render("Use /profile for optional inventory.")
+	return m.homeMenu(out, footer, budget)
+}
+
+func (m *screen) shortcut(key, label string) string {
+	return m.styles.accent.Bold(true).Render("["+key+"]") + " " + m.styles.accent.Render(label)
+}
+
+// Keep the keys next to their settings even on a very wide terminal.
+func (m *screen) workspaceSettings() string {
+	controller, hint := "Local network", ""
+	switch m.state.network {
+	case app.Local:
+		controller = "This Mac only"
+	case app.Remote:
+		controller = "Not enrolled"
+		if address := m.state.enrolment.info.Address; address != "" {
+			controller = cleanText(address)
+			hint = m.shortcut("A", "App setup")
+		}
+	case app.LAN:
+		hint = m.shortcut("R", "Use a remote Controller")
+		if m.state.canChooseLocal {
+			controller = "This Mac or LAN"
+		}
+	}
+	model := cleanText(m.agentModel())
+	if !m.roomy() {
+		var lines []string
+		if hint != "" {
+			lines = append(lines, hint)
+		}
+		if m.state.enrolment.info.Address != "" && lipgloss.Width(controller) <= m.contentWidth() {
+			lines = append(lines, m.styles.muted.Render(controller))
+		}
+		return strings.Join(append(lines, m.shortcut("M", "Model")+m.styles.muted.Render(" · "+model)), "\n")
+	}
+
+	modelAction := "Change model"
+	if m.state.manualModel {
+		modelAction = "Model details"
+	}
+	files := "Not checked"
+	if m.state.modelPrepared {
+		files = "Prepared"
+	}
+	profile := "Optional"
+	if !m.state.profile.CapturedAt.IsZero() {
+		profile = "Saved " + m.state.profile.CapturedAt.Local().Format("02 Jan 15:04")
+	}
+
+	// A long address gets its own line instead of moving all shortcuts.
+	const minWidth = len("This Mac or LAN")
+	valueWidth := max(minWidth, lipgloss.Width(controller))
+	if valueWidth > 24 {
+		valueWidth = minWidth
+	}
+	row := func(label, value, shortcut string) string {
+		line := m.styles.muted.Render(fmt.Sprintf("%-12s", label)) + value
+		if shortcut == "" {
+			return line
+		}
+		if gap := valueWidth - lipgloss.Width(value); gap >= 0 {
+			return line + strings.Repeat(" ", gap+2) + shortcut
+		}
+		return line + "\n" + shortcut
+	}
+	return strings.Join([]string{
+		row("Controller", controller, hint),
+		row("Model", model, m.shortcut("M", modelAction)),
+		row("Files", files, ""),
+		row("Profile", profile, ""),
+	}, "\n")
+}
+
+func (m *screen) idleWorkspace(budget int) string {
+	footer := "/ Commands · Ctrl-C Exit"
+	gap := "\n"
+	if m.roomy() {
+		footer = "/ Commands · F3 Roles · Ctrl-C Exit"
+		gap = "\n\n"
+	}
+	out := m.heading("Agent workspace", "Stopped") + gap + m.workspaceSettings() + gap
+	primary := m.styles.selected.Bold(true)
+	switch {
+	case m.state.needsEnrolment():
+		out += primary.Render(" [Enter] Join a Controller ")
+		out += "\n" + cleanText(m.state.enrolment.problem)
+	case m.state.modelPrepared:
+		out += primary.Render(" [S] Start serving ")
+	default:
+		out += primary.Render(" [Enter] Prepare files ")
+		if m.roomy() {
+			out += "  " + m.styles.muted.Render("Downloads need your approval.")
+		}
+		footer = "[S] Start with prepared files · " + footer
+	}
+	if m.state.notice != "" {
+		out += "\n" + cleanText(m.state.notice)
+	}
+	if m.notice != "" {
+		out += "\n" + m.styles.waiting.Render(cleanText(m.notice))
 	}
 	if m.state.profileNotice != "" {
 		out += "\n" + cleanText(m.state.profileNotice)
 	}
-	footer := "/ Commands · Ctrl-C Exit"
-	if m.state.operationBusy {
-		footer = "/cancel Cancel · / Commands · Ctrl-C Cancel"
-	} else if m.state.phase == failed {
-		footer = "/retry · /doctor · /roles · " + footer
-	} else {
-		footer = "M Model · " + footer
-		if m.roomy() {
-			footer += " · F2 Doctor · F3 Roles"
-		}
-	}
-	rows := lipgloss.Height(m.wrap(out)) + lipgloss.Height(m.controlsView(footer))
-	if rows > budget {
-		footer = "PgUp/PgDn Details · " + footer
-	} else if brand := m.brandView(); rows+strings.Count(brand, "\n") <= budget {
-		out = brand + out
-	}
-	return m.panel(out, footer, budget)
+	return m.homeMenu(out, footer, budget)
 }
 
 func (m *screen) liveAgentView(budget int) string {
