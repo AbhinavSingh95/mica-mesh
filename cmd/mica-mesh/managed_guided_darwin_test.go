@@ -104,6 +104,75 @@ func noActivatedSetup(t *testing.T, home string) {
 	}
 }
 
+func TestBareAgentGuidesLocalSetupBeforeConsent(t *testing.T) {
+	binary, home, _ := consentBundle(t)
+	proxy := newHeldSetupProxy(t)
+	p := startTerminal(t, binary, []string{"agent"}, proxy.env(t, home))
+	p.await("Choose a model")
+	p.send("\r")
+	p.await("Where is the Controller?")
+	p.await("› This device only")
+	p.send("\r")
+	p.await("Review setup")
+	p.await("This device only")
+	p.await("Download needed")
+	p.await("Y Prepare model")
+	p.send("\rd")
+	p.await("https://huggingface.co/")
+	p.await("/model.gguf")
+	p.send("\x1b")
+	p.await("Y Prepare model")
+	p.send("n")
+	p.await("Where is the Controller?")
+	p.finish(nil, "/quit\r")
+	select {
+	case host := <-proxy.requests:
+		t.Fatalf("download without consent: %s", host)
+	default:
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("setup changed the home directory before consent: %v, %v", entries, err)
+	}
+}
+
+func TestAgentReviewDistinguishesPreparedAndUnverifiedCopies(t *testing.T) {
+	binary, home, root := consentBundle(t)
+	env := newHeldSetupProxy(t).env(t, home)
+	layout := setup.Layout{DataRoot: filepath.Join(home, "Library", "Application Support", "Mica Mesh"), ReleaseRoot: root}
+	writeDoctorInstallation(t, layout)
+	// A sparse fixture has the right size but cannot pass a content check.
+	// Review reads the receipt and file metadata only.
+	openReview := func() *terminalChild {
+		p := startTerminal(t, binary, []string{"agent"}, env)
+		p.await("Choose a model")
+		p.send("\r")
+		p.await("Where is the Controller?")
+		p.send("\r")
+		p.await("Review setup")
+		return p
+	}
+	p := openReview()
+	p.await("S Start serving")
+	p.finish(nil, "/quit\r")
+
+	receipts, err := filepath.Glob(filepath.Join(layout.DataRoot, "installations", "*.json"))
+	if err != nil || len(receipts) != 1 {
+		t.Fatalf("receipts = %v, %v", receipts, err)
+	}
+	if err := os.Remove(receipts[0]); err != nil {
+		t.Fatal(err)
+	}
+	p = openReview()
+	p.await("Local copy found")
+	p.await("Y Prepare model")
+	p.send("\x1b")
+	p.await("Where is the Controller?")
+	p.finish(nil, "/quit\r")
+	if _, err := os.Stat(receipts[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no receipt before consent, got %v", err)
+	}
+}
+
 func TestStockGuidedAgentConsentHasNoEffects(t *testing.T) {
 	for _, ending := range []string{"decline", "interrupt", "term"} {
 		t.Run(ending, func(t *testing.T) {

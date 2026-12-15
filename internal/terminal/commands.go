@@ -17,6 +17,7 @@ const (
 	helpPanel
 	statusPanel
 	apiPanel
+	filesPanel
 	agentsPanel
 	logsPanel
 	diagnosisPanel
@@ -31,16 +32,16 @@ type menuCommand struct{ name, description, unavailable string }
 func (m *screen) commands() []menuCommand {
 	commands := []menuCommand{{"status", "Show role health and addresses", ""}}
 	if m.state.role == config.RoleController || m.state.network == app.Remote {
-		commands = append(commands, menuCommand{"api", "App setup and API key guidance", ""})
+		commands = append(commands, menuCommand{"api", "Show API details for apps", ""})
 	}
 	commands = append(commands,
 		menuCommand{"logs", "Read recent logs", ""},
 		menuCommand{"doctor", "Check local configuration and files", ""},
 		menuCommand{"help", "Show commands and keyboard controls", ""})
 	if m.state.role == config.RoleController {
-		commands = append(commands, menuCommand{"agents", "Show Agent names, health and details", ""}, menuCommand{"clear", "Clear completed test output", ""}, menuCommand{"cancel", "Cancel the current inference request", ""})
+		commands = append(commands, menuCommand{"agents", "View Agents and how to connect one", ""}, menuCommand{"clear", "Clear completed test output", ""}, menuCommand{"cancel", "Cancel the current inference request", ""})
 	}
-	if m.state.role == config.RoleWorker {
+	if m.state.role == config.RoleWorker && !m.state.choosingSetup() {
 		if m.state.network == app.LAN {
 			commands = append(commands, menuCommand{"remote", "Use a remote Controller", ""})
 		}
@@ -158,19 +159,14 @@ func (m *screen) activateCommand(name string) {
 		m.editing, m.input = true, enrolAgent
 		m.prompt.Reset()
 	case "remote":
-		m.send(action{kind: useRemoteNetwork})
+		m.send(action{kind: setConnection, network: app.Remote})
 	case "profile":
 		m.openPanel(profilePanel)
 		if m.state.phase != running {
 			m.send(action{kind: profileMachine})
 		}
 	case "model":
-		m.modelIndex = 0
-		for i, model := range config.ReleaseModels() {
-			if model.ID == m.state.cfg.Model {
-				m.modelIndex = i
-			}
-		}
+		m.focusModel()
 		m.openPanel(modelPanel)
 	case "setup":
 		m.send(action{kind: prepareModel})
@@ -229,6 +225,15 @@ func (m *screen) activateCommand(name string) {
 	}
 }
 
+func (m *screen) focusModel() {
+	m.modelIndex = 0
+	for i, model := range config.ReleaseModels() {
+		if model.ID == m.state.cfg.Model {
+			m.modelIndex = i
+		}
+	}
+}
+
 func (m *screen) modelKey(key string) {
 	models := config.ReleaseModels()
 	switch key {
@@ -243,7 +248,8 @@ func (m *screen) modelKey(key string) {
 			m.modelIndex = int(key[0] - '1')
 		}
 		id := models[m.modelIndex].ID
-		if id == m.state.cfg.Model || m.send(action{kind: selectModel, value: id}) {
+		unchanged := m.state.step != modelStep && id == m.state.cfg.Model
+		if unchanged || m.send(action{kind: selectModel, value: id}) {
 			m.openPanel(homePanel)
 		}
 		return
@@ -251,6 +257,43 @@ func (m *screen) modelKey(key string) {
 		return
 	}
 	m.scroll = 0
+}
+
+type connectionChoice struct {
+	mode         app.NetworkMode
+	name, detail string
+}
+
+func (m *screen) connectionChoices() []connectionChoice {
+	if m.state.role == config.RoleController {
+		return []connectionChoice{
+			{app.Local, "This device only", "Run an Agent in a second terminal."},
+			{app.LAN, "Local network (LAN)", "Allow Agents on your trusted network."},
+		}
+	}
+	return []connectionChoice{
+		{app.Local, "This device only", "Run the Controller in another terminal."},
+		{app.LAN, "Local network (LAN)", "Find a Controller on a trusted network."},
+		{app.Remote, "Remote Controller  [R]", "Use a saved connection or an invitation file."},
+	}
+}
+
+func (m *screen) connectionKey(key string) {
+	choices := m.connectionChoices()
+	switch key {
+	case "up":
+		m.connectionIndex = max(0, m.connectionIndex-1)
+	case "down":
+		m.connectionIndex = min(len(choices)-1, m.connectionIndex+1)
+	case "tab":
+		m.connectionIndex = (m.connectionIndex + 1) % len(choices)
+	case "enter":
+		m.send(action{kind: setConnection, network: choices[m.connectionIndex].mode})
+	case "r", "R":
+		if m.state.role == config.RoleWorker {
+			m.send(action{kind: setConnection, network: app.Remote})
+		}
+	}
 }
 
 func (m *screen) menuKey(v tea.KeyPressMsg) {
@@ -274,7 +317,7 @@ func (m *screen) menuKey(v tea.KeyPressMsg) {
 			m.activateCommand(matches[min(m.menuSelection, len(matches)-1)].name)
 		}
 	case "/":
-		if m.command.Value() == "" && m.state.role == config.RoleController && m.panelKind == homePanel && !m.requestBusy() {
+		if m.command.Value() == "" && m.canEdit() && m.panelKind == homePanel && !m.requestBusy() {
 			// A second slash starts a literal prompt, without command parsing.
 			m.menu = false
 			m.prompt.SetValue("/")

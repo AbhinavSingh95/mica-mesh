@@ -150,7 +150,7 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 	}
 	defer cancel()
 	modelID := s.registry.model.ID
-	if s.registry.authority != nil {
+	if s.registry.agentModels {
 		modelID = req.GetModelId()
 	}
 	if _, err := protocol.ValidateRequest(req, modelID); err != nil {
@@ -167,7 +167,7 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 	reservation, err := s.registry.Reserve(req.ModelId, req.RequestId, time.Now())
 	if err != nil {
 		s.mu.Unlock()
-		if s.registry.authority != nil && status.Code(err) == codes.Unavailable {
+		if s.registry.agentModels && status.Code(err) == codes.Unavailable {
 			ids, loadErr := s.registry.ModelIDs()
 			if loadErr != nil {
 				return status.Error(codes.Internal, "cannot read assigned models")

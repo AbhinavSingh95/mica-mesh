@@ -65,24 +65,38 @@ func (m *screen) commandMenuView(budget int) (string, *tea.Cursor) {
 
 func (m *screen) helpView() string {
 	text := m.section("Help") + "\n\nRun one role in each terminal.\nController accepts prompts. Agent owns the runtime.\nEach prompt is a new request. History is not model context.\n\nType / to find a command. Use ↑/↓, Tab and Enter.\nEsc returns without changing your draft.\nType // to begin a prompt with a literal slash.\nPasted text stays literal.\n"
+	if m.state.role == config.RoleController && m.state.step != noGuide {
+		text = m.section("Controller access") + "\n\nEnter starts local access. For a trusted LAN, select an address and press L.\n" +
+			"Agents provide the models. Use /agents to connect one.\n"
+	}
 	if m.state.role == config.RoleWorker {
 		text = m.section("Help") + "\n\nAgent opens stopped. Type / to find a command.\n"
-		if m.state.network == app.Remote {
-			text += "Use /enrol once with an invitation file from the owner.\nPress A for app settings. Use /status for the last request ID.\n"
+		if m.state.choosingSetup() {
+			text += "Choose the model to run on this Mac. Match the model your app requests.\n" +
+				"Choose where the Controller runs. It sends requests to this Agent.\n" +
+				"This device only uses a second terminal. LAN requires a trusted network.\n" +
+				"Remote uses a saved credential or an invitation file from the owner.\n" +
+				"Press Enter to continue or Esc to go back.\n"
+		} else if m.state.network == app.Remote {
+			text += "Use /enrol once with an invitation file from the owner.\nPress A for API details. Use /status for the last request ID.\n"
 		} else if m.state.network == app.LAN {
 			text += "Press R to use a saved remote Controller or join with an invitation.\n"
 		}
-		text += "Press M to inspect the model. Use /setup to prepare the files.\nPress S to start serving. /stop keeps your files.\n/profile saves optional hardware information.\n"
+		if m.state.phase == awaitingConsent && m.state.step == reviewStep {
+			text += "Press D for the size, source and destination. Esc closes the details.\nY prepares the model. Esc goes back to the connection choice.\n"
+		} else if !m.state.choosingSetup() {
+			text += "Press M to inspect the model. Use /setup to prepare the files.\nPress S to start serving. /stop keeps your files.\n/profile saves optional hardware information.\n"
+		}
 	}
 	text += "\n" + m.section("Commands")
 	for _, c := range m.commands() {
 		text += "\n" + m.styles.accent.Render(fmt.Sprintf("/%-11s", c.name)) + " " + c.description
 	}
 	keys := [][2]string{{"Ctrl-C", "Cancel active work. In a running role, press twice to exit."}, {"PgUp/PgDn", "Scroll history or details"}, {"F1", "Help"}, {"F2", "Doctor"}, {"F3", "Roles"}, {"F5", "Retry"}}
-	if m.state.role == config.RoleController {
-		keys = append([][2]string{{"Enter", "Send or select"}, {"Ctrl-J", "New line"}, {"Shift-Enter", "New line, where the terminal supports it"}, {"↑/↓", "Recall an earlier prompt"}, {"Esc", "Cancel the running answer"}}, keys...)
+	if m.state.role == config.RoleController && m.state.phase == running {
+		keys = append([][2]string{{"Tab", "Switch test models when several are available"}, {"Enter", "Send or select"}, {"Ctrl-J", "New line"}, {"Shift-Enter", "New line, where the terminal supports it"}, {"↑/↓", "Recall an earlier prompt"}, {"Esc", "Cancel the running answer"}}, keys...)
 	}
-	if m.state.role == config.RoleWorker {
+	if m.state.role == config.RoleWorker && !m.state.choosingSetup() {
 		keys = append(keys, [2]string{"F4", "Controller address"}, [2]string{"F6", "Runtime port"})
 	}
 	text += "\n\n" + m.section("Keys")
@@ -114,7 +128,10 @@ func (m *screen) statusView() string {
 		if m.state.apiBaseURL != "" {
 			connections = append(connections, [2]string{"Application API", m.state.apiBaseURL})
 		}
-		out += "\n" + m.agentCounts() + "\n\n" + m.detailGroup("Connections", connections) + "\n\n" + m.detailGroup("Model", [][2]string{{"Model", m.state.cfg.Model}})
+		out += "\n" + m.agentCounts() + "\n\n" + m.detailGroup("Connections", connections)
+		if ids := m.state.modelIDs(); len(ids) > 0 {
+			out += "\n\n" + m.section("Models") + "\n" + cleanText(strings.Join(ids, "\n"))
+		}
 		out += "\nUse /agents for membership and capacity details."
 	}
 	if m.state.discoveryProblem != "" {
@@ -129,35 +146,49 @@ func (m *screen) statusView() string {
 // Show only the Controller's application endpoint. The Agent session and
 // loopback runtime ports cannot accept application requests.
 func (m *screen) apiView() string {
+	out := m.heading("API details", "OpenAI-compatible")
 	base := m.state.apiBaseURL
-	key := "No key required. If the app requires one, enter local."
 	remote := m.state.network == app.Remote
 	if remote {
 		base = m.state.enrolment.info.APIBaseURL
-		key = "Ask the Controller owner for the API key. Enter it only in your app."
 		if m.state.enrolment.info.Address == "" {
-			return m.section("App setup") + "\n\nUse /enrol to join a remote Controller first.\nAsk the owner for an invitation file."
-		}
-		if base == "" {
-			base = "Ask the owner for the HTTPS base URL ending in /v1."
+			return out + "\n\nUse /enrol with an invitation from the Controller owner."
 		}
 	} else if base == "" {
-		return m.section("App setup") + "\n\nStart the Controller to see its application URL."
+		return out + "\n\nStart the Controller to see its URL."
 	}
-	out := m.section("App setup") + "\nUse OpenAI-compatible Chat Completions."
-	for _, field := range [][2]string{{"Base URL", base}, {"Model ID", m.state.cfg.Model}, {"API key", key}} {
-		out += "\n\n" + m.styles.accent.Bold(true).Render(field[0]) + "\n" + cleanText(field[1])
+	gap := "\n"
+	if m.roomy() {
+		gap = "\n\n"
 	}
-	if remote {
-		out += "\nThe invitation file is for Agent enrolment only."
+	label := m.styles.accent.Bold(true)
+	out += gap + label.Render("Base URL") + "\n"
+	if base == "" {
+		out += "Ask the owner for the HTTPS base URL ending in /v1."
+	} else {
+		out += cleanText(base)
 	}
-	out += "\n\n" + m.section("Test the connection")
-	if remote && m.state.phase != running {
-		out += "\nUse /start to serve on this Mac."
+	if ids := m.state.modelIDs(); len(ids) > 0 {
+		title := "Model ID"
+		if len(ids) > 1 {
+			title = "Model IDs"
+		}
+		out += gap + label.Render(title) + "\n" + cleanText(strings.Join(ids, "\n"))
 	}
-	out += "\nSend a short message in your app. Check /status on the serving Agent."
-	if remote && m.state.agent.Requests.LastID != "" {
-		out += "\nLast request ID on this Mac\n" + cleanText(m.state.agent.Requests.LastID)
+	if base != "" {
+		out += gap + label.Render("Chat completions") + "\n" + cleanText(base+"/chat/completions")
+	}
+	if !remote {
+		return out
+	}
+	out += gap + label.Render("API key") + "\nAsk the Controller owner."
+	switch {
+	case m.state.phase == idle && m.state.modelPrepared:
+		out += gap + "Press Esc, then S to start this Agent."
+	case m.agentStopped():
+		out += gap + "Finish Agent setup before testing."
+	case m.state.agent.Requests.LastID != "":
+		out += gap + label.Render("Last request") + "\n" + cleanText(m.state.agent.Requests.LastID)
 	}
 	return out
 }
@@ -168,7 +199,8 @@ func (m *screen) workerStatus(w *meshv1.WorkerInfo) (label, action string) {
 	}
 	switch w.State {
 	case meshv1.WorkerState_WORKER_STATE_READY:
-		if eligible(w, w.GetModel().GetId()) {
+		model := w.GetModel().GetId()
+		if (m.state.cfg.AgentModels || model == m.state.cfg.Model) && eligible(w, model) {
 			return "Ready", ""
 		}
 	case meshv1.WorkerState_WORKER_STATE_PAUSED:
@@ -177,7 +209,7 @@ func (m *screen) workerStatus(w *meshv1.WorkerInfo) (label, action string) {
 		return "Busy", "Wait for the current request and its cleanup to finish."
 	case meshv1.WorkerState_WORKER_STATE_STARTING:
 		if w.GetReport().GetRuntimeState() == meshv1.RuntimeState_RUNTIME_STATE_STARTING {
-			return "Starting", "Wait for the model to load on the Agent Mac."
+			return "Starting", "Wait for the Agent to load its model."
 		}
 		return "Starting", "Wait for the Controller to confirm Agent health."
 	case meshv1.WorkerState_WORKER_STATE_UNHEALTHY:
@@ -185,11 +217,11 @@ func (m *screen) workerStatus(w *meshv1.WorkerInfo) (label, action string) {
 			// The Controller includes the recovery action for its own probe result.
 			return "Unhealthy", ""
 		}
-		return "Unhealthy", "Open /doctor on the Agent Mac to check the runtime."
+		return "Unhealthy", "Run /doctor on the Agent."
 	case meshv1.WorkerState_WORKER_STATE_UNAVAILABLE:
 		return "Expired", "Check the Agent process and its Controller address so it can reconnect."
 	}
-	return "Unavailable", "Check the Agent model and status on the Agent Mac."
+	return "Unavailable", "Check /status on the Agent."
 }
 
 func (m *screen) agentCounts() string {
@@ -208,13 +240,23 @@ func (m *screen) agentCounts() string {
 			}
 		}
 	}
-	return m.styles.ready.Render(fmt.Sprintf("Agents  %d ready", ready)) + m.styles.muted.Render(fmt.Sprintf(" · %d busy", busy))
+	style := m.styles.ready
+	if ready == 0 {
+		style = m.styles.waiting
+	}
+	return style.Render(fmt.Sprintf("Agents  %d ready", ready)) + m.styles.muted.Render(fmt.Sprintf(" · %d busy", busy))
 }
 
 func (m *screen) agentsView() string {
 	out := m.section("Agents") + "\n" + m.agentCounts()
-	if m.state.status == nil || len(m.state.status.Workers) == 0 {
-		return out + "\n\nNo Agents in the current status. Start an Agent in another terminal or on another Mac."
+	if m.state.phase != running {
+		return out + "\n\nStart the Controller first."
+	}
+	if m.state.status == nil || m.state.statusError || !capacityFresh(m.state.statusAt, m.state.now) {
+		return out + "\n\nWaiting for current Agent status."
+	}
+	if len(m.state.status.Workers) == 0 {
+		out = ""
 	}
 	for _, w := range m.state.status.Workers {
 		if w == nil {
@@ -229,6 +271,20 @@ func (m *screen) agentsView() string {
 		if action != "" {
 			out += "\n" + action
 		}
+	}
+	if command := m.peerCommand(); command != "" {
+		where := "On the Agent device"
+		if m.state.network == app.Local {
+			where = "In a second terminal"
+		}
+		if out != "" {
+			out += "\n\n"
+		}
+		out += m.section(where) + "\n" + m.commandExample(command)
+		out += "\nThen use /setup and /start."
+	}
+	if out == "" {
+		return "Waiting for Agents"
 	}
 	return out
 }
@@ -259,7 +315,7 @@ func (m *screen) logsView(budget int) string {
 // are paused. Longer address instructions remain in the status content.
 func (m *screen) detailFooter(controls string) string {
 	footer := m.controlsView(controls)
-	if m.notice != "" && !strings.Contains(m.notice, "\n") {
+	if m.panelKind != homePanel && m.notice != "" && !strings.Contains(m.notice, "\n") {
 		footer = m.wrap(m.styles.waiting.Render(cleanText(m.notice))) + "\n" + footer
 	}
 	return footer
@@ -268,7 +324,7 @@ func (m *screen) detailFooter(controls string) string {
 // exitHint names what Ctrl-C does now. Active work is canceled first; a
 // running role asks for a second press before it exits.
 func (m *screen) exitHint() string {
-	if m.requestBusy() || m.state.operationBusy {
+	if m.requestBusy() || m.state.operationBusy || m.state.phase == awaitingConsent {
 		return "Ctrl-C Cancel"
 	}
 	return "Ctrl-C Exit"

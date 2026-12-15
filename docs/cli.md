@@ -46,11 +46,30 @@ In all other cases, Mica Mesh uses plain mode. In plain mode with no command, it
 | Command | What opens |
 | --- | --- |
 | `mica-mesh` or `mica-mesh ui` | The role picker, with two choices: **Controller** and **Agent**. The picker reads only the default configuration file. |
-| `mica-mesh controller` | The Controller. Without `--local`, it first asks about network access. With `--local`, it starts at once on loopback. |
-| `mica-mesh agent` | Open the stopped Agent workspace. Press **R** for a remote Controller. Use `/setup` to prepare files. In LAN mode, `/start` asks about network access. |
+| `mica-mesh controller` | Choose who can connect to the Controller. |
+| `mica-mesh controller --local` | Start the Controller immediately on this device. |
+| `mica-mesh agent` | Open Agent setup. Choose a model, choose where the Controller runs, then review the settings. |
+| `mica-mesh agent --local` | Open the stopped workspace for a Controller on this Mac. |
 | `mica-mesh agent --remote` | Open the stopped [remote workspace](#remote-agent-controls). Enrol once, then use `/start` to connect out to your Controller. |
 
-At the **Network access** screen, press **L** to start on the selected LAN interface. A role that you opened from the picker also offers **M** for **This Mac only**, which applies the same loopback policy as `--local`. On this build, **Enter** and **N** never open LAN access. Package `0.1.0-rc.15` shows **N** for **Start on LAN** and **L** for **This Mac only**. Follow the labels on your screen.
+The role picker opens the same setup as each command without options. Use the arrow keys and **Enter**. Press **Esc** to go back.
+
+At **Controller access**, press **Enter** on **This device only** to start. For **Local network (LAN)**, select the address to share and press **L**. Use `/agents` for the Agent command and `/api` for app settings.
+
+Agents choose the models to serve. The Controller lists each verified model once. If you need a specific model, set `--model ID` or configure `model` and its descriptor. This restricts the local or LAN Controller to that model. Controller options such as `--http-listen` skip the access choice and go to LAN confirmation unless you specify `--local`.
+
+On the Agent, setup skips the model choice if your configuration supplies a model file. Giving Agent options on the command line opens the stopped workspace directly.
+
+At **Review setup**, a remote Agent can ask for an invitation. Once you choose the connection and have access, the Agent checks the local setup record. It stays stopped.
+
+| What you see | What to do |
+| --- | --- |
+| **Join a Controller** | Press **Enter** and provide the invitation file from the owner. |
+| **Download needed** | Press **D** to review the size, source and destination. Press **Esc** to return and **Y** to approve the download. |
+| **Local copy found** | Press **Y** to verify the copy for this version. The Agent downloads a model only if the file is missing. |
+| **Prepared** | Press **S** to start serving. The Agent checks the files again during startup. |
+
+Both roles use the same loopback policy for **This device only** as for `--local`. On this build, only **L** confirms LAN access. **Enter** and **N** never open LAN access. Package `0.1.0-rc.15` shows **N** for **Start on LAN** and **L** for **This Mac only**. Follow the labels on your screen.
 
 ## Plain commands
 
@@ -63,7 +82,7 @@ mica-mesh agent --plain [options]
 
 These commands run one role as a foreground service. They ask no questions and never download files. The Agent needs prepared files. If the files are missing, it exits and names `mica-mesh setup`. The plain Controller does not read prompts. Use `run` or the [application API](api.md) to send requests.
 
-In LAN mode, the role writes one line to stderr before it starts, for example `controller listens on 0.0.0.0:50051. Devices on your LAN can connect.` A LAN Controller must find exactly one LAN IPv4 interface to advertise. If the Mac has several, set `--advertise-address`.
+In LAN mode, the role writes one line to stderr before it starts, for example `controller listens on 0.0.0.0:50051. Devices on your LAN can connect.` A LAN Controller must find exactly one LAN IPv4 interface to advertise. If the device has several, set `--advertise-address`.
 
 Press **Ctrl-C** or send `SIGTERM` to stop the service. The process stops its services, including the Agent runtime, and exits with status 0 after a clean shutdown.
 
@@ -159,7 +178,7 @@ Write an option as `--name value` or `--name=value`.
 
 | Option | Commands | Default | Description |
 | --- | --- | --- | --- |
-| `--local` | `controller`, `agent` | Off | Use loopback addresses on this Mac and skip LAN discovery |
+| `--local` | `controller`, `agent` | Off | Use loopback addresses on this device and skip LAN discovery |
 | `--remote DIR` | `controller` | Off | Serve HTTPS with the credentials in `DIR`. Use `--plain`. |
 | `--session-listen HOST:PORT` | `controller` | HTTPS host, port `5443` | Listen for remote Agent connections |
 | `--remote` | `agent` | Off | Connect to the enrolled Controller |
@@ -176,7 +195,7 @@ Write an option as `--name value` or `--name=value`.
 | `--runtime-binary PATH` | `agent`, `start`, `doctor` | Installed runtime | Absolute path to a `llama-server` file |
 | `--model-path PATH` | `agent`, `start`, `doctor` | Managed model | Absolute path to the pinned GGUF model file |
 | `--runtime-port PORT` | `agent`, `start`, `doctor` | `8080` | Loopback port of the runtime |
-| `--model ID` | `controller`, `agent`, `setup`, `start`, `run`, `doctor` | `qwen2.5-0.5b-instruct-q4_k_m` | Model ID to prepare, serve or request |
+| `--model ID` | `controller`, `agent`, `setup`, `start`, `run`, `doctor` | Local and LAN Controller uses Agent models. Agent and client default to `qwen2.5-0.5b-instruct-q4_k_m`. | Limit the Controller to one model or choose the model to prepare, serve or request |
 | `--max-output-tokens N` | `controller`, `run` | `128` | Output limit for test prompts, from 1 to 512 |
 | `--timeout DURATION` | `controller`, `run` | `300s` | Time limit for each test prompt, up to `300s` |
 | `--role agent\|controller\|client` | `doctor` | `agent` | Role to check |
@@ -256,15 +275,15 @@ In guided mode, type `/` to open the command menu. In the Controller, type `/` i
 
 | Command | Role | Action |
 | --- | --- | --- |
-| `/status` | Both | Show role health, addresses and the model ID. The Agent also shows request activity, identity and its data folder. |
-| `/api` | Controller or remote Agent | Show the application base URL, model ID and key instructions. The screen does not display a key. |
+| `/status` | Both | Show role health, addresses and models. The Agent also shows request activity, identity and its data folder. |
+| `/api` | Controller or remote Agent | Show the base URL, Chat Completions URL and model IDs. Only remote connections need an API key. |
 | `/logs` | Both | Show recent logs from this process |
 | `/doctor` | Both | Check local configuration and files (same as **F2**) |
 | `/help` | Both | Show commands and keys (same as **F1**) |
 | `/retry` | Both | Retry the operation that failed (same as **F5**). A setup retry does not start serving. |
 | `/roles` | Both | Stop this role and return to the role picker (same as **F3**) |
 | `/quit` | Both | Stop this role and exit |
-| `/agents` | Controller | Show each Agent's name, state, host, listen address, model, ID and last error |
+| `/agents` | Controller | Show Agent status, model, endpoint, identity and the command to connect an Agent. |
 | `/clear` | Controller | Clear completed test output. A cleanup warning stays. |
 | `/cancel` | Controller | Cancel the current request |
 | `/setup` | Agent | Check the model files and prepare them after your approval. The Agent stays stopped. |
@@ -288,15 +307,20 @@ The menu shows why a command is unavailable. Use `/stop` before `/setup`, `/star
 | --- | --- | --- |
 | **Up** / **Down**, **Enter** | Role picker, menus, lists | Select and open |
 | **q** | Role picker | Exit |
-| **L** | Network access | Start on the selected LAN interface |
-| **M** | Network access, role opened from the picker | Use this Mac only (loopback) |
+| **Enter** | Controller access, **This device only** | Start on loopback |
+| **Tab** | Controller prompt | Switch the test model. App requests keep their own model IDs. |
+| **L** | LAN review or **Network access** | Start on the LAN and announce the selected address |
+| **M** | Controller setup, LAN review | Start locally, even if the LAN is unavailable |
+| **R** | Agent connection choice | Choose **Remote Controller** |
+| **Esc** | Controller or Agent setup | Go back one step. From the first step, return to the role picker. |
 | **R** | Stopped LAN Agent | Open the remote workspace (`/remote`) |
 | **M** | Stopped Agent workspace | Open `/model`. Use **Up** or **Down** and **Enter** to choose, or **Esc** to keep the current model. |
-| **A** | Remote Agent workspace | Show app settings (`/api`) |
-| **Esc** | Agent network or download choice | Return to the stopped Agent workspace |
-| **Enter** | Network access, no interface found | Check the LAN again |
+| **D** | Agent review, before approval | Show the exact model size, source and storage path. **Esc** closes the details. |
+| **A** | Remote Agent review or workspace | API details (`/api`) |
+| **Esc** | Agent network access or workspace download choice | Return to the stopped Agent screen |
+| **Enter** | LAN review, no interface found | Check the LAN again |
 | **Enter** | Stopped remote Agent without a usable credential | Open the invitation file prompt (`/enrol`) |
-| **Enter** | Other stopped Agents with files still to check | Check and prepare the files (`/setup`) |
+| **Enter** | Stopped workspace with **Prepare files** | Check the files and request approval if needed (`/setup`) |
 | **S** | Stopped Agent | Start serving (`/start`). If the files need setup, the Agent stays stopped and says so. |
 | **Y** / **N** | Setup approval | Prepare the files, or go back |
 | **Up** / **Down**, **Enter** | Running LAN Agent that found several Controllers | Select a Controller and connect |
@@ -339,11 +363,13 @@ Some keyboards need **Fn** for the function keys.
 
 ## Remote Agent controls
 
-Run `mica-mesh` and choose **Agent**. In the Agent workspace, press **R** for **Use a remote Controller**. You can also open `mica-mesh agent --remote` directly.
+Run `mica-mesh` and choose **Agent**. Select a model. At **Where is the Controller?**, choose **Remote Controller** or press **R**. You can also open `mica-mesh agent --remote` directly.
 
-The Agent checks its saved credential on this Mac and stays stopped. If it shows **Join a Controller**, press **Enter** and drag the invitation file into the terminal. You can also paste its path. After enrolment, the workspace shows the saved Controller and **A** opens app setup. Use `/enrol` to change the Controller. Omit `--controller-address`, `--worker-listen` and `--advertise-address`.
+The Agent checks its saved credential on this Mac and stays stopped. If it shows **Join a Controller**, press **Enter** and drag the invitation file into the terminal. You can also paste its path. Use `/enrol` to change the Controller. Omit `--controller-address`, `--worker-listen` and `--advertise-address`.
 
-Use `/model` to select Qwen2.5 Instruct 0.5B or 1.5B in Q4_K_M format. Each has a 2,048-token context. `/setup` shows the download and asks for consent. Once the files are ready, press **S** to start. On later launches you can press **S** directly.
+Press **A** to open **API details**. Choose **Base URL** for an OpenAI-compatible client or **Chat completions** for a client that needs the complete Chat Completions endpoint. Copy the exact **Model ID**. Ask the Controller owner for the API key. Press **Esc** to return. The Agent keeps serving while you view these details.
+
+Use `/model` to select Qwen2.5 Instruct 0.5B or 1.5B in Q4_K_M format. Each has a 2,048-token context. `/setup` shows the download and asks for consent. Once the files are ready, press **S** to start.
 
 The home screen counts requests that finished on this Agent since `/start`. A cancellation counts as a finished attempt. A rejection before admission does not. The result describes local generation. Check the client for delivery. Use `/status` to compare the last request ID with the client's `X-Request-Id` header. The summary resets on restart. [Controller usage counts](api.md#inspect-private-counts) persist separately.
 

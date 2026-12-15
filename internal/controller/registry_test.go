@@ -3,10 +3,12 @@ package controller_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
 	"github.com/AbhinavSingh95/mica-mesh/internal/runtime"
@@ -77,6 +79,58 @@ func state(t *testing.T, r *controller.Registry, now time.Time, want meshv1.Work
 		t.Fatalf("state = %s, want %s", workers[0].State, want)
 	}
 	return workers[0]
+}
+
+func TestAgentModelsRequireLiveVerifiedMembership(t *testing.T) {
+	r := controller.NewAgentRegistry()
+	now := time.Now()
+	models := config.ReleaseModels()
+	info := registration(1)
+	code(t, r.Register(info, now), codes.FailedPrecondition)
+	info.Model.Id = models[1].ID
+	code(t, r.Register(info, now), codes.FailedPrecondition)
+	info.Model.Sha256 = models[1].SHA256
+	code(t, r.Register(info, now), codes.FailedPrecondition)
+	info.Model.ContextTokens = uint32(models[1].ContextTokens)
+	check := func(want ...string) {
+		t.Helper()
+		if got, err := r.ModelIDs(); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("models = %v, %v, want %v", got, err, want)
+		}
+	}
+	info.Report.Active = true
+	code(t, r.Register(info, now), codes.OK)
+	check()
+	state(t, r, now, meshv1.WorkerState_WORKER_STATE_STARTING)
+	info.Report.Active = false
+	probe(t, r, 1, report())
+	held, err := r.Reserve(models[1].ID, id(100), now)
+	code(t, err, codes.OK)
+	check(models[1].ID)
+	if !r.Release(held) {
+		t.Fatal("reservation lost")
+	}
+	check(models[1].ID)
+	_, err = r.Reserve(models[1].ID, id(101), now)
+	code(t, err, codes.ResourceExhausted)
+	probe(t, r, 1, report())
+	info.Model.Id, info.Model.Sha256 = models[0].ID, models[0].SHA256
+	code(t, r.Register(info, now), codes.FailedPrecondition)
+	for _, n := range []int{2, 3} {
+		info.WorkerId = id(n)
+		code(t, r.Register(info, now), codes.OK)
+		probe(t, r, n, report())
+	}
+	check(models[0].ID, models[1].ID)
+	paused := report()
+	paused.PauseReason = "On battery"
+	code(t, r.Heartbeat(id(2), paused, now), codes.OK)
+	code(t, r.Register(info, now.Add(-11*time.Second)), codes.OK)
+	probe(t, r, 3, report())
+	check(models[1].ID)
+	target, _ := r.ProbeTarget(id(1))
+	r.ApplyProbe(target, nil, errors.New("offline"))
+	check()
 }
 
 func TestRegisterIdempotentPreservesReservation(t *testing.T) {

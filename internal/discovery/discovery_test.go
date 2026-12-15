@@ -9,6 +9,7 @@ import (
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -350,6 +351,12 @@ func TestBlockedMulticastNamesLocalNetwork(t *testing.T) {
 	for _, errno := range []syscall.Errno{syscall.EHOSTUNREACH, syscall.EPIPE} {
 		blocked := &net.OpError{Op: "write", Net: "udp", Err: os.NewSyscallError("sendmsg", errno)}
 		_, err := candidates(context.Background(), func(context.Context, func(ControllerInfo)) error { return blocked })
+		if runtime.GOOS != "darwin" {
+			if !errors.Is(err, errno) || errors.Is(err, ErrLocalNetworkDenied) {
+				t.Fatalf("unexpected macOS diagnostic for %v: %v", errno, err)
+			}
+			continue
+		}
 		if !errors.Is(err, ErrLocalNetworkDenied) || !errors.Is(err, errno) || !strings.Contains(err.Error(), "Local Network") {
 			t.Fatalf("blocked browse error=%v", err)
 		}

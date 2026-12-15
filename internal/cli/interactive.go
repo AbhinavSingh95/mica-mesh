@@ -41,6 +41,7 @@ func guidedOptions(args []string) (terminal.Options, error) {
 			return options, err
 		}
 		options.Config, options.Assets = loaded.Config, loaded.Assets
+		options.Config.AgentModels = !loaded.ModelSet
 		return options, nil
 	}
 	if args[0] == "ui" {
@@ -62,6 +63,7 @@ func guidedOptions(args []string) (terminal.Options, error) {
 	options.Config = c.cfg
 	options.Assets = c.assets
 	options.Role = c.roles
+	options.GuidedSetup = len(args) == 1
 	if c.local {
 		options.Network = app.Local
 	}

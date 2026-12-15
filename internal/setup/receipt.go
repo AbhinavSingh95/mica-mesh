@@ -51,6 +51,27 @@ func receiptName(release Release, model config.ReleaseModel) string {
 	return name + ".json"
 }
 
+// HasModelFile reports whether setup can check a local copy, even if this
+// release has no receipt. Only Prepare verifies the contents before reuse.
+func (l Layout) HasModelFile() (found bool, err error) {
+	root, err := openDataRoot(l.DataRoot, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	file, err := openModelFile(root, l.selectedModel())
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, file.Close()
+}
+
 // LoadInstallation resolves prepared paths without network access or writes.
 // The caller supplies a release previously verified by LoadRelease. This reader
 // checks strict receipt identities and regular-file sizes. Agent startup still
@@ -96,7 +117,7 @@ func LoadInstallation(ctx context.Context, layout Layout, release Release) (resu
 	if record.Schema != 1 || record.Version != release.Version || record.Architecture != release.Architecture || record.Backend != release.Backend || record.RuntimeVersion != release.RuntimeVersion || record.RuntimeCommit != release.RuntimeCommit || !slices.Equal(record.Files, release.Files) || record.Model != modelRecord(model) || record.VerifiedAt.IsZero() {
 		return Installation{}, fmt.Errorf("%w: it differs from the installed release or pinned model", errReceiptUnusable)
 	}
-	modelFile, err := openPrepared(root, "models/"+model.SHA256+"/model.gguf", "prepared model")
+	modelFile, err := openModelFile(root, model)
 	if err != nil {
 		return Installation{}, err
 	}
@@ -122,6 +143,10 @@ func LoadInstallation(ctx context.Context, layout Layout, release Release) (resu
 		}
 	}
 	return installation(layout, release, model), nil
+}
+
+func openModelFile(root *os.File, model config.ReleaseModel) (*os.File, error) {
+	return openPrepared(root, "models/"+model.SHA256+"/model.gguf", "prepared model")
 }
 
 // openPrepared opens a managed file. A missing file needs only setup, which

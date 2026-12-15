@@ -36,6 +36,7 @@ go_test(
     ],
     embed = [":controller"],
     deps = [
+        "//internal/config",
         "//internal/protocol",
         "//internal/remote",
         "//internal/runtime",

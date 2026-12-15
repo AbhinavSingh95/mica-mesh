@@ -26,7 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Path is the Chat Completions route. ModelsPath lists the one served model.
+// Path is the Chat Completions route. ModelsPath lists the served models.
 const (
 	Path       = "/v1/chat/completions"
 	ModelsPath = "/v1/models"
@@ -193,7 +193,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// models answers GET /v1/models and GET /v1/models/{id} for the served model.
+// models answers GET /v1/models and GET /v1/models/{id} for served models.
 func (h *handler) models(w http.ResponseWriter, rest string) {
 	type model struct {
 		ID      string `json:"id"`

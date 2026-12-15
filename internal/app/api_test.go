@@ -54,6 +54,11 @@ func startAPIMesh(t *testing.T, rt *fakeruntime.Runtime) (*Process, string) {
 
 func waitForReadyAgent(t *testing.T, controller *Process) {
 	t.Helper()
+	waitForReadyAgents(t, controller, 1)
+}
+
+func waitForReadyAgents(t *testing.T, controller *Process, count int) {
+	t.Helper()
 	c, err := client.New(controller.ControllerAddress())
 	if err != nil {
 		t.Fatal(err)
@@ -64,13 +69,93 @@ func waitForReadyAgent(t *testing.T, controller *Process) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		status, err := c.Status(ctx)
 		cancel()
-		if err == nil && len(status.Workers) == 1 && status.Workers[0].State == meshv1.WorkerState_WORKER_STATE_READY {
+		if err == nil && len(status.Workers) == count && !slices.ContainsFunc(status.Workers, func(w *meshv1.WorkerInfo) bool {
+			return w.State != meshv1.WorkerState_WORKER_STATE_READY
+		}) {
 			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("Agent not ready: %v %v", status, err)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestLocalControllerListsAndRoutesAgentModels(t *testing.T) {
+	cfg := localConfig()
+	cfg.AgentModels = true
+	controller, err := Start(context.Background(), cfg, config.RoleController, Options{Network: Local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := controller.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	base := controller.APIBaseURL()
+	checkModels := func(want ...string) {
+		t.Helper()
+		resp, err := (&http.Client{Timeout: 5 * time.Second}).Get(base + "/models")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var list struct{ Data []struct{ ID string } }
+		if err := json.NewDecoder(resp.Body).Decode(&list); err != nil || resp.StatusCode != 200 || list.Data == nil {
+			t.Fatalf("models = %+v, status %d, error %v", list, resp.StatusCode, err)
+		}
+		var got []string
+		for _, entry := range list.Data {
+			got = append(got, entry.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("models = %v, want %v", got, want)
+		}
+	}
+	send := func(id string, want int) {
+		t.Helper()
+		resp, err := postAPI(t, base+"/chat/completions", `{"model":"`+id+`","messages":[{"role":"user","content":"Test"}]}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("%s returned %d, want %d", id, resp.StatusCode, want)
+		}
+	}
+	checkModels()
+	models := config.ReleaseModels()
+	runtimes := [2]*fakeruntime.Runtime{fakeruntime.New(), fakeruntime.New()}
+	for i, index := range []int{1, 0} {
+		agent := localConfig()
+		agent.ControllerAddress = controller.ControllerAddress()
+		agent.Model, agent.ModelDescriptor = models[index].ID, models[index].Model
+		rt := runtimes[index]
+		rt.Events = []mesh.Event{{Kind: mesh.EventStarted}, {Kind: mesh.EventCompleted, FinishReason: "stop"}}
+		listener := localListener(t, agent.WorkerListen)
+		p, err := startWithDiscovery(context.Background(), agent, config.RoleWorker, rt, nil, listener, nil, Options{Network: Local}, testDiscovery())
+		if err != nil {
+			listener.Close()
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := p.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		waitForReadyAgents(t, controller, i+1)
+		if i == 0 {
+			checkModels(models[1].ID)
+			send(models[0].ID, http.StatusNotFound)
+		}
+	}
+	checkModels(models[0].ID, models[1].ID)
+	for i, model := range models {
+		send(model.ID, http.StatusOK)
+		if got := runtimes[i].Received(); len(got) != 1 || got[0].ModelID != model.ID {
+			t.Fatalf("Agent %d received %+v", i, got)
+		}
 	}
 }
 

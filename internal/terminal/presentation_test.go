@@ -19,6 +19,54 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func TestNarrowControllerShowsCopyableAgentCommand(t *testing.T) {
+	m := readyScreen()
+	m.state.status.Workers = nil
+	m.state.endpoint = "192.0.2.17:50051"
+	m.state.cfg.Model = config.ReleaseModels()[1].ID
+	for _, width := range []int{40, 60, 80} {
+		m.Update(tea.WindowSizeMsg{Width: width, Height: 12})
+		m.activateCommand("agents")
+		text := ansi.Strip(m.View().Content)
+		var lines []string
+		for _, line := range strings.Split(text, "\n") {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+		command := strings.ReplaceAll(strings.Join(lines, "\n"), "\\\n", "")
+		if !strings.Contains(command, "mica-mesh agent --controller-address 192.0.2.17:50051 --model "+m.state.cfg.Model) || !strings.Contains(text, "/start") || strings.Contains(text, "Enter a prompt") {
+			t.Fatalf("width %d broke the Agent instructions: %s", width, text)
+		}
+	}
+}
+
+func TestControllerReviewKeepsSelectionAndNetworkWarningVisible(t *testing.T) {
+	for _, size := range [][2]int{{40, 12}, {60, 24}, {80, 24}, {350, 84}} {
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleController, GuidedSetup: true})
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		m.state.step = connectionStep
+		typeKeys(m, "r")
+		if text := ansi.Strip(m.View().Content); !strings.Contains(text, "› This device only") || strings.Contains(text, "Remote") || len(m.controls.actions) != 0 {
+			t.Fatalf("unexpected Controller connection choices: %s", text)
+		}
+		m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		requireAction(t, m, action{kind: setConnection, network: app.LAN})
+		m.state.step, m.state.phase = reviewStep, choosingNetwork
+		m.state.interfaces = []discovery.InterfaceAddress{{Name: "en0", IPv4: "192.0.2.1"}, {Name: "en1", IPv4: "192.0.2.2"}}
+		m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		m.Update(tea.KeyPressMsg{Code: tea.KeyF1})
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		text := ansi.Strip(m.View().Content)
+		for _, want := range []string{"trusted lan", "› 192.0.2.2", "l start on lan", "esc back"} {
+			if !strings.Contains(strings.ToLower(text), want) {
+				t.Errorf("%v: missing %q on LAN review: %s", size, want, text)
+			}
+		}
+		typeKeys(m, "l")
+		requireAction(t, m, action{kind: chooseInterface, value: "192.0.2.2"})
+	}
+}
+
 func TestRoleAndAgentActionsStayTogether(t *testing.T) {
 	for _, size := range []tea.WindowSizeMsg{
 		{Width: 40, Height: 12}, {Width: 60, Height: 24}, {Width: 80, Height: 24},
@@ -45,15 +93,41 @@ func TestRoleAndAgentActionsStayTogether(t *testing.T) {
 		if strings.Contains(picker, "press R") || strings.Contains(picker, "Remote?") {
 			t.Errorf("picker offers an Agent-only shortcut:\n%s", picker)
 		}
-		m.state.role, m.state.phase, m.state.canChooseLocal = config.RoleWorker, idle, true
-		text := firstBlock()
-		for _, hint := range []string{"[R] Use a remote Controller", "[Enter] Prepare files", "[S] Start with prepared files", "/ Commands", "Ctrl-C Exit"} {
-			if !strings.Contains(text, hint) {
-				t.Errorf("%v: missing %q:\n%s", size, hint, text)
+		m.state.role, m.state.phase = config.RoleWorker, idle
+		for _, step := range []struct {
+			step setupStep
+			want []string
+		}{
+			{modelStep, []string{"Choose a model", "1 of 3", "Qwen2.5 0.5B", "491 MB", "Qwen2.5 1.5B", "1117 MB", "Enter Continue", "Esc Back"}},
+			{connectionStep, []string{"Where is the Controller?", "2 of 3", "This device only", "Local network", "Remote Controller", "[R]", "Enter Continue", "Esc Back"}},
+			{reviewStep, []string{"Review setup", "3 of 3", "Stopped", "Qwen2.5 0.5B", "Local network", "Start serving", "Esc Back"}},
+		} {
+			m.state.step = step.step
+			m.state.modelPrepared = step.step == reviewStep
+			text := firstBlock()
+			for _, hint := range step.want {
+				if !strings.Contains(text, hint) {
+					t.Errorf("%v: missing %q:\n%s", size, hint, text)
+				}
 			}
 		}
+		m.state.network = app.Remote
+		m.state.enrolment.info.Address = "mesh.example.org:5443"
+		m.state.phase, m.state.modelPrepared = awaitingConsent, false
+		m.state.download = setup.ModelDownload(setup.Layout{})
+		review := firstBlock()
+		for _, want := range []string{"491.4 MB", "Y Prepare model", "D File details", "Esc Back"} {
+			if !strings.Contains(review, want) {
+				t.Errorf("%v: missing %q:\n%s", size, want, review)
+			}
+		}
+		if strings.Contains(review, "[A]") || strings.Contains(review, "Check files") || strings.Contains(review, "Start serving") {
+			t.Errorf("%v: conflicting review actions:\n%s", size, review)
+		}
+		m.state.phase = idle
+		m.state.step = connectionStep
 		typeKeys(m, "R")
-		requireAction(t, m, action{kind: useRemoteNetwork})
+		requireAction(t, m, action{kind: setConnection, network: app.Remote})
 	}
 }
 
@@ -69,14 +143,15 @@ func TestAppSetupShowsOnlyApplicationEndpoint(t *testing.T) {
 		t.Fatalf("older credentials require the owner to supply the HTTPS address: %s", text)
 	}
 	info.APIBaseURL = "https://mesh.example.org:9443/v1"
+	m.state.phase = running
 	m.state.agent.Requests.LastID = "last-request-id"
 	text := ansi.Strip(m.View().Content)
-	for _, want := range []string{info.APIBaseURL, m.state.cfg.Model, "API key", "invitation file", m.state.agent.Requests.LastID} {
+	for _, want := range []string{"API details", "Base URL", info.APIBaseURL + "/chat/completions", m.state.cfg.Model, "API key", "Ask the Controller owner.", m.state.agent.Requests.LastID} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, ":5443") || strings.Contains(text, ":8080") || len(m.controls.actions) != 0 {
+	if strings.Count(text, info.APIBaseURL) != 2 || strings.Contains(text, ":5443") || strings.Contains(text, ":8080") || len(m.controls.actions) != 0 {
 		t.Fatal("app setup exposed another service or started an operation")
 	}
 
@@ -85,9 +160,37 @@ func TestAppSetupShowsOnlyApplicationEndpoint(t *testing.T) {
 	typeKeys(m, "/api")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	text = ansi.Strip(m.View().Content)
-	if !strings.Contains(text, m.state.apiBaseURL) || !strings.Contains(text, "No key required") {
+	if !strings.Contains(text, m.state.apiBaseURL) || !strings.Contains(text, m.state.cfg.Model) || strings.Contains(text, "key") {
 		t.Fatalf("missing local app settings:\n%s", text)
 	}
+}
+
+func TestReviewPanelsReturnWithoutApprovingSetup(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Remote})
+	m.state.step, m.state.phase = reviewStep, awaitingConsent
+	m.state.download = setup.ModelDownload(setup.Layout{})
+	m.state.enrolment.info.Address = "mesh.example.org:5443"
+	m.state.enrolment.info.APIBaseURL = "https://mesh.example.org:8443/v1"
+	m.Update(tea.WindowSizeMsg{Width: 350, Height: 84})
+	for _, panel := range []struct{ key, content string }{
+		{"d", m.state.download.URL}, {"A", m.state.enrolment.info.APIBaseURL + "/chat/completions"},
+	} {
+		typeKeys(m, panel.key)
+		text := ansi.Strip(m.View().Content)
+		if !strings.Contains(text, panel.content) || !strings.Contains(text, "Esc Back") || strings.Contains(text, "Y Prepare") {
+			t.Fatalf("missing details or misleading controls: %s", text)
+		}
+		if strings.Contains(text, "PgUp") || strings.Count(strings.SplitN(text, "Esc Back", 2)[0], "\n") > 23 {
+			t.Fatalf("controls detached from settings in a tall terminal: %s", text)
+		}
+		typeKeys(m, "y")
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		if !strings.Contains(ansi.Strip(m.View().Content), "Y Prepare model") || len(m.controls.actions) != 0 {
+			t.Fatal("viewing details changed the pending choice")
+		}
+	}
+	typeKeys(m, "y")
+	requireAction(t, m, action{kind: consent})
 }
 
 func TestRemoteWorkspaceAndRequestDetails(t *testing.T) {
@@ -107,25 +210,39 @@ func TestRemoteWorkspaceAndRequestDetails(t *testing.T) {
 	m.state.enrolment.problem = ""
 	info := &m.state.enrolment.info
 	info.Address, info.ExpiresAt = "mesh.example.org:5443", time.Now().AddDate(1, 0, 0)
-	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "[A] App setup") || !strings.Contains(text, info.Address) || strings.Contains(text, "[R] Use a remote Controller") {
+	if text := ansi.Strip(m.View().Content); strings.Contains(text, "[A]") || !strings.Contains(text, info.Address) || strings.Contains(text, "[R] Use a remote Controller") {
 		t.Fatalf("saved remote workspace has the wrong connection controls:\n%s", text)
 	}
 	if text := ansi.Strip(m.statusView()); !strings.Contains(text, info.Address) || strings.Contains(text, "lan.example.org") || !strings.Contains(text, "Ask the owner") {
 		t.Fatalf("existing credential with unknown HTTPS port: %s", text)
 	}
-	info.APIBaseURL = "https://mesh.example.org:9443/v1"
 	m.state.phase = running
 	m.state.statusAt = m.state.now
 	m.state.agent.Report = &meshv1.WorkerReport{RuntimeState: meshv1.RuntimeState_RUNTIME_STATE_READY}
 	m.state.agent.Membership.Registered = true
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "[A] API details") {
+		t.Fatalf("older enrolment lost the API shortcut: %s", text)
+	}
+	info.APIBaseURL = "https://mesh.example.org:9443/v1"
 	r := &m.state.agent.Requests
 	r.Succeeded, r.Finished, r.LastDuration, r.LastEnd = 1, 2, 230*time.Millisecond, m.state.now
 	r.LastID = "00000000-0000-4000-8000-000000000001"
-	for _, size := range []tea.WindowSizeMsg{{Width: 40, Height: 12}, {Width: 80, Height: 24}} {
+	for _, size := range []tea.WindowSizeMsg{{Width: 40, Height: 12}, {Width: 60, Height: 24}, {Width: 80, Height: 24}} {
 		m.Update(size)
-		if text := ansi.Strip(m.View().Content); !strings.Contains(text, "1 of 2 successful") || !strings.Contains(text, "230 ms") {
-			t.Fatalf("request activity missing: %s", text)
+		text := ansi.Strip(m.View().Content)
+		for _, want := range []string{"1 of 2 successful", "230 ms", "[A] API details", "/ Commands", "Ctrl-C Exit"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("%v: running Agent missing %q: %s", size, want, text)
+			}
 		}
+	}
+	typeKeys(m, "A")
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, info.APIBaseURL) || !strings.Contains(text, cfg.Model) {
+		t.Fatalf("shortcut did not show the app settings: %s", text)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if !strings.Contains(ansi.Strip(m.View().Content), "Serving") || len(m.controls.actions) != 0 {
+		t.Fatal("inspecting API details interrupted the serving Agent")
 	}
 	m.activateCommand("status")
 	text := ansi.Strip(m.View().Content)
@@ -499,6 +616,9 @@ func TestControlsStayOnOneLineWhenTheyFit(t *testing.T) {
 				m.Update(tea.WindowSizeMsg{Width: width, Height: 32})
 				controls := []string{"PgUp/PgDn Scroll", "/ Commands", "Esc Back", "Ctrl-C"}
 				switch command {
+				case "agents":
+					m.activateCommand(command)
+					controls = []string{"Esc Back", "/ Commands", "Ctrl-C"}
 				case "menu":
 					m.menu = true
 					controls = []string{"↑/↓ Select", "Tab Complete", "Enter Open", "Esc Back"}

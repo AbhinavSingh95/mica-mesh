@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/charmbracelet/x/ansi"
@@ -174,10 +175,10 @@ func TestModelChoiceIsExplicit(t *testing.T) {
 func TestRemoteShortcutAndInvitationInput(t *testing.T) {
 	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
 	typeKeys(m, "r")
-	requireAction(t, m, action{kind: useRemoteNetwork})
+	requireAction(t, m, action{kind: setConnection, network: app.Remote})
 	typeKeys(m, "/remote")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	requireAction(t, m, action{kind: useRemoteNetwork})
+	requireAction(t, m, action{kind: setConnection, network: app.Remote})
 	m.activateCommand("enrol")
 	m.Update(tea.PasteMsg{Content: "https://example.org:8443#private-token"})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})

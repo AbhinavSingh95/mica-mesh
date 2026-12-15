@@ -16,7 +16,7 @@ Mica Mesh is a release candidate. The latest candidate is `0.1.0-rc.15`.
 | --- | --- |
 | Agent Mac | A Mac with Apple silicon. The packaged runtime targets macOS 26.4 or later. |
 | Controller Mac | A Mac with Apple silicon when you use the package. The Controller needs no model. |
-| Disk space | On each Agent Mac, free space for the model (about 491 MB) plus 64 MiB. |
+| Disk space | On each Agent Mac, allow 491 MB for Qwen2.5 0.5B or 1,117 MB for 1.5B, plus 64 MiB. |
 | Internet | Needed once per Agent Mac, for the model download. After setup, the Agent needs no internet access. |
 | Network | For two Macs: a trusted LAN that allows multicast discovery and direct TCP connections in both directions. |
 | Permissions | An administrator password to install the package. |
@@ -72,8 +72,8 @@ Use two terminal windows on the same Mac. The `--local` option makes both roles 
    ```
 
 2. The role picker opens. **Controller** is selected. Press **Enter**.
-3. At **Network access**, press the key shown for **This Mac only**.
-4. The Controller starts and shows **Waiting for an Agent**. It also shows the command to run in the second terminal. With the default ports, this command is `mica-mesh agent --local`.
+3. At **Controller access**, press **Enter** on **This device only**.
+4. When you see **Waiting for Agents**, open a second terminal. Type `/agents` in the Controller if you need the Agent command.
 
 You can also start the Controller directly with `mica-mesh controller --local`.
 
@@ -94,7 +94,7 @@ You can also start the Controller directly with `mica-mesh controller --local`.
 ### Send a test prompt
 
 1. In the Controller terminal, wait until the header shows `Agents  1 ready`.
-2. Type a short prompt, for example `Name three colours.`, and press **Enter**.
+2. If Agents serve different models, press **Tab** to choose one for this test. Type a short prompt such as `Name three colours.` and press **Enter**.
 3. The answer streams into the Controller terminal. It ends with one outcome line, for example `✓ Complete · Agent Cedar-71a9e2b4 · First text 31 ms · Total 482 ms · 12 tokens · 281 tok/s`.
 
 Each prompt is a new, independent request. The Controller does not send earlier prompts or answers to the model. Press **Esc** or **Ctrl-C** to cancel an answer while it streams.
@@ -104,13 +104,14 @@ Each prompt is a new, independent request. The Controller does not send earlier 
 You can also start with the Agent:
 
 1. Run `mica-mesh`, select **Agent**, and press **Enter**.
-2. Press **Enter** to prepare the files, and **Y** if the Agent asks for approval. Then press **S** to start.
-3. At **Network access**, press the key shown for **This Mac only**.
-4. The Agent waits and shows the command for the Controller terminal: `mica-mesh controller --local`.
+2. At **Choose a model**, use **Up** or **Down** and press **Enter**. Qwen2.5 0.5B is the default and the smaller download.
+3. At **Where is the Controller?**, choose **This device only**. Press **Esc** to go back if you want to change your model.
+4. At **Review setup**, check the model and connection. If you see **Prepare model**, press **D** for file details, **Esc** to return and **Y** to approve. Press **S** to start serving.
+5. In a second terminal, run `mica-mesh controller --local`. The Controller detects the Agent's model.
 
 ### Try the application API
 
-The Controller serves an OpenAI-compatible Chat Completions API. Send the full conversation in `messages` with each request:
+The Controller serves an OpenAI-compatible Chat Completions API. Use a model ID from `/api`. This example uses the Agent's default model.
 
 ```sh
 curl http://127.0.0.1:8081/v1/chat/completions \
@@ -138,22 +139,24 @@ mica-mesh run --controller-address 127.0.0.1:50051 "Name three colours."
 
 Stopping the Controller does not stop the Agent. The Agent keeps its runtime ready and joins again when a Controller returns. Stopping an Agent stops only its own runtime.
 
-The next time you open the Agent, its prepared files are still there. Press **S** to start serving. You do not need to run `/setup` again.
+To reuse prepared files, press **S** at **Review setup** or in the workspace. The Agent checks the files before it starts.
 
 ## Join a remote Controller
 
 Use a build with remote support. The earlier `0.1.0-rc.15` package does not have these controls. The Controller runs on the owner's Linux server. You only need the Agent terminal on this Mac.
 
-1. Run `mica-mesh` and choose **Agent**. In the Agent workspace, press **R** beside **Controller**. The Agent stays stopped while it checks for a saved credential.
-2. If you see **Join a Controller**, ask the owner for a fresh invitation file. Press **Enter**, drag the file into the terminal and press **Enter** again. You can also paste the file path. The invitation works once and expires after ten minutes.
-3. Press **M** to review the models and download sizes. Use **Up** or **Down** and **Enter** to choose. **Esc** keeps the current model. Choose a model your app will request.
-4. Press **Enter** to check the files. If the Agent asks for approval, review the source, size and destination. Press **Y** to prepare the files or **N** to go back.
+1. Run `mica-mesh` and choose **Agent**. Select the model your app will request. Press **Enter**.
+2. At **Where is the Controller?**, choose **Remote Controller** or press **R**. The Agent checks for a saved credential on this Mac.
+3. At **Review setup**, check the Controller address. If you see **Join a Controller**, ask the owner for a fresh invitation file. Press **Enter**, drag the file into the terminal and press **Enter** again. You can also paste the file path. The invitation works once and expires after ten minutes.
+4. The Agent checks its local files. **Prepared** means you can go straight to step 5. **Local copy found** means this version needs to verify your copy. **Download needed** means the model is missing. Press **D** for the source, exact size and destination. Press **Esc** to return, then **Y** to approve preparation.
 5. Press **S** and wait for **Serving**. Leave this terminal open. The Agent connects out to the Controller.
-6. Press **A** for **App setup**. In your app, select OpenAI-compatible Chat Completions and enter the **Base URL** and **Model ID**. Ask the owner for the private **API key**. Keep it separate from the invitation. Older credentials can lack the HTTPS port. In that case, ask the owner for the full base URL ending in `/v1`.
+6. Press **A** for **API details**. In your app, select OpenAI-compatible Chat Completions. Copy the **Model ID** and **Base URL**. If the app asks for the complete Chat Completions endpoint, use **Chat completions** instead. Ask the owner for the private **API key**. The invitation only enrols the Agent.
+
+The **Agent link** carries traffic between the Agent and Controller. Apps use the Controller's HTTPS port. If an older connection lacks that port, ask the owner for the base URL ending in `/v1`.
 
 Send a short prompt from your app. Check `/status` for the last request ID on this Mac. If several Agents serve the same model, another Agent can receive the request. See [Test a remote request](api.md#test-a-remote-request) for a command-line check.
 
-Use `/stop` to stop serving. Next time, choose **Agent**, press **R**, then **S** to reuse the saved credential and prepared files. To change Controller, use `/enrol` while stopped.
+Use `/stop` to stop serving. Next time, run `mica-mesh agent --remote` to open the remote workspace directly. Check the model and Controller before pressing **S**. Use **M** to change the model or `/enrol` to change the Controller while stopped.
 
 ## Use two Macs on a LAN
 
@@ -167,10 +170,10 @@ In this example, the Controller runs on one Mac and the Agent runs on another Ma
    mica-mesh controller
    ```
 
-2. At **Network access**, the Controller shows its listen address, for example `0.0.0.0:50051`, and the LAN interfaces it can use.
-3. If there are several interfaces, use **Up** and **Down** to select the interface that connects the two Macs.
-4. Press the key shown for **Start on LAN**.
-5. The Controller shows the command for the Agent Mac, for example `mica-mesh agent --controller-address 192.168.1.10:50051`. Type `/status` to see the **Controller endpoint** at any time.
+2. At **Controller access**, choose **Local network (LAN)**.
+3. At **LAN access**, check the listener and app API addresses. Select the interface that connects the two Macs.
+4. Use a trusted LAN. Mesh traffic is unencrypted. Press **L** to start on the LAN.
+5. Type `/agents` in the Controller for the Agent command with the selected address. Use `/status` to see the **Controller endpoint**.
 
 ### Start the Agent
 
@@ -180,10 +183,10 @@ In this example, the Controller runs on one Mac and the Agent runs on another Ma
    mica-mesh agent
    ```
 
-2. Press **Enter** to prepare the files. Press **Y** if the Agent asks for approval.
-3. Press **S** to start.
-4. At **Network access**, select the interface that connects the two Macs, then press the key shown for **Start on LAN**.
-5. The Agent starts its runtime and looks for a Controller on the LAN:
+2. Choose the model to serve. Select **Local network (LAN)**.
+3. At **Review setup**, confirm the model and connection. If preparation is needed, press **D** for file details, **Esc** to return and **Y** to approve.
+4. Press **S** to start. At **Network access**, select the interface that connects the two Macs. Press **L** to confirm LAN access.
+5. The Agent starts its runtime and looks for a Controller on the LAN.
    - If it finds one Controller, it connects to it.
    - If it finds several Controllers, select one with **Up** and **Down**, then press **Enter**.
    - If it finds none, type `/controller` (or press **F4**). Enter the Controller endpoint from the Controller's `/status`, for example `192.168.1.10:50051`.

@@ -120,7 +120,7 @@ func parse(args []string) (command, error) {
 		f.BoolVar(&c.verbose, "verbose", false, "show diagnostic details")
 	}
 	if c.name == "controller" || c.name == "agent" {
-		f.BoolVar(&c.local, "local", false, "use loopback connections on this Mac")
+		f.BoolVar(&c.local, "local", false, "use loopback connections on this device")
 		f.BoolVar(&c.plain, "plain", false, "run foreground services without prompts")
 		controllerRole = c.name == "controller"
 		workerRole = c.name == "agent"
@@ -226,6 +226,7 @@ func parse(args []string) (command, error) {
 			loaded.Assets.ModelPath = true
 			cfg.ModelPath = values.ModelPath
 		case "model":
+			loaded.ModelSet = true
 			cfg.Model = values.Model
 			if model, ok := config.LookupModel(cfg.Model); ok {
 				cfg.ModelDescriptor = model.Model
@@ -244,6 +245,8 @@ func parse(args []string) (command, error) {
 	if c.name == "controller" && controllerTargetVisited {
 		return c, errors.New("Controller cannot use --controller-address; use it with Agent")
 	}
+	// The role picker can open a Controller even after starting in Agent.
+	cfg.AgentModels = !loaded.ModelSet && (c.roles == config.RoleController || c.name == "agent")
 	c.cfg = cfg
 	c.assets = loaded.Assets
 	// Worker asset validation follows managed resolution in Main.
@@ -328,7 +331,7 @@ func explainController(err error) error {
 	}
 	next := "Check that the Controller runs, or set --controller-address HOST:PORT"
 	if host, _, splitErr := net.SplitHostPort(unreachable.Address); splitErr == nil && !net.ParseIP(host).IsLoopback() {
-		next += ". On another Mac, check the LAN and allow Local Network access for this terminal app"
+		next += ". On another device, check LAN access and firewall settings"
 	}
 	return fmt.Errorf("%w. %s", err, next)
 }

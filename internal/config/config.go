@@ -22,6 +22,7 @@ import (
 // Config contains command settings, with roles supplied separately by start flags.
 // Timeout's file representation is a duration string, decoded by Load.
 type Config struct {
+	AgentModels       bool          `json:"-"` // Local/LAN Controller accepts the release models advertised by Agents.
 	MainsOnly         bool          `json:"mains_only,omitempty"`
 	PauseOnUse        bool          `json:"pause_on_use,omitempty"`
 	ControllerAddress string        `json:"controller_address"`
@@ -82,6 +83,7 @@ type Loaded struct {
 	Config              Config
 	Assets              AssetFields
 	ControllerListenSet bool
+	ModelSet            bool
 }
 
 // Load overlays strictly typed JSON onto defaults. Only a missing optional file
@@ -178,7 +180,10 @@ func scanConfig(data []byte, loaded *Loaded, hasDescriptor *bool) error {
 					loaded.ControllerListenSet = true
 				case strings.EqualFold(name, "runtime_binary"):
 					loaded.Assets.RuntimeBinary = true
+				case strings.EqualFold(name, "model"):
+					loaded.ModelSet = true
 				case strings.EqualFold(name, "model_descriptor"):
+					loaded.ModelSet = true
 					*hasDescriptor = true
 				case strings.EqualFold(name, "model_path"):
 					loaded.Assets.ModelPath = true

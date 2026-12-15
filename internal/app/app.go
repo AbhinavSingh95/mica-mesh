@@ -214,10 +214,13 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 	target := cfg.ControllerAddress
 	if roles&config.RoleController != 0 {
 		var registry *controller.Registry
-		if authority == nil {
-			registry = controller.NewRegistry(cfg.ModelDescriptor)
-		} else {
+		switch {
+		case authority != nil:
 			registry = controller.NewRemoteRegistry(cfg.ModelDescriptor, authority)
+		case cfg.AgentModels:
+			registry = controller.NewAgentRegistry()
+		default:
+			registry = controller.NewRegistry(cfg.ModelDescriptor)
 		}
 		controllerSvc = controller.New(controllerID, registry)
 		controllerSvc.Usage = usage

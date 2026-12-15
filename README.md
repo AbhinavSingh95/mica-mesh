@@ -25,7 +25,7 @@ flowchart LR
 - **One request per Agent.** An Agent serves one request at a time. There is no queue: when every Agent is busy, the Controller rejects the request at once, and the API returns HTTP 429.
 - **Discovery.** Agents find the Controller with mDNS on the LAN. You can also give the address.
 - **Stateless requests.** The application sends the whole conversation with each request. The mesh stores no conversations, memory, or retrieval data.
-- **Model selection.** Each Agent serves one release model. The default is Qwen2.5 0.5B Instruct (491 MB). The remote Controller also routes the 1.5B model (1.12 GB). Agent setup asks before downloading.
+- **Model selection.** Each Agent serves Qwen2.5 0.5B Instruct (491 MB) or 1.5B Instruct (1.12 GB). Agent setup asks before downloading. The Controller routes each request by model ID.
 - **Two roles, two processes.** Controller and Agent each run in their own process and terminal, also on one Mac.
 
 Read [architecture.md](docs/architecture.md) for the request lifecycle, capacity, membership, and failure handling.
@@ -44,14 +44,14 @@ LAN mode uses a trusted network with multicast discovery and TCP in both directi
 
 A maintainer provides the package. Install it, then open a new terminal.
 
-1. Run `mica-mesh`, select **Controller**, then press the key shown for **This Mac only**.
-2. Open a second terminal and run the command that the Controller shows. The default is `mica-mesh agent --local`.
-3. In the Agent workspace, press **Enter** to check the model files. Review the download and press **Y** to prepare them. Then press **S** to start serving.
+1. Run `mica-mesh` and select **Controller**. Press **Enter** on **This device only**. The Controller shows **Waiting for Agents**.
+2. In a second terminal, run `mica-mesh` and select **Agent**. Choose **Qwen2.5 0.5B**, then **This device only**.
+3. At **Review setup**, the Agent checks for a prepared model. If it needs preparation, press **D** for file details, **Esc** to return and **Y** to approve. Press **S** to start serving.
 4. When the Controller shows **1 ready**, type a prompt and press **Enter**. The answer streams in the Controller terminal.
 
-Keep both terminals open while you work. Type `/api` in the Controller to see the settings for your app.
+Keep both terminals open. In the Controller, use `/agents` for connection instructions and `/api` for the URLs and model IDs your app can use.
 
-Already have a remote Controller? In a build with remote support, run `mica-mesh`, choose **Agent** and press **R**. See [Join a remote Controller](docs/getting-started.md#join-a-remote-controller) for the invitation and app setup steps.
+To join a remote Controller, select **Agent**, choose a model, then select **Remote Controller**. See [Join a remote Controller](docs/getting-started.md#join-a-remote-controller) for the invitation and app setup steps.
 
 ## Call the API
 
@@ -88,10 +88,10 @@ Streaming, limits, and error codes are in the [API reference](docs/api.md).
 | Cancellation, cleanup, Agent loss, and Controller restart | Implemented; automated tests and one-Mac native checks pass |
 | Two-Mac test | Passed on 9 December 2026: all 11 checks with an Intel Controller and two Agents on one Apple silicon Mac. Agents on two separate Apple silicon Macs not yet tested. See the [runbook](docs/two-mac-test.md). |
 | Intel Controller | CI cross-builds it and smoke-checks it on an Intel runner. Passed the two-Mac test as the Controller. |
-| Remote Linux Controller and Mac Agent | A public Linux x86-64 Controller routed JSON and streaming requests to an M4 Pro. A separate client also confirmed a successful request. Cancellation and recovery after a simulated Agent stall passed. A physical network change remains to be tested. |
+| Remote Linux Controller and Mac Agent | Supports HTTPS requests and streaming through an outbound Agent connection. See [remote setup](docs/api.md#remote-controller). |
 | Signed and notarized package | Pending |
 
-The Stage 2 checkpoint also requires two physical Apple silicon Agents and four weeks of outside use.
+Each request runs on one Agent. Mica Mesh does not split a model across devices.
 
 ## Contributing
 

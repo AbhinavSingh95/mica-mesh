@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -27,7 +28,7 @@ var ErrLocalNetworkDenied = errors.New("macOS denied local network access; allow
 
 // classifyMulticast marks a multicast failure that Local Network privacy explains.
 func classifyMulticast(err error) error {
-	if errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.EPIPE) {
+	if runtime.GOOS == "darwin" && (errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.EPIPE)) {
 		return fmt.Errorf("%w: %w", ErrLocalNetworkDenied, err)
 	}
 	return err
