@@ -163,9 +163,9 @@ If discovery still fails:
 - Use a network without client isolation. Many guest Wi-Fi networks block traffic between devices.
 - Connect by address. Discovery is a convenience; an explicit address skips it.
 - Check the versions. Discovery shows only Controllers with the same protocol major.
-- If the Controller says `Agents on other Macs cannot discover this Controller`, Agents can still connect by address.
+- If the Controller says `Agents cannot discover this Controller`, type `/agents` for the command to connect by address.
 
-If a Mac has several network interfaces, plain commands can fail with `ambiguous LAN interface; select --advertise-address IPv4`. Add `--advertise-address` with the IPv4 address of the interface that connects the Macs. In guided mode, select the interface at the **Network access** screen. If no LAN interface exists, the screen shows `No usable LAN interface. Check your network connection.` On one Mac, choose **This Mac only** from the picker or use `--local`.
+If a device has several network interfaces, plain commands can fail with `ambiguous LAN interface; select --advertise-address IPv4`. Set `--advertise-address` to the IPv4 address of the interface that connects the devices. In guided mode, select that interface at **LAN access** on the Controller or **Network access** on the Agent. If you want both roles on one device, choose **This device only** or use `--local`.
 
 ## Firewall
 
@@ -205,7 +205,7 @@ Wait, then send a new request. Add Agents to serve more requests at the same tim
 - **Input too long.** The model context holds 2048 tokens for the prompt and the answer together. A request that does not fit fails with `Input plus output limit exceeds the model context on the Agent. Shorten the input or lower the output limit.` Shorten the prompt, or lower `--max-output-tokens`. A prompt can contain at most 16 KiB of UTF-8 text.
 - **Partial answer.** If a request fails after text arrives, the text stays visible. Send a new prompt to try again.
 - **Time limit.** Each test prompt has a time limit of 300 seconds or less (`--timeout`).
-- **Model not supported.** The request names another model. Use the default model ID, `qwen2.5-0.5b-instruct-q4_k_m`.
+- **Model not supported.** Check `/api` or `GET /v1/models` for the model ID. If the list is empty, use `/agents` to check Agent health. If you set `--model` on the Controller, check that the Agent serves that model.
 - **`Canceled · cleanup unconfirmed`.** After a cancel, the Controller waits up to 10 seconds for proof that the same Agent is idle again. Without that proof, it shows this warning, and the header shows `Cleanup unconfirmed`. The warning stays visible. Check `/agents`. A different ready Agent does not prove the cleanup. The cancelled request is never sent again.
 
 ## Version and protocol mismatch

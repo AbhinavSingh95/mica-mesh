@@ -90,7 +90,7 @@ func commonFlags(args []string) (rest []string, plain, verbose, help bool, err e
 			command = arg
 			continue
 		}
-		if !hasValue && name != "local" && name != "controller" && name != "worker" && name != "probe" && name != "yes" {
+		if !hasValue && name != "mains-only" && name != "pause-on-use" && name != "local" && !(name == "remote" && command == "agent") && name != "controller" && name != "worker" && name != "probe" && name != "yes" {
 			takesValue = true
 		}
 	}

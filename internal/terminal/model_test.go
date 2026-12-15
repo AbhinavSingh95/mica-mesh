@@ -50,13 +50,69 @@ func TestAgentHasNoInferencePrompt(t *testing.T) {
 	}
 }
 func TestControllerWaitsForEligibleAgent(t *testing.T) {
-	text := newScreen(Options{Config: config.Default(), Role: config.RoleController}).View().Content
-	for _, want := range []string{"Each prompt is a new request.", "Waiting for an Agent", "Enter a prompt"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("missing %q", want)
-		}
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleController})
+	if v := m.View(); !strings.Contains(v.Content, "Checking") || v.Cursor != nil || strings.Contains(v.Content, "Enter Send") {
+		t.Fatalf("prompt shown during startup: %s", v.Content)
+	}
+	m = readyScreen()
+	m.state.status.Workers[0].Model.Id = "other"
+	if text := m.View().Content; !strings.Contains(text, "Waiting for an Agent") || strings.Contains(text, "1 ready") || strings.Contains(text, "Enter Send") {
+		t.Fatalf("mismatched Agent invited a prompt: %s", text)
 	}
 }
+func TestControllerUsesAgentModelsWithoutRetargetingDrafts(t *testing.T) {
+	m := readyScreen()
+	m.mailbox = newMailbox()
+	m.state.cfg.AgentModels = true
+	m.state.apiBaseURL = "http://127.0.0.1:8081/v1"
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	update := func(workers ...*meshv1.WorkerInfo) {
+		state := m.state
+		state.status = &meshv1.GetClusterStatusResponse{Workers: workers}
+		m.mailbox.publish(state)
+		m.Update(observationMsg{})
+	}
+	update()
+	update(&meshv1.WorkerInfo{State: meshv1.WorkerState_WORKER_STATE_UNAVAILABLE})
+	if text := m.View().Content; !strings.Contains(text, "Waiting for Agents") || strings.Contains(text, "Enter Send") {
+		t.Fatalf("an expired Agent kept the prompt open: %s", text)
+	}
+	m.activateCommand("api")
+	if text := m.View().Content; !strings.Contains(text, m.state.apiBaseURL) || strings.Contains(text, "Model ID") || strings.Contains(text, "API key") {
+		t.Fatalf("empty API showed unused settings: %s", text)
+	}
+	models := config.ReleaseModels()
+	small, large := idleWorker(), idleWorker()
+	small.Model.Id, large.Model.Id = models[0].ID, models[1].ID
+	large.WorkerId = "other"
+	update(large)
+	if text := m.View().Content; !strings.Contains(text, large.Model.Id) || strings.Contains(text, small.Model.Id) {
+		t.Fatalf("wrong model listed: %s", text)
+	}
+	update(small, large)
+	if text := m.View().Content; !strings.Contains(text, small.Model.Id) || !strings.Contains(text, large.Model.Id) {
+		t.Fatalf("missing model: %s", text)
+	}
+	m.openPanel(homePanel)
+	if text := m.View().Content; !strings.Contains(text, models[1].Name) || !strings.Contains(text, "Tab Switch model") || !m.canSubmit() {
+		t.Fatalf("unexpected test target: %s", text)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if !strings.Contains(m.View().Content, models[0].Name) {
+		t.Fatal("Tab did not change the test model")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	typeKeys(m, "Hello")
+	update(small)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.controls.actions) != 0 || m.canSubmit() {
+		t.Fatal("the draft followed a different model")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireAction(t, m, action{kind: submit, value: "Hello", model: small.Model.Id})
+}
+
 func idleWorker() *meshv1.WorkerInfo {
 	return &meshv1.WorkerInfo{WorkerId: "selected", State: meshv1.WorkerState_WORKER_STATE_READY, Model: &meshv1.ModelDescriptor{Id: "model"}, Capacity: 1, Report: &meshv1.WorkerReport{RuntimeState: meshv1.RuntimeState_RUNTIME_STATE_READY}}
 }
@@ -182,7 +238,7 @@ func TestControllerLayoutKeepsPromptAndControls(t *testing.T) {
 		v := m.View()
 		want := []string{"Each prompt is a new request.", "Enter a prompt", "Enter Send", "Ctrl-C Exit"}
 		if size[0] >= 80 {
-			want = append(want, "API http://127.0.0.1:8081/v1")
+			want = append(want, m.state.apiBaseURL, "/api", "/agents", "Qwen2.5 0.5B")
 		}
 		for _, text := range want {
 			if !strings.Contains(v.Content, text) {
@@ -210,7 +266,7 @@ func TestAgentCompactRetainsStateAndControls(t *testing.T) {
 	}
 }
 func TestCleanupNoticeSurvivesNewResponseAndCompactView(t *testing.T) {
-	m := newScreen(Options{Config: config.Default(), Role: config.RoleController})
+	m := readyScreen()
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
 	m.forgottenCleanup = true
 	m.records = []record{{id: "new", prompt: "new request", response: strings.Repeat("latest\n", 50)}}
@@ -219,7 +275,7 @@ func TestCleanupNoticeSurvivesNewResponseAndCompactView(t *testing.T) {
 	}
 }
 func TestPageKeysScrollRetainedResponse(t *testing.T) {
-	m := newScreen(Options{Config: config.Default(), Role: config.RoleController})
+	m := readyScreen()
 	m.records = []record{{id: "one", response: "FIRST LINE\n" + strings.Repeat("middle\n", 30) + "LAST LINE"}}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
 	if m.scroll == 0 {
@@ -289,7 +345,7 @@ func TestQueuedPromptSurvivesStatusChangeBeforeAdmission(t *testing.T) {
 			if !accepted {
 				now = now.Add(3 * time.Second)
 			}
-			s.submit(a.value)
+			s.submit(a.value, a.model)
 			m.Update(observationMsg{})
 			if accepted {
 				if m.prompt.Value() != "" || len(m.records) != 1 || m.records[0].prompt != "keep my draft" {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
+	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	mesh "github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"google.golang.org/grpc"
@@ -265,6 +266,37 @@ func TestNoDeadlineGetsMaximumBudget(t *testing.T) {
 		t.Fatalf("fallback deadline=%v", deadline)
 	}
 }
+
+func TestRemoteCancellationBeforeDispatch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	cancel()
+	a := &agentSession{ctx: t.Context(), out: make(chan outboundFrame, 2)}
+	reservation := Reservation{WorkerID: serviceID(1), Generation: 1}
+	_, err := a.run(ctx, reservation, &meshv1.DispatchRequest{Request: inference()}, nil)
+	wantCode(t, err, codes.Canceled)
+	if len(a.out) != 0 {
+		t.Fatal("canceled request queued work on the Agent session")
+	}
+}
+
+func TestRemoteCancellationWhileDispatchWaitsForWriter(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	a := &agentSession{ctx: t.Context(), out: make(chan outboundFrame, 2)}
+	result := make(chan error, 1)
+	go func() {
+		r := Reservation{WorkerID: serviceID(1), Generation: 1}
+		_, err := a.run(ctx, r, &meshv1.DispatchRequest{Request: inference()}, nil)
+		result <- err
+	}()
+	msg := await(t, a.out)
+	cancel()
+	if msg.frame.GetDispatch() == nil || msg.readyToSend() {
+		t.Fatal("writer would dispatch a canceled request")
+	}
+	wantCode(t, await(t, result), codes.Canceled)
+}
+
 func TestNoRedispatchAfterGenerate(t *testing.T) {
 	for _, partial := range []bool{false, true} {
 		t.Run(fmt.Sprint(partial), func(t *testing.T) {
@@ -985,6 +1017,39 @@ func TestCloseCancelsAssignedRequestAndRejectsAdmission(t *testing.T) {
 		t.Fatal("Close leaked reservation")
 	}
 	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestShutdownTimeoutKeepsUsageLockUntilHandlerExits(t *testing.T) {
+	s, r, _ := fixture(t, &rpcWorker{})
+	dir := t.TempDir()
+	usage, err := remote.OpenUsage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Usage = usage
+	registerReady(t, s, r)
+	client, observed := observedClient(t, s, false)
+	callInference(t, client, t.Context())
+	// Hold the second Send inside the handler by leaving the first exit
+	// notification in the observer's single buffered slot.
+	await(t, observed.entered)
+	await(t, observed.entered)
+	if err := s.Close(); err == nil {
+		t.Error("shutdown succeeded with an outstanding handler")
+	}
+	if next, err := remote.OpenUsage(dir); err == nil {
+		next.Close()
+		t.Error("another Controller acquired the active writer's lock")
+	}
+	await(t, observed.exited)
+	await(t, observed.done)
+	next, err := remote.OpenUsage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := next.Close(); err != nil {
 		t.Fatal(err)
 	}
 }

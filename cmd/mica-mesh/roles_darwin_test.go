@@ -5,16 +5,69 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
+
+func TestBareControllerStartsWithAccessChoice(t *testing.T) {
+	home := t.TempDir()
+	p := startTerminal(t, stockCLI(t), []string{"controller"}, terminalEnvironment("HOME="+home))
+	p.await("Controller access")
+	p.await("› This device only")
+	p.await("Enter Start")
+	if text := p.view(); strings.Contains(text, "Qwen") || strings.Contains(text, "Mac") {
+		t.Fatalf("Controller asked for an Agent setting: %s", text)
+	}
+	p.send("\x1b[B")
+	p.await("Enter Review LAN")
+	p.send("\x1b")
+	p.await("Choose a role")
+	p.finish(nil, "/quit\r")
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("Controller setup changed the home directory: %v, %v", entries, err)
+	}
+}
+
+func TestFirstRemoteVisitFromRolePicker(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := startTerminal(t, stockCLI(t), nil, terminalEnvironment("HOME="+home))
+	p.await("Choose a role")
+	p.send("\x1b[B\r")
+	p.await("Choose a model")
+	p.send("\x1b[B\r")
+	p.await("Where is the Controller?")
+	p.send("\x1b[B\x1b[B\r")
+	p.await("[Enter] Join a Controller")
+	p.await("Qwen2.5 1.5B")
+	p.send("\r")
+	p.await("Agent invitation file")
+	p.send("\x1b")
+	p.await("[Enter] Join a Controller")
+	p.send("\x1b")
+	p.await("Where is the Controller?")
+	p.await("› Remote Controller")
+	p.send("\x1b")
+	p.await("Choose a model")
+	p.await("› Qwen2.5 1.5B")
+	p.send("\x1b")
+	p.await("Choose a role")
+	p.finish(nil, "/quit\r")
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("browsing remote setup changed the home directory: %v, %v", entries, err)
+	}
+}
 
 func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 	for _, order := range []string{"agent-first", "controller-first"} {
@@ -42,7 +95,11 @@ func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 				startController()
 			} else {
 				startController()
+				controller.await("Waiting for Agents")
+				controller.send("/agents\r")
 				controller.await("mica-mesh agent --local --controller-address " + f.address)
+				controller.send("\x1b")
+				controller.await("Waiting for Agents")
 				startAgent()
 			}
 			controller.await("1 ready")
@@ -138,7 +195,12 @@ func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 			}
 			f.pid.Store(0)
 			controller.clear()
+			controller.await("Waiting for Agents")
+			controller.send("/agents\r")
 			controller.await("0 ready")
+			controller.await("Expired")
+			controller.send("\x1b")
+			controller.await("Waiting for Agents")
 			controller.resize(25, 7)
 			controller.await("Resize")
 			controller.finish(nil, "\x03\x03") // A running role exits on a second Ctrl-C.
@@ -334,7 +396,7 @@ func TestGuidedSlashNavigationPreservesRequestAndRoleLifetimes(t *testing.T) {
 	controller.await("reused answer 🌏")
 	controller.await("Complete")
 	controller.send("/clear\r")
-	controller.await("INFERENCE TEST")
+	controller.await("Name three colours.")
 	if strings.Contains(controller.view(), "reused answer") || f.streams.Load() != 2 || int(f.pid.Load()) != pid || f.launches.Load() != 1 {
 		t.Fatal("view commands changed inference or runtime ownership")
 	}

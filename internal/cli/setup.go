@@ -32,13 +32,17 @@ func requireTerminal(stdin io.Reader) error {
 	return nil
 }
 
-func runSetup(ctx context.Context, yes bool, stdin io.Reader, stderr io.Writer) error {
+func runSetup(ctx context.Context, model string, yes bool, stdin io.Reader, stderr io.Writer) error {
 	if !yes {
 		if err := requireTerminal(stdin); err != nil {
 			return err
 		}
 	}
 	layout, err := (setup.Layout{}).Resolve(true)
+	if err != nil {
+		return err
+	}
+	layout, err = layout.ForModel(model)
 	if err != nil {
 		return err
 	}

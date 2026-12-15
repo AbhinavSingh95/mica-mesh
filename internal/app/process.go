@@ -19,6 +19,7 @@ type NetworkMode int
 const (
 	LAN NetworkMode = iota
 	Local
+	Remote
 )
 
 // Options controls network policy. ResolveController runs inside the membership
@@ -26,6 +27,8 @@ const (
 // a guided resolver publishes choices and returns instead of waiting for input.
 // Local bypasses this override and all LAN discovery effects.
 type Options struct {
+	SessionListen     string // Remote Controller mutual TLS listener.
+	RemoteDir         string // Controller credentials when Network is Remote.
 	Network           NetworkMode
 	ResolveController func(context.Context, string) (string, error)
 }
@@ -34,6 +37,7 @@ type Options struct {
 type AgentStatus struct {
 	WorkerID, Hostname, Endpoint string
 	Report                       *meshv1.WorkerReport
+	Requests                     worker.RequestSummary
 	Membership                   worker.MembershipStatus
 }
 
@@ -81,7 +85,7 @@ func (p *Process) AgentStatus() (AgentStatus, bool) {
 	p.mu.Lock()
 	s := AgentStatus{WorkerID: p.workerID, Hostname: p.hostname, Endpoint: p.endpoint, Membership: p.membership}
 	p.mu.Unlock()
-	s.Report = p.worker.LocalReport()
+	s.Report, s.Requests = p.worker.LocalReport()
 	return s, true
 }
 func (p *Process) observeMembership(s worker.MembershipStatus) {

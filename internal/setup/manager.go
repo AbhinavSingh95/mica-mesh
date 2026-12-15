@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"golang.org/x/sys/unix"
 )
 
@@ -45,23 +46,33 @@ var ErrSetupBusy = errors.New("setup is active; wait for it to finish, then run 
 const spaceReserveBytes int64 = 64 * 1024 * 1024
 const progressInterval = 100 * time.Millisecond
 
-type modelDescriptor struct {
-	id, digest, url string
-	size            int64
-}
-
 // Manager owns one managed setup attempt at a time under the user data lock.
 type Manager struct {
 	layout                                   Layout
 	release                                  Release
 	client                                   *http.Client
 	ownedTransport                           *http.Transport
-	model                                    modelDescriptor
+	model                                    config.ReleaseModel
 	totalTimeout, headerTimeout, idleTimeout time.Duration
 }
 
-func pinnedModel() modelDescriptor {
-	return modelDescriptor{"qwen2.5-0.5b-instruct-q4_k_m", "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db", "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf", 491400032}
+func (l Layout) selectedModel() config.ReleaseModel {
+	entry := l.model
+	if entry.ID == "" {
+		entry = config.ReleaseModels()[0]
+	}
+	return entry
+}
+
+// ForModel selects only a release-pinned descriptor. The data root and
+// content-addressed model store are shared with existing installations.
+func (l Layout) ForModel(id string) (Layout, error) {
+	entry, ok := config.LookupModel(id)
+	if !ok {
+		return l, fmt.Errorf("unknown model %q. Select a model from the release list", id)
+	}
+	l.model = entry
+	return l, nil
 }
 
 // New constructs a manager. It copies release metadata and HTTP settings. The
@@ -96,11 +107,11 @@ func New(layout Layout, release Release, client *http.Client) *Manager {
 		}
 		return nil
 	}
-	return &Manager{layout: layout, release: release, client: &copied, ownedTransport: ownedTransport, model: pinnedModel(), totalTimeout: 30 * time.Minute, headerTimeout: 15 * time.Second, idleTimeout: 30 * time.Second}
+	return &Manager{layout: layout, release: release, client: &copied, ownedTransport: ownedTransport, model: layout.selectedModel(), totalTimeout: 30 * time.Minute, headerTimeout: 15 * time.Second, idleTimeout: 30 * time.Second}
 }
 
-func installation(layout Layout, release Release, model modelDescriptor) Installation {
-	return Installation{RuntimeBinary: filepath.Join(layout.ReleaseRoot, "runtime", release.Architecture, "llama-server"), ModelPath: filepath.Join(layout.DataRoot, "models", model.digest, "model.gguf"), Version: release.Version}
+func installation(layout Layout, release Release, model config.ReleaseModel) Installation {
+	return Installation{RuntimeBinary: filepath.Join(layout.ReleaseRoot, "runtime", release.Architecture, "llama-server"), ModelPath: filepath.Join(layout.DataRoot, "models", model.SHA256, "model.gguf"), Version: release.Version}
 }
 
 // Prepare verifies the installed release and prepares the pinned model after
@@ -136,7 +147,7 @@ func (m *Manager) Prepare(ctx context.Context, progress func(Progress) error) (r
 			}
 		}
 		lastProgress = time.Now()
-		return progress(Progress{phase, completed, m.model.size})
+		return progress(Progress{phase, completed, m.model.Size})
 	}
 	if err := emit(Checking, 0); err != nil {
 		return Installation{}, err
@@ -180,7 +191,7 @@ func (m *Manager) Prepare(ctx context.Context, progress func(Progress) error) (r
 	if err != nil {
 		return Installation{}, err
 	}
-	modelDir, err := openDir(models, m.model.digest)
+	modelDir, err := openDir(models, m.model.SHA256)
 	if err != nil {
 		return Installation{}, err
 	}
@@ -212,8 +223,8 @@ func (m *Manager) Prepare(ctx context.Context, progress func(Progress) error) (r
 			return Installation{}, fmt.Errorf("check free space: %w", err)
 		}
 		// Compare by division to avoid overflow in the platform's block count.
-		if space.Bsize <= 0 || m.model.size > int64(^uint64(0)>>1)-spaceReserveBytes || uint64(space.Bavail) < requiredBlocks(m.model.size+spaceReserveBytes, uint64(space.Bsize)) {
-			return Installation{}, fmt.Errorf("model needs %d bytes plus 64 MiB: %w; free disk space, then run setup again", m.model.size, unix.ENOSPC)
+		if space.Bsize <= 0 || m.model.Size > int64(^uint64(0)>>1)-spaceReserveBytes || uint64(space.Bavail) < requiredBlocks(m.model.Size+spaceReserveBytes, uint64(space.Bsize)) {
+			return Installation{}, fmt.Errorf("model needs %d bytes plus 64 MiB: %w; free disk space, then run setup again", m.model.Size, unix.ENOSPC)
 		}
 		if err := emit(Downloading, 0); err != nil {
 			return Installation{}, err
@@ -225,7 +236,7 @@ func (m *Manager) Prepare(ctx context.Context, progress func(Progress) error) (r
 		defer func() { err = errors.Join(err, removeTemp(staging, name)) }()
 		downloadErr := m.download(ctx, temp, func(p Progress) error { return emit(p.Phase, p.CompletedBytes) })
 		if downloadErr == nil {
-			downloadErr = emit(Verifying, m.model.size)
+			downloadErr = emit(Verifying, m.model.Size)
 		}
 		if downloadErr == nil {
 			downloadErr = temp.Sync()
@@ -239,7 +250,7 @@ func (m *Manager) Prepare(ctx context.Context, progress func(Progress) error) (r
 		}
 		// The setup lock does not exclude operator writes. An exclusive rename
 		// preserves any entry created during the download, including a link.
-		if err := unix.RenameatxNp(int(staging.Fd()), name, int(modelDir.Fd()), "model.gguf", unix.RENAME_EXCL); err != nil {
+		if err := renameExclusive(int(staging.Fd()), name, int(modelDir.Fd()), "model.gguf"); err != nil {
 			if errors.Is(err, os.ErrExist) {
 				return Installation{}, fmt.Errorf("model entry appeared during setup: %w; preserve valid files, or stop its Agents and move unsafe files aside, then run setup again", err)
 			}
@@ -249,13 +260,13 @@ func (m *Manager) Prepare(ctx context.Context, progress func(Progress) error) (r
 			return Installation{}, fmt.Errorf("sync model directory: %w", err)
 		}
 	}
-	if err := emit(Saving, m.model.size); err != nil {
+	if err := emit(Saving, m.model.Size); err != nil {
 		return Installation{}, err
 	}
 	if err := saveReceipt(ctx, receipts, staging, m.release, m.model); err != nil {
 		return Installation{}, err
 	}
-	if err := emit(Complete, m.model.size); err != nil {
+	if err := emit(Complete, m.model.Size); err != nil {
 		return Installation{}, err
 	}
 	return installation(m.layout, m.release, m.model), nil
@@ -393,12 +404,12 @@ func cleanStaging(ctx context.Context, dir *os.File) error {
 		}
 	}
 }
-func verifyModel(ctx context.Context, file *os.File, model modelDescriptor) error {
+func verifyModel(ctx context.Context, file *os.File, model config.ReleaseModel) error {
 	info, err := file.Stat()
 	if err != nil {
 		return err
 	}
-	if info.Size() != model.size {
+	if info.Size() != model.Size {
 		return errors.New("model size differs from the pinned size")
 	}
 	h := sha256.New()
@@ -418,7 +429,7 @@ func verifyModel(ctx context.Context, file *os.File, model modelDescriptor) erro
 			return err
 		}
 	}
-	if hex.EncodeToString(h.Sum(nil)) != model.digest {
+	if hex.EncodeToString(h.Sum(nil)) != model.SHA256 {
 		return errors.New("model SHA-256 differs from the pinned digest")
 	}
 	return nil
@@ -433,6 +444,6 @@ type Download struct {
 
 // ModelDownload returns the compiled model identity and its managed destination.
 func ModelDownload(layout Layout) Download {
-	model := pinnedModel()
-	return Download{ID: model.id, URL: model.url, Path: filepath.Join(layout.DataRoot, "models", model.digest, "model.gguf"), SizeBytes: model.size}
+	model := layout.selectedModel()
+	return Download{ID: model.ID, URL: model.URL, Path: filepath.Join(layout.DataRoot, "models", model.SHA256, "model.gguf"), SizeBytes: model.Size}
 }

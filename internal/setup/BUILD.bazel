@@ -8,6 +8,8 @@ go_library(
         "profile.go",
         "receipt.go",
         "release.go",
+        "rename_darwin.go",
+        "rename_linux.go",
         "resolve.go",
     ],
     importpath = "github.com/AbhinavSingh95/mica-mesh/internal/setup",

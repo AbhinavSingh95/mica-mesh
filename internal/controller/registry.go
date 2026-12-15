@@ -4,12 +4,15 @@ package controller
 import (
 	"encoding/hex"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
+	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/google/uuid"
@@ -67,12 +70,14 @@ type worker struct {
 // Callers supply controller receipt times and must not mutate protobuf inputs
 // during a call. Registry methods perform no network work or cancellation.
 type Registry struct {
-	mu       sync.Mutex
-	model    runtime.Model
-	workers  map[string]*worker
-	order    []string
-	next     int
-	sequence uint64
+	mu          sync.Mutex
+	model       runtime.Model
+	agentModels bool
+	authority   *remote.Authority
+	workers     map[string]*worker
+	order       []string
+	next        int
+	sequence    uint64
 }
 
 // NewRegistry uses an already validated configured model, including its context.
@@ -80,18 +85,64 @@ func NewRegistry(model runtime.Model) *Registry {
 	return &Registry{model: model, workers: make(map[string]*worker)}
 }
 
+// NewAgentRegistry accepts any release model with its pinned digest and context.
+func NewAgentRegistry() *Registry {
+	return &Registry{agentModels: true, workers: make(map[string]*worker)}
+}
+
+func NewRemoteRegistry(model runtime.Model, authority *remote.Authority) *Registry {
+	r := NewRegistry(model)
+	r.agentModels = true
+	r.authority = authority
+	return r
+}
+
+// ModelIDs returns the IDs advertised to applications. A busy Agent still
+// serves its model. Registration alone does not prove that the model loaded.
+func (r *Registry) ModelIDs() ([]string, error) {
+	if r.authority != nil {
+		ids, err := r.authority.Models()
+		if err != nil || len(ids) > 0 {
+			return ids, err
+		}
+	} else if r.agentModels {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		now := time.Now()
+		var ids []string
+		for _, w := range r.workers {
+			if w.expired(now) || (w.probeState != probeIdle && w.probeState != probeOccupied) {
+				continue
+			}
+			if id := w.info.Model.Id; !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+		slices.Sort(ids)
+		return ids, nil
+	}
+	return []string{r.model.ID}, nil
+}
+
 // Register creates or refreshes membership but requires a new reverse probe.
 // Refreshes preserve reservations, including expiry cancellation owed to Expire.
 func (r *Registry) Register(info *meshv1.RegisterWorkerRequest, now time.Time) error {
-	if err := r.validateRegistration(info); err != nil {
+	if err := r.validateRegistration(info, false); err != nil {
 		return err
 	}
+	return r.registerValidated(info, now, false)
+}
+
+func (r *Registry) registerValidated(info *meshv1.RegisterWorkerRequest, now time.Time, remote bool) error {
 	owned := proto.Clone(info).(*meshv1.RegisterWorkerRequest)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	w, exists := r.workers[info.WorkerId]
-	if exists && w.info.Endpoint != info.Endpoint {
+	if exists && w.info.Endpoint != info.Endpoint && !remote {
 		return status.Error(codes.FailedPrecondition, "worker endpoint changed; restart the worker to use a new endpoint")
+	}
+	if exists && !remote && w.info.Model.Id != info.Model.Id {
+		return status.Error(codes.FailedPrecondition, "worker model changed; restart the worker to use a new model")
 	}
 	if !exists {
 		w = &worker{}
@@ -117,23 +168,30 @@ func (r *Registry) Heartbeat(workerID string, report *meshv1.WorkerReport, now t
 	if err := validateReport(report); err != nil {
 		return err
 	}
-	owned := proto.Clone(report).(*meshv1.WorkerReport)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	w, ok := r.workers[workerID]
 	if !ok || w.expired(now) {
 		return status.Error(codes.NotFound, "worker membership is unknown or expired; register again")
 	}
-	w.info.Report = owned
 	w.received = now
+	// A delayed probe can span several heartbeats on the remote link. Only
+	// new information can make its observation stale.
+	if proto.Equal(w.info.Report, report) {
+		return nil
+	}
+	w.info.Report = proto.Clone(report).(*meshv1.WorkerReport)
 	// Any observed activity or loss of runtime readiness invalidates cached idle
 	// proof. A later idle heartbeat does not confirm cleanup has finished.
+	if report.PauseReason != "" {
+		w.probeState = probePending
+	}
 	if w.probeState != probeFailed {
 		if report.RuntimeState != meshv1.RuntimeState_RUNTIME_STATE_READY {
 			w.probeState = probePending
 		} else if report.Active && w.probeState == probeIdle {
 			w.probeState = probeOccupied
-		} else if !report.Active && w.reservation == nil && w.probeState == probeOccupied {
+		} else if !r.agentModels && !report.Active && w.reservation == nil && w.probeState == probeOccupied {
 			w.probeState = probePending
 		}
 	}
@@ -148,7 +206,7 @@ func (r *Registry) Reserve(modelID, requestID string, now time.Time) (Reservatio
 	if err := uuid.Validate(requestID); err != nil {
 		return Reservation{}, status.Error(codes.InvalidArgument, "request_id must be a UUID")
 	}
-	if modelID != r.model.ID {
+	if !r.agentModels && modelID != r.model.ID {
 		return Reservation{}, status.Error(codes.NotFound, "model is not supported")
 	}
 	r.mu.Lock()
@@ -157,6 +215,9 @@ func (r *Registry) Reserve(modelID, requestID string, now time.Time) (Reservatio
 	for offset := 0; offset < len(r.order); offset++ {
 		i := (r.next + offset) % len(r.order)
 		w := r.workers[r.order[i]]
+		if w.info.Model.Id != modelID {
+			continue
+		}
 		switch w.state(now) {
 		case meshv1.WorkerState_WORKER_STATE_BUSY:
 			if w.info.Report.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_READY && (w.probeState == probeIdle || w.probeState == probeOccupied) {
@@ -189,9 +250,9 @@ func (r *Registry) Release(reservation Reservation) bool {
 	}
 	w.reservation = nil
 	w.cancellation = cancellationNone
-	// Confirmed runtime cleanup remains healthy-but-occupied. Once it reports
-	// idle, Heartbeat still requires a fresh idle probe before reuse.
-	if w.probeState == probeIdle || (w.probeState == probeOccupied && !w.info.Report.Active) {
+	// Keep a verified Agent's model listed as busy through cleanup. Only a
+	// fresh idle probe can return the Agent to scheduling.
+	if w.probeState == probeIdle || (!r.agentModels && w.probeState == probeOccupied && !w.info.Report.Active) {
 		w.probeState = probePending
 	}
 	w.revision = r.advance()
@@ -214,6 +275,10 @@ func (r *Registry) Snapshot(now time.Time) []*meshv1.WorkerInfo {
 		snapshot := &meshv1.WorkerInfo{WorkerId: info.WorkerId, Endpoint: info.Endpoint, ProtocolMajor: info.ProtocolMajor,
 			Hardware: info.Hardware, RuntimeVersion: info.RuntimeVersion, Model: info.Model, Capacity: info.Capacity,
 			Report: info.Report, State: w.state(now), HeartbeatAgeMilliseconds: uint64(age / time.Millisecond), LastError: info.Report.LastError}
+		// An active heartbeat alone cannot advertise an unverified model as busy.
+		if r.agentModels && r.authority == nil && w.probeState == probePending && snapshot.State == meshv1.WorkerState_WORKER_STATE_BUSY {
+			snapshot.State = meshv1.WorkerState_WORKER_STATE_STARTING
+		}
 		if w.probeError != "" {
 			snapshot.LastError = w.probeError
 		}
@@ -287,20 +352,23 @@ func (r *Registry) ApplyProbe(probe Probe, health *meshv1.HealthResponse, probeE
 	switch {
 	case status.Code(probeErr) == codes.Unavailable:
 		// A stopped Agent and a blocked network give the same error.
-		w.probeError = "Agent health check could not reach the endpoint. Check that the Agent still runs. If it does, check its address and allow inbound TCP from the Controller on the Agent Mac. On this Mac, allow Local Network access for your terminal app."
+		w.probeError = "Agent health check could not reach the endpoint. Check that the Agent still runs. Verify its address and allow inbound TCP from the Controller."
 	case probeErr != nil:
 		w.probeError = "Agent health check failed. Check the Agent endpoint and its /status."
 	case health == nil:
 		w.probeError = "Agent health check returned no response. Check the Agent endpoint and its /status."
 	case health.WorkerId != probe.WorkerID:
-		w.probeError = "Agent health check found an identity mismatch. Check the Agent ID and endpoint in /status on the Agent Mac."
+		w.probeError = "Agent health check found an identity mismatch. Check the Agent ID and endpoint in the Agent’s /status."
 	case validateReport(health.Report) != nil:
-		w.probeError = "Agent health check returned an invalid report. Check that both Macs use matching releases."
+		w.probeError = "Agent health check returned an invalid report. Check that both devices use matching releases."
 	default:
 		w.info.Report = proto.Clone(health.Report).(*meshv1.WorkerReport)
+		if r.authority != nil && health.RuntimeVersion != "" {
+			w.info.RuntimeVersion = health.RuntimeVersion
+		}
 		w.probeError = ""
 		w.probeState = probePending
-		if health.Report.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_READY {
+		if health.Report.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_READY && health.Report.PauseReason == "" {
 			w.probeState = probeIdle
 			if health.Report.Active || w.reservation != nil {
 				w.probeState = probeOccupied
@@ -326,7 +394,10 @@ func (w *worker) state(now time.Time) meshv1.WorkerState {
 	if w.probeState == probeFailed || w.info.Report.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY {
 		return meshv1.WorkerState_WORKER_STATE_UNHEALTHY
 	}
-	if w.reservation != nil || w.info.Report.Active {
+	if w.info.Report.PauseReason != "" {
+		return meshv1.WorkerState_WORKER_STATE_PAUSED
+	}
+	if w.reservation != nil || w.info.Report.Active || w.probeState == probeOccupied {
 		return meshv1.WorkerState_WORKER_STATE_BUSY
 	}
 	if w.info.Report.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_READY && w.probeState == probeIdle {
@@ -334,21 +405,26 @@ func (w *worker) state(now time.Time) meshv1.WorkerState {
 	}
 	return meshv1.WorkerState_WORKER_STATE_STARTING
 }
-func (r *Registry) validateRegistration(info *meshv1.RegisterWorkerRequest) error {
+func (r *Registry) validateRegistration(info *meshv1.RegisterWorkerRequest, remote bool) error {
 	if info == nil {
 		return status.Error(codes.InvalidArgument, "worker registration is required")
 	}
 	if err := uuid.Validate(info.WorkerId); err != nil {
 		return status.Error(codes.InvalidArgument, "worker_id must be a UUID")
 	}
-	host, portText, err := net.SplitHostPort(info.Endpoint)
-	port, portErr := strconv.Atoi(portText)
-	ip := net.ParseIP(host)
-	if err != nil || portErr != nil || port < 1 || port > 65535 || ip == nil || ip.To4() == nil || ip.IsUnspecified() || ip.IsMulticast() {
-		return status.Error(codes.InvalidArgument, "endpoint must be a concrete IPv4 address with a port between 1 and 65535")
+	major := uint32(protocol.Major)
+	if remote {
+		major = protocol.RemoteMajor
+	} else {
+		host, portText, err := net.SplitHostPort(info.Endpoint)
+		port, portErr := strconv.Atoi(portText)
+		ip := net.ParseIP(host)
+		if err != nil || portErr != nil || port < 1 || port > 65535 || ip == nil || ip.To4() == nil || ip.IsUnspecified() || ip.IsMulticast() {
+			return status.Error(codes.InvalidArgument, "endpoint must be a concrete IPv4 address with a port between 1 and 65535")
+		}
 	}
-	if info.ProtocolMajor != protocol.Major {
-		return status.Errorf(codes.FailedPrecondition, "Agent uses protocol major %d. Controller requires %d. Install matching releases.", info.ProtocolMajor, protocol.Major)
+	if info.ProtocolMajor != major {
+		return status.Errorf(codes.FailedPrecondition, "Agent uses protocol major %d. Controller requires %d. Install matching releases.", info.ProtocolMajor, major)
 	}
 	if info.Capacity != 1 {
 		return status.Error(codes.FailedPrecondition, "worker capacity must be one")
@@ -356,8 +432,16 @@ func (r *Registry) validateRegistration(info *meshv1.RegisterWorkerRequest) erro
 	if info.Model == nil {
 		return status.Error(codes.FailedPrecondition, "worker model descriptor is required")
 	}
+	model := r.model
+	if r.agentModels {
+		entry, ok := config.LookupModel(info.Model.Id)
+		if !ok {
+			return status.Error(codes.FailedPrecondition, "model is outside the release list")
+		}
+		model = entry.Model
+	}
 	digest, digestErr := hex.DecodeString(info.Model.Sha256)
-	if info.Model.Id != r.model.ID || digestErr != nil || len(digest) != 32 || !strings.EqualFold(info.Model.Sha256, r.model.SHA256) || uint64(info.Model.ContextTokens) != uint64(r.model.ContextTokens) {
+	if info.Model.Id != model.ID || digestErr != nil || len(digest) != 32 || !strings.EqualFold(info.Model.Sha256, model.SHA256) || uint64(info.Model.ContextTokens) != uint64(model.ContextTokens) {
 		return status.Error(codes.FailedPrecondition, "worker model descriptor is incompatible")
 	}
 	return validateReport(info.Report)
@@ -380,4 +464,16 @@ func validateReport(report *meshv1.WorkerReport) error {
 		}
 	}
 	return nil
+}
+
+// disconnect excludes the current session immediately. The normal retention
+// and release paths still own the row and its reservation.
+func (r *Registry) disconnect(workerID, endpoint string, now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if w := r.workers[workerID]; w != nil && w.info.Endpoint == endpoint {
+		w.received = now.Add(-membershipExpiry)
+		w.noteExpiry(now)
+		w.revision = r.advance()
+	}
 }

@@ -39,8 +39,9 @@ const (
 
 // Options preserves the caller's lifetime and configuration validation policy.
 type Options struct {
-	Mode  Mode
-	Local bool // Validate loopback-only settings, including ephemeral listeners.
+	Mode         Mode
+	Local        bool // Validate loopback-only settings, including ephemeral listeners.
+	OutboundOnly bool // An enrolled remote Agent has no inbound listener.
 }
 
 // CheckState distinguishes failure from an omitted or unavailable observation.
@@ -179,7 +180,9 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 	if cfg.ModelPath != "" {
 		ready = record("model file", cfg.ModelPath, "Set --model-path to the prepared GGUF file, or run mica-mesh setup.", setup.CheckAsset(cfg.ModelPath, false)) && ready
 	}
-	ready = port("Agent port", cfg.WorkerListen, "Stop the process you own on this port, or set --worker-listen HOST:PORT.") && ready
+	if !options.OutboundOnly {
+		ready = port("Agent port", cfg.WorkerListen, "Stop the process you own on this port, or set --worker-listen HOST:PORT.") && ready
+	}
 	ready = port("runtime port", net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.RuntimePort)), "Keep the current port owner running; set --runtime-port to a free port.") && ready
 	if err := ctx.Err(); err != nil {
 		return report, err

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -97,6 +98,95 @@ func (h *sessionHarness) await(t *testing.T, p func(sessionSnapshot) bool) sessi
 	}
 }
 func (h *sessionHarness) act(a action) { h.controls.actions <- a }
+
+func TestRemoteChoiceChecksOnlySavedAccess(t *testing.T) {
+	dir := t.TempDir()
+	e := testEffects()
+	e.interfaces = func() ([]discovery.InterfaceAddress, error) {
+		t.Error("remote choice enumerated LAN interfaces")
+		return nil, nil
+	}
+	e.start = func(context.Context, config.Config, config.Role, app.Options) (*roleHandle, error) {
+		return nil, errors.New("unexpected start")
+	}
+	h := startSession(t, Options{Role: config.RoleWorker, Config: config.Default(), Layout: setup.Layout{DataRoot: dir}}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.role == config.RoleWorker && !s.operationBusy })
+	h.act(action{kind: prepareModel})
+	h.await(t, func(s sessionSnapshot) bool { return s.modelPrepared })
+	h.act(action{kind: setConnection, network: app.Remote})
+	s := h.await(t, func(s sessionSnapshot) bool { return s.network == app.Remote && !s.operationBusy })
+	if !s.needsEnrolment() || !s.modelPrepared || s.phase != idle {
+		t.Fatal("remote choice must preserve prepared files and wait for an invitation")
+	}
+	h.act(action{kind: startAgent})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && strings.Contains(s.notice, "/enrol") })
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatalf("unexpected credential files: %v, %v", files, err)
+	}
+	h.act(action{kind: returnToPicker})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == picking && s.network == app.LAN })
+}
+
+func TestAgentGuideKeepsChoicesSeparateFromStartup(t *testing.T) {
+	e := testEffects()
+	var checks, interfaces, starts atomic.Int32
+	e.check = func(_ context.Context, o Options) (Options, bool, error) {
+		checks.Add(1)
+		return o, false, nil
+	}
+	e.interfaces = func() ([]discovery.InterfaceAddress, error) {
+		interfaces.Add(1)
+		return []discovery.InterfaceAddress{{Name: "en0", IPv4: "192.0.2.2"}}, nil
+	}
+	start := e.start
+	e.start = func(ctx context.Context, c config.Config, r config.Role, o app.Options) (*roleHandle, error) {
+		starts.Add(1)
+		return start(ctx, c, r, o)
+	}
+	cfg := config.Default()
+	cfg.ControllerAddress = "192.0.2.1:50051"
+	h := startSession(t, Options{Config: cfg, Layout: setup.Layout{DataRoot: t.TempDir()}}, e)
+	h.act(action{kind: chooseRole, role: config.RoleWorker})
+	h.await(t, func(s sessionSnapshot) bool { return s.step == modelStep && !s.operationBusy })
+	model := config.ReleaseModels()[1]
+	h.act(action{kind: selectModel, value: model.ID})
+	h.await(t, func(s sessionSnapshot) bool { return s.step == connectionStep })
+	if checks.Load() != 0 {
+		t.Fatal("checked files before the Agent chose a connection")
+	}
+	h.act(action{kind: setConnection, network: app.Local})
+	h.await(t, func(s sessionSnapshot) bool {
+		return s.step == reviewStep && s.network == app.Local && s.modelPrepared && s.phase == idle
+	})
+	if checks.Load() != 1 || interfaces.Load()+starts.Load() != 0 {
+		t.Fatal("review should only check local files")
+	}
+	for _, mode := range []app.NetworkMode{app.Remote, app.LAN} {
+		h.act(action{kind: backStep})
+		h.await(t, func(s sessionSnapshot) bool { return s.step == connectionStep })
+		h.act(action{kind: setConnection, network: mode})
+		s := h.await(t, func(s sessionSnapshot) bool { return s.step == reviewStep && s.phase == idle })
+		if s.network != mode || s.cfg.ModelDescriptor != model.Model || !s.modelPrepared || s.needsEnrolment() != (mode == app.Remote) {
+			t.Fatalf("changing connection lost the model or carried over access: %+v", s)
+		}
+		if mode == app.LAN && (s.cfg.ControllerAddress != cfg.ControllerAddress || s.cfg.WorkerListen != cfg.WorkerListen) {
+			t.Fatal("temporary loopback settings replaced the LAN settings")
+		}
+	}
+	if checks.Load() != 1 || interfaces.Load()+starts.Load() != 0 {
+		t.Fatal("changing connection rechecked files or started networking")
+	}
+	h.act(action{kind: startAgent})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == choosingNetwork })
+	if starts.Load() != 0 {
+		t.Fatal("Agent opened LAN access before confirmation")
+	}
+	h.act(action{kind: acceptNetwork})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == running })
+	h.act(action{kind: stopAgent})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && s.modelPrepared && s.step == noGuide })
+}
+
 func TestControllerSkipsModelSetup(t *testing.T) {
 	e := testEffects()
 	e.check = func(context.Context, Options) (Options, bool, error) {
@@ -127,6 +217,60 @@ func TestDiagnosisAfterFailedStartupStillReportsPortConflict(t *testing.T) {
 	h.await(t, func(s sessionSnapshot) bool {
 		return strings.Contains(s.diagnosis, "controller port · failed") && strings.Contains(s.diagnosis, "--controller-listen")
 	})
+}
+
+func TestRemoteDiagnosisChecksOnlyRuntimePort(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	cfg := config.Default()
+	cfg.WorkerListen = listener.Addr().String()
+	cfg.RuntimePort = listener.Addr().(*net.TCPAddr).Port
+	e := testEffects()
+	e.diagnose = doctor.Run
+	layout := setup.Layout{ReleaseRoot: t.TempDir(), DataRoot: t.TempDir()}
+	h := startSession(t, Options{Config: cfg, Role: config.RoleWorker, Network: app.Remote, Layout: layout, RemoteDir: layout.DataRoot}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: diagnose})
+	s := h.await(t, func(s sessionSnapshot) bool { return strings.Contains(s.diagnosis, "configuration ·") })
+	if strings.Contains(s.diagnosis, "Agent port · failed") || !strings.Contains(s.diagnosis, "runtime port · failed") {
+		t.Errorf("wrong remote port checks: %s", s.diagnosis)
+	}
+	if !strings.Contains(s.diagnosis, "Agent credential · failed") || !strings.Contains(s.diagnosis, "/enrol") {
+		t.Errorf("no recovery for missing enrolment: %s", s.diagnosis)
+	}
+}
+
+func TestRemoteAgentRequiresEnrolmentBeforeStartup(t *testing.T) {
+	e := testEffects()
+	e.check = func(context.Context, Options) (Options, bool, error) {
+		t.Error("checked model files before enrolment")
+		return Options{}, false, errors.New("unexpected setup")
+	}
+	dir := t.TempDir()
+	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Remote, Layout: setup.Layout{DataRoot: dir}, RemoteDir: dir}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy && s.needsEnrolment() })
+	h.act(action{kind: startAgent})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && strings.Contains(s.notice, "/enrol") })
+	h.act(action{kind: enrolAgent, value: "https://example.org#PRIVATE_TOKEN"})
+	s := h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && strings.Contains(s.notice, "Enrolment failed") })
+	if strings.Contains(s.notice, "PRIVATE_TOKEN") || !s.needsEnrolment() {
+		t.Fatal("an invalid invitation path exposed its contents or changed enrolment")
+	}
+}
+
+func TestInvitationPath(t *testing.T) {
+	t.Setenv("HOME", "/Users/test")
+	for _, input := range []string{"~/Mesh Files/invite", " '/Users/test/Mesh Files/invite' ", "\"/Users/test/Mesh Files/invite\"", "/Users/test/Mesh\\ Files/invite "} {
+		if got := invitationPath(input); got != "/Users/test/Mesh Files/invite" {
+			t.Errorf("invitationPath(%q) = %q", input, got)
+		}
+	}
+	if got := invitationPath("$HOME/$(whoami)"); got != "$HOME/$(whoami)" {
+		t.Error("expanded shell syntax in invitation path")
+	}
 }
 
 func TestLocalDiagnosisAcceptsEphemeralListeners(t *testing.T) {
@@ -470,7 +614,10 @@ func TestPickerCanStartEitherRoleOffline(t *testing.T) {
 	for _, role := range []config.Role{config.RoleController, config.RoleWorker} {
 		t.Run(fmt.Sprint(role), func(t *testing.T) {
 			e := testEffects()
-			e.interfaces = func() ([]discovery.InterfaceAddress, error) { return nil, errors.New("Wi-Fi is off") }
+			e.interfaces = func() ([]discovery.InterfaceAddress, error) {
+				t.Error("local setup enumerated LAN interfaces")
+				return nil, errors.New("Wi-Fi is off")
+			}
 			start := e.start
 			e.start = func(ctx context.Context, cfg config.Config, r config.Role, opts app.Options) (*roleHandle, error) {
 				if opts.Network != app.Local || r != role || cfg.ControllerListen != "127.0.0.1:50051" || cfg.WorkerListen != "127.0.0.1:50052" || cfg.AdvertiseAddress != "" {
@@ -486,22 +633,14 @@ func TestPickerCanStartEitherRoleOffline(t *testing.T) {
 			h := startSession(t, Options{Config: cfg}, e)
 			h.act(action{kind: chooseRole, role: role})
 			if role == config.RoleWorker {
-				h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+				h.await(t, func(s sessionSnapshot) bool { return s.step == modelStep && !s.operationBusy })
+				h.act(action{kind: selectModel, value: cfg.Model})
+			}
+			h.await(t, func(s sessionSnapshot) bool { return s.step == connectionStep })
+			h.act(action{kind: setConnection, network: app.Local})
+			if role == config.RoleWorker {
+				h.await(t, func(s sessionSnapshot) bool { return s.step == reviewStep && s.modelPrepared && s.phase == idle })
 				h.act(action{kind: startAgent})
-			}
-			choice := h.await(t, func(s sessionSnapshot) bool { return s.phase == choosingNetwork || s.phase == failed })
-			m := newScreen(Options{})
-			m.state = choice
-			m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
-			if !strings.Contains(m.View().Content, "M This Mac only") {
-				t.Fatalf("offline first launch offers no local choice: %s", m.View().Content)
-			}
-			m.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
-			select {
-			case a := <-m.controls.actions:
-				h.act(a)
-			default:
-				t.Fatal("local key did not select a network")
 			}
 			h.await(t, func(s sessionSnapshot) bool { return s.phase == running && s.network == app.Local })
 			h.act(action{kind: returnToPicker})
@@ -510,6 +649,73 @@ func TestPickerCanStartEitherRoleOffline(t *testing.T) {
 				t.Fatal("the temporary local choice overwrote the next role's configuration")
 			}
 		})
+	}
+}
+
+func TestOfflineControllerCanSwitchToLoopback(t *testing.T) {
+	e := testEffects()
+	e.interfaces = func() ([]discovery.InterfaceAddress, error) { return nil, errors.New("Wi-Fi is off") }
+	cfg := config.Default()
+	cfg.Model = "custom"
+	h := startSession(t, Options{Config: cfg, Role: config.RoleController, GuidedSetup: true}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.step == connectionStep })
+	h.act(action{kind: setConnection, network: app.LAN})
+	m := newScreen(Options{})
+	m.state = h.await(t, func(s sessionSnapshot) bool { return s.phase == choosingNetwork })
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	if text := m.View().Content; !strings.Contains(text, "Wi-Fi is off") || !strings.Contains(text, "M Start locally") || strings.Contains(text, "Start on LAN") {
+		t.Fatalf("missing offline recovery: %s", text)
+	}
+	typeKeys(m, "m")
+	requireAction(t, m, action{kind: useLocalNetwork})
+	h.act(action{kind: useLocalNetwork})
+	s := h.await(t, func(s sessionSnapshot) bool { return s.phase == running })
+	if s.cfg.Model != cfg.Model || s.network != app.Local || s.cfg.ControllerListen != "127.0.0.1:50051" {
+		t.Fatalf("lost custom model or loopback: %+v", s.cfg)
+	}
+}
+
+func TestControllerLANReviewPreservesSettings(t *testing.T) {
+	cfg := config.Default()
+	cfg.ControllerListen = "0.0.0.0:55055"
+	cfg.HTTPListen = "127.0.0.1:9000"
+	model := config.ReleaseModels()[1]
+	cfg.Model, cfg.ModelDescriptor = model.ID, model.Model
+	e := testEffects()
+	e.interfaces = func() ([]discovery.InterfaceAddress, error) {
+		return []discovery.InterfaceAddress{{Name: "en0", IPv4: "192.0.2.1"}, {Name: "en1", IPv4: "192.0.2.2"}}, nil
+	}
+	e.check = func(context.Context, Options) (Options, bool, error) {
+		t.Error("Controller checked Agent files")
+		return Options{}, false, errors.New("unexpected check")
+	}
+	h := startSession(t, Options{Config: cfg, Role: config.RoleController, GuidedSetup: true}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.step == connectionStep })
+	h.act(action{kind: setConnection, network: app.LAN})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == choosingNetwork })
+	h.act(action{kind: backStep})
+	h.await(t, func(s sessionSnapshot) bool { return s.step == connectionStep && len(s.interfaces) == 0 })
+	h.act(action{kind: setConnection, network: app.LAN})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == choosingNetwork })
+	h.act(action{kind: chooseInterface, value: "192.0.2.2"})
+	s := h.await(t, func(s sessionSnapshot) bool { return s.phase == running })
+	if s.network != app.LAN || s.cfg.ControllerListen != cfg.ControllerListen || s.cfg.HTTPListen != cfg.HTTPListen || s.cfg.AdvertiseAddress != "192.0.2.2" || s.cfg.Model != model.ID || s.cfg.ModelDescriptor != model.Model {
+		t.Fatalf("Controller did not start with the reviewed settings: %+v", s.cfg)
+	}
+}
+
+func TestPeerCommandMatchesSelectedReleaseModel(t *testing.T) {
+	for _, role := range []config.Role{config.RoleWorker, config.RoleController} {
+		m := newScreen(Options{Config: config.Default(), Role: role, Network: app.Local})
+		m.state.endpoint = "127.0.0.1:50051"
+		m.state.cfg.Model = config.ReleaseModels()[1].ID
+		if got := m.peerCommand(); strings.HasSuffix(got, " --model "+m.state.cfg.Model) != (role == config.RoleController) {
+			t.Errorf("peer command uses the wrong model: %s", got)
+		}
+		m.state.cfg.Model = "custom model"
+		if strings.Contains(m.peerCommand(), "--model") {
+			t.Fatal("copyable command included an unvalidated model")
+		}
 	}
 }
 
@@ -527,10 +733,20 @@ func TestEmptyControllerShowsActualAgentCommand(t *testing.T) {
 		m.state.statusAt, m.state.now = time.Now(), time.Now()
 		m.state.status = &meshv1.GetClusterStatusResponse{}
 		m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+		if text := m.View().Content; !strings.Contains(text, "Waiting for Agents") || strings.Contains(text, "mica-mesh agent") || strings.Contains(text, "Qwen") {
+			t.Fatalf("unexpected waiting screen: %s", text)
+		}
+		m.activateCommand("agents")
 		if text := m.View().Content; !strings.Contains(text, tc.want) || !strings.Contains(text, "/setup") {
 			t.Errorf("waiting Controller lacks exact handoff %q: %s", tc.want, text)
 		}
+		m.openPanel(homePanel)
+		m.ctrlC()
+		if !strings.Contains(m.View().Content, "Press Ctrl-C again to exit") {
+			t.Fatal("waiting Controller hid exit confirmation")
+		}
 		m.state.statusError = true
+		m.activateCommand("agents")
 		if strings.Contains(m.View().Content, tc.want) {
 			t.Fatal("stale status suggested adding an Agent")
 		}
@@ -538,9 +754,9 @@ func TestEmptyControllerShowsActualAgentCommand(t *testing.T) {
 }
 
 func TestNetworkScreenRequiresDeliberateLANChoice(t *testing.T) {
-	for _, fromPicker := range []bool{false, true} {
-		m := newScreen(Options{Role: config.RoleWorker})
-		m.state.phase, m.state.canChooseLocal = choosingNetwork, fromPicker
+	for _, role := range []config.Role{config.RoleWorker, config.RoleController} {
+		m := newScreen(Options{Config: config.Default(), Role: role})
+		m.state.phase, m.state.step = choosingNetwork, reviewStep
 		m.state.interfaces = []discovery.InterfaceAddress{{Name: "en0", IPv4: "192.0.2.5"}}
 		m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
 		if text := m.View().Content; !strings.Contains(text, "L Start on LAN") || strings.Contains(text, "N Start") {

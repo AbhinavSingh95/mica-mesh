@@ -26,6 +26,10 @@ import (
 
 type command struct {
 	name, prompt        string
+	remoteDir           string
+	sessionListen       string
+	remoteAgent         bool
+	rotate              bool
 	cfg                 config.Config
 	roles               config.Role
 	assets              config.AssetFields
@@ -36,12 +40,40 @@ type command struct {
 
 func parse(args []string) (command, error) {
 	c := command{name: args[0]}
-	if !slices.Contains([]string{"controller", "agent", "start", "status", "run", "setup", "doctor"}, c.name) {
+	if !slices.Contains([]string{"controller", "agent", "start", "status", "run", "setup", "doctor", "owner-key", "invite", "revoke", "enrol", "usage"}, c.name) {
 		return c, unknownCommand(c.name)
 	}
 	f := flag.NewFlagSet(c.name, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
+	if c.name == "invite" || c.name == "revoke" || c.name == "enrol" {
+		if err := f.Parse(args[1:]); err != nil {
+			return c, err
+		}
+		if c.name == "enrol" && f.NArg() == 1 {
+			c.prompt = f.Arg(0)
+			return c, nil
+		}
+		if c.name != "enrol" && f.NArg() == 2 {
+			c.remoteDir, c.prompt = f.Arg(0), f.Arg(1)
+			return c, nil
+		}
+		return c, fmt.Errorf("see mica-mesh %s --help", c.name)
+	}
+	if c.name == "owner-key" || c.name == "usage" {
+		if c.name == "owner-key" {
+			f.BoolVar(&c.rotate, "rotate", false, "replace the owner key")
+		}
+		if err := f.Parse(args[1:]); err != nil {
+			return c, err
+		}
+		if f.NArg() != 1 || f.Arg(0) == "" {
+			return c, fmt.Errorf("see mica-mesh %s --help", c.name)
+		}
+		c.remoteDir = f.Arg(0)
+		return c, nil
+	}
 	if c.name == "setup" {
+		f.StringVar(&c.cfg.Model, "model", config.Default().Model, "release model ID")
 		f.BoolVar(&c.yes, "yes", false, "prepare files without asking")
 		if err := f.Parse(args[1:]); err != nil {
 			return c, fmt.Errorf("%w; see mica-mesh setup --help", err)
@@ -67,13 +99,28 @@ func parse(args []string) (command, error) {
 	f.IntVar(&values.RuntimePort, "runtime-port", values.RuntimePort, "loopback runtime port")
 	f.IntVar(&values.MaxOutputTokens, "max-output-tokens", values.MaxOutputTokens, "output limit")
 	f.DurationVar(&values.Timeout, "timeout", values.Timeout, "total request budget")
+	if c.name == "agent" {
+		f.BoolVar(&values.MainsOnly, "mains-only", false, "serve only on mains power")
+		f.BoolVar(&values.PauseOnUse, "pause-on-use", false, "serve after five idle minutes")
+		f.BoolVar(&c.remoteAgent, "remote", false, "connect to the enrolled Controller")
+	}
+	if c.name == "controller" {
+		f.StringVar(&c.sessionListen, "session-listen", "", "remote Agent session address")
+		f.Func("remote", "serve HTTPS with credentials from DIR", func(dir string) error {
+			if dir == "" {
+				return errors.New("supply a Controller credential directory")
+			}
+			c.remoteDir = dir
+			return nil
+		})
+	}
 	if c.name == "doctor" {
 		f.StringVar(&doctorRole, "role", "agent", "agent, controller, or client")
 		f.BoolVar(&c.probe, "probe", false, "start and stop the Agent runtime")
 		f.BoolVar(&c.verbose, "verbose", false, "show diagnostic details")
 	}
 	if c.name == "controller" || c.name == "agent" {
-		f.BoolVar(&c.local, "local", false, "use loopback connections on this Mac")
+		f.BoolVar(&c.local, "local", false, "use loopback connections on this device")
 		f.BoolVar(&c.plain, "plain", false, "run foreground services without prompts")
 		controllerRole = c.name == "controller"
 		workerRole = c.name == "agent"
@@ -112,11 +159,18 @@ func parse(args []string) (command, error) {
 		return c, errors.New("start requires --controller or --worker")
 	}
 	required := false
+	var lanFlag string
 	f.Visit(func(v *flag.Flag) {
-		if v.Name == "config" {
+		switch v.Name {
+		case "config":
 			required = true
+		case "controller-address", "worker-listen", "advertise-address":
+			lanFlag = v.Name
 		}
 	})
+	if c.remoteAgent && lanFlag != "" {
+		return c, fmt.Errorf("--%s cannot be used with --remote. The Agent connects out to the Controller saved by /enrol", lanFlag)
+	}
 	if !required {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -132,9 +186,28 @@ func parse(args []string) (command, error) {
 	if c.local {
 		cfg.LocalDefaults(c.roles)
 	}
+	if c.sessionListen != "" && c.remoteDir == "" {
+		return c, errors.New("--session-listen requires --remote DIR")
+	}
+	if c.remoteAgent {
+		c.remoteDir, err = (setup.Layout{}).ManagedDataRoot()
+		if err != nil {
+			return c, err
+		}
+	}
+	if c.remoteDir != "" && c.local {
+		return c, errors.New("choose either --local or --remote")
+	}
+	if c.name == "controller" && c.remoteDir != "" && !loaded.ControllerListenSet {
+		cfg.ControllerListen = "127.0.0.1:50051"
+	}
 	controllerTargetVisited := false
 	f.Visit(func(v *flag.Flag) {
 		switch v.Name {
+		case "mains-only":
+			cfg.MainsOnly = values.MainsOnly
+		case "pause-on-use":
+			cfg.PauseOnUse = values.PauseOnUse
 		case "controller-address":
 			controllerTargetVisited = true
 			cfg.ControllerAddress = values.ControllerAddress
@@ -153,7 +226,11 @@ func parse(args []string) (command, error) {
 			loaded.Assets.ModelPath = true
 			cfg.ModelPath = values.ModelPath
 		case "model":
+			loaded.ModelSet = true
 			cfg.Model = values.Model
+			if model, ok := config.LookupModel(cfg.Model); ok {
+				cfg.ModelDescriptor = model.Model
+			}
 		case "runtime-port":
 			cfg.RuntimePort = values.RuntimePort
 		case "max-output-tokens":
@@ -168,6 +245,8 @@ func parse(args []string) (command, error) {
 	if c.name == "controller" && controllerTargetVisited {
 		return c, errors.New("Controller cannot use --controller-address; use it with Agent")
 	}
+	// The role picker can open a Controller even after starting in Agent.
+	cfg.AgentModels = !loaded.ModelSet && (c.roles == config.RoleController || c.name == "agent")
 	c.cfg = cfg
 	c.assets = loaded.Assets
 	// Worker asset validation follows managed resolution in Main.
@@ -252,7 +331,7 @@ func explainController(err error) error {
 	}
 	next := "Check that the Controller runs, or set --controller-address HOST:PORT"
 	if host, _, splitErr := net.SplitHostPort(unreachable.Address); splitErr == nil && !net.ParseIP(host).IsLoopback() {
-		next += ". On another Mac, check the LAN and allow Local Network access for this terminal app"
+		next += ". On another device, check LAN access and firewall settings"
 	}
 	return fmt.Errorf("%w. %s", err, next)
 }
@@ -425,11 +504,11 @@ func clusterStatusWithResolver(ctx context.Context, stdout io.Writer, resolve fu
 	for _, row := range response.Workers {
 		state := row.GetState()
 		switch state {
-		case meshv1.WorkerState_WORKER_STATE_STARTING, meshv1.WorkerState_WORKER_STATE_READY, meshv1.WorkerState_WORKER_STATE_BUSY, meshv1.WorkerState_WORKER_STATE_UNHEALTHY, meshv1.WorkerState_WORKER_STATE_UNAVAILABLE:
+		case meshv1.WorkerState_WORKER_STATE_STARTING, meshv1.WorkerState_WORKER_STATE_READY, meshv1.WorkerState_WORKER_STATE_BUSY, meshv1.WorkerState_WORKER_STATE_UNHEALTHY, meshv1.WorkerState_WORKER_STATE_UNAVAILABLE, meshv1.WorkerState_WORKER_STATE_PAUSED:
 		default:
 			state = meshv1.WorkerState_WORKER_STATE_UNAVAILABLE
 		}
-		if _, err := fmt.Fprintf(stdout, "worker_id=%q %s endpoint=%q state=%s runtime_state=%s active=%t active_request_id=%q reserved_request_id=%q capacity=%d model_id=%q runtime_version=%q heartbeat_age_ms=%d error=%q\n", row.GetWorkerId(), hardwareStatus(row.GetHardware()), row.GetEndpoint(), state, row.GetReport().GetRuntimeState(), row.GetReport().GetActive(), row.GetReport().GetActiveRequestId(), row.GetReservedRequestId(), row.GetCapacity(), row.GetModel().GetId(), row.GetRuntimeVersion(), row.GetHeartbeatAgeMilliseconds(), row.GetLastError()); err != nil {
+		if _, err := fmt.Fprintf(stdout, "worker_id=%q %s endpoint=%q state=%s runtime_state=%s active=%t active_request_id=%q reserved_request_id=%q capacity=%d model_id=%q runtime_version=%q heartbeat_age_ms=%d pause_reason=%q error=%q\n", row.GetWorkerId(), hardwareStatus(row.GetHardware()), row.GetEndpoint(), state, row.GetReport().GetRuntimeState(), row.GetReport().GetActive(), row.GetReport().GetActiveRequestId(), row.GetReservedRequestId(), row.GetCapacity(), row.GetModel().GetId(), row.GetRuntimeVersion(), row.GetHeartbeatAgeMilliseconds(), row.GetReport().GetPauseReason(), row.GetLastError()); err != nil {
 			return err
 		}
 	}

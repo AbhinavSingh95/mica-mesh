@@ -10,17 +10,17 @@ To start a Controller and an Agent, see [Getting started](getting-started.md). T
 | --- | --- |
 | Base URL | `http://127.0.0.1:8081/v1` by default |
 | Endpoints | `POST /v1/chat/completions`, `GET /v1/models`, `GET /v1/models/{id}` |
-| Model | One model per mesh. The default ID is `qwen2.5-0.5b-instruct-q4_k_m`. |
+| Model | One model per Agent. The default ID is `qwen2.5-0.5b-instruct-q4_k_m`. |
 | Streaming | Server-sent events (SSE) with `stream: true` |
-| Authentication | None. Use the API only on loopback or a trusted LAN. |
+| Authentication | Remote mode requires HTTPS and an owner bearer key. Local and LAN modes use trusted network access. |
 | State | None. Each request is independent. |
 | Queue | None. When all Agents are busy, the API returns 429 at once. |
 
 ## Base URL and listener
 
-Only the Controller serves the API. An Agent does not. The Controller listens on `127.0.0.1:8081` by default, so only applications on the same Mac can connect.
+Only the Controller serves the API. An Agent does not. The Controller listens on `127.0.0.1:8081` by default, so only applications on the same device can connect.
 
-To accept requests from other Macs, set the listener address on the Controller. Use the flag `--http-listen HOST:PORT` or the configuration key `http_listen`:
+To accept requests from other devices, set the listener address on the Controller. Use the flag `--http-listen HOST:PORT` or the configuration key `http_listen`:
 
 ```sh
 mica-mesh controller --http-listen 192.168.1.20:8081
@@ -28,9 +28,9 @@ mica-mesh controller --http-listen 192.168.1.20:8081
 
 The `--local` flag forces a loopback address. If the port is in use, the Controller does not start, and the error tells you to choose another `--http-listen` port.
 
-The Controller shows the base URL in its `/status` view and in its log line `application API listening`. If you listen on all interfaces (for example `0.0.0.0:8081`), the displayed URL uses `127.0.0.1`. Applications on other Macs must use the LAN address of the Controller Mac.
+Use `/api` in the Controller to see the app settings. The base URL also appears in `/status` and the log line `application API listening`. If you listen on all interfaces (for example `0.0.0.0:8081`), the displayed URL uses `127.0.0.1`. Applications on other Macs must use the LAN address of the Controller Mac.
 
-There is no authentication and no TLS. Any process that can reach the port can send requests. Keep the listener on loopback, or on a LAN that you trust.
+Local and LAN listeners use plain HTTP. Keep those listeners on trusted interfaces. For an internet-facing deployment, use the [remote Controller](#remote-controller).
 
 ## Each request is independent
 
@@ -38,13 +38,19 @@ The mesh does not store conversations. It keeps no messages after a request ends
 
 Your application owns conversation history, persistent memory, retrieval, and context selection. The mesh owns Agent membership, capacity, request validation, routing, inference, streaming, and cleanup.
 
-The context of the pinned model is 2,048 tokens. This budget must hold all messages after the chat template is applied, plus the output limit that you request. Your application must select which earlier messages to send.
+Each release model has a context of 2,048 tokens. This budget must hold all messages after the chat template is applied, plus the output limit that you request. Your application must select which earlier messages to send.
 
 ## Endpoints
 
 ### `GET /v1/models`
 
-This endpoint returns the one model that the mesh serves. Use it to check the base URL and to read the model ID.
+By default, local and LAN Controllers list the models of live Agents after a successful health check. Each ID appears once. A busy Agent keeps its model listed through cleanup. A paused, unhealthy or expired Agent contributes no model. If no models qualify, the response is `{"object":"list","data":[]}`.
+
+Set `--model ID` or supply a model in the Controller configuration to restrict registration to one model. The Controller then lists that ID even before an Agent connects.
+
+In remote mode, the Controller keeps each enrolled Agent's last verified model across disconnections and restarts. A new assignment takes effect after a successful health check. A Controller with no assignments lists its configured bootstrap model.
+
+Example response with one model
 
 ```json
 {"object":"list","data":[{"id":"qwen2.5-0.5b-instruct-q4_k_m","object":"model","created":1765200000,"owned_by":"mica-mesh"}]}
@@ -64,7 +70,7 @@ Any field that is not in the table below returns 400 with code `unsupported_para
 
 | Field | Type | Rules | Default |
 | --- | --- | --- | --- |
-| `model` | string | Must equal the Controller model ID from `GET /v1/models`. | None. Required. |
+| `model` | string | Use a model ID from `GET /v1/models`. | None. Required. |
 | `messages` | array | 1–64 messages. See [Messages](#messages). | None. Required. |
 | `max_completion_tokens` | integer | 1–512. The maximum number of output tokens. | 128 |
 | `max_tokens` | integer | The older name of `max_completion_tokens`. If you send both, they must have the same value. | 128 |
@@ -197,7 +203,8 @@ Use `code` to classify an error in your application. The `message` text can chan
 | --- | --- | --- | --- | --- |
 | 400 | `invalid_request_error` | `invalid_request` | The body is not valid JSON, a field has the wrong type or range, the messages break a rule, or the input does not fit the context budget. The message gives the cause. | Correct the request. Do not send it again unchanged. |
 | 400 | `invalid_request_error` | `unsupported_parameter` | The request has a field that the API does not support. The message names the field. | Remove the field. |
-| 404 | `invalid_request_error` | `model_not_found` | `model` is not the Controller model ID. | Use the ID from `GET /v1/models`. |
+| 401 | `authentication_error` | `invalid_api_key` | The remote API requires a valid owner bearer key. | Check the configured key and Controller URL. |
+| 404 | `invalid_request_error` | `model_not_found` | The Controller does not list the requested model. | Use an ID from `GET /v1/models`. |
 | 404 | `invalid_request_error` | `not_found` | The path is not an API path. | Use `/v1/chat/completions` or `/v1/models`. |
 | 405 | `invalid_request_error` | `method_not_allowed` | The method is wrong for the path. | Use `POST` for completions and `GET` for models. |
 | 413 | `invalid_request_error` | `request_too_large` | The body is larger than 128 KiB. | Send less data. |
@@ -356,7 +363,7 @@ The SDKs ran on the same Mac as the Controller. Other SDKs and frameworks are no
 
 ### Use an OpenAI SDK
 
-Set the base URL to the Controller and give any API key. The SDK requires a key, but the Controller does not check it.
+For local or LAN use, set the base URL to the Controller. If your SDK requires an API key, enter `local`. For remote use, enter the owner API key.
 
 ```python
 from openai import OpenAI
@@ -385,3 +392,78 @@ Know these points:
 - [Architecture](architecture.md): how the Controller, Agents, and runtime work together.
 - [Troubleshooting](troubleshooting.md): what to do when no Agent is ready.
 - [Project README](../README.md)
+
+## Remote Controller
+
+Run the Linux x86-64 binary under a dedicated service account. Have the host administrator create `/var/lib/mica-mesh` for that account with mode 0700. The example uses HTTPS port 8443. Point the application's DNS name at the server. Have the deployment's certificate manager provision a trusted certificate chain for that name as `server.crt` and its private key as `server.key` in the service directory. Give the service account read access and restrict private key access to that account. Have the renewal hook restart the Controller after installing the renewed pair.
+
+```sh
+# Run as the Controller service account. Save the printed key privately.
+mica-mesh owner-key /var/lib/mica-mesh
+mica-mesh controller --plain --remote /var/lib/mica-mesh --http-listen 0.0.0.0:8443
+```
+
+Allow incoming TCP on 8443 for HTTPS and on 5443 for Agent sessions. The Agent uses the HTTPS hostname for both. If you change the Agent port with `--session-listen`, expose that same port on the public host. The local Controller RPC listener binds to loopback. Set the application base URL to `https://YOUR-SERVER:8443/v1` and its API key to the printed owner key. For rotation, run `mica-mesh owner-key --rotate /var/lib/mica-mesh`, restart the Controller, and update the application.
+
+For a systemd deployment, install the verified Linux binary at `/usr/local/bin/mica-mesh`. Run the service as the account that owns the credentials. An example unit follows.
+
+```ini
+[Unit]
+Description=Mica Mesh remote Controller
+After=network.target
+
+[Service]
+User=mica-mesh
+StateDirectory=mica-mesh
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/mica-mesh controller --plain --remote /var/lib/mica-mesh --http-listen 0.0.0.0:8443
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+### Enrol and start the Mac
+
+On the Linux host, run the following as the Controller service account. Replace the example hostname. The command prints the enrolment ID on stderr. Keep that ID for revocation. Transfer the invitation file privately to the Mac within ten minutes.
+
+```sh
+umask 077
+mica-mesh invite /var/lib/mica-mesh https://mesh.example.org:8443 > invitation
+```
+
+1. Open `mica-mesh agent --remote` on the Mac. Press **Enter** for `/enrol` and drag in the invitation file or paste its path. The Agent saves its credential in the existing Mica Mesh data directory and stays stopped.
+2. Use `/model` to select a release model, then `/setup` to verify its files. Approve the displayed download if needed.
+3. Use `/start`. The Agent opens one outbound connection. Keep the Mac’s inbound router ports closed. On a later launch, use `mica-mesh agent --remote` and `/start` to reuse its credential.
+4. Run `mica-mesh status --controller-address 127.0.0.1:50051` on Linux. Wait for the Agent to reach `WORKER_STATE_READY`. Configure the application with the HTTPS base URL and owner key. Use zero SDK retries when checking a single attempt.
+
+The Controller routes each request to one ready Agent with the exact requested model. A busy matching Agent gives HTTP 429. If all matching Agents are disconnected or paused, expect 503. An unknown model gives 404. A lost session ends the request. After partial output the client receives an SSE error when still reachable. It can start a fresh request once the Agent reconnects and passes a health probe.
+
+Run `mica-mesh revoke /var/lib/mica-mesh ENROLMENT_ID` on Linux to withdraw an invitation or revoke the credential it issued. After a lost enrolment reply or an expired Agent certificate, revoke the old ID and issue a new invitation. Client certificates are valid for one year. Keep the Controller state directory on a persistent volume with mode 0700.
+
+### Test a remote request
+
+Press **A** or open `/api` on the remote Agent. Copy **Model ID** and the URL your app requests. **Base URL** ends in `/v1`. **Chat completions** includes `/v1/chat/completions`. If an older enrolment lacks the HTTPS port, get the base URL from the owner.
+
+In `/status`, the **Outbound session** address is for the Agent. The **Enrolment ID** is the value for `revoke`. The **Agent ID** changes each time the Agent starts.
+
+The API key is the private value printed once by `mica-mesh owner-key` on the Controller. Each holder can use the full inference API. Keep it separate from the Agent invitation. For this example, save the key alone on one line in a private file on the client. Set `KEY_FILE` to that file and change the example URL and model ID. The command passes the key through standard input.
+
+```sh
+BASE_URL='https://mesh.example.org:8443/v1'
+KEY_FILE="$HOME/owner.key"
+awk 'NR == 1 { print "Authorization: Bearer " $1 }' "$KEY_FILE" |
+  curl -sS -i --max-time 60 "$BASE_URL/chat/completions" \
+    -H @- -H 'Content-Type: application/json' \
+    -d '{"model":"qwen2.5-0.5b-instruct-q4_k_m","messages":[{"role":"user","content":"Name three colours."}],"max_completion_tokens":32}'
+```
+
+Expect HTTP 200 and an answer. Match `X-Request-Id` to **Last request ID** on the serving Agent. For streaming, add `"stream":true` to the JSON object and `-N` to `curl`. A successful stream ends with `[DONE]`.
+
+### Inspect private counts
+
+On the Controller, `mica-mesh usage /var/lib/mica-mesh` prints the period start, reservation count by model and peak simultaneous reservations. A cancelled request counts once if it acquired a slot. Counts contain only aggregates. To make a copy for sharing, redirect the output to a file you choose. The mesh does not send that file.
+
+If the Controller cannot save the counts, it fails the request before dispatch. It keeps the counts in memory and retries the save on the next reservation or during shutdown.

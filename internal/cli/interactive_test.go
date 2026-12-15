@@ -31,6 +31,32 @@ func TestGuidedPickerLoadsSavedConfigAndPresence(t *testing.T) {
 		}
 	}
 }
+func TestControllerOnlyPinsExplicitModels(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, args := range [][]string{nil, {"controller"}, {"controller", "--local"}, {"agent"}} {
+		o, err := guidedOptions(args)
+		if err != nil || !o.Config.AgentModels {
+			t.Fatalf("guided %v did not accept Agent models: %v", args, err)
+		}
+	}
+	c, err := parse([]string{"controller", "--plain", "--local"})
+	if err != nil || !c.cfg.AgentModels {
+		t.Fatalf("plain Controller did not accept Agent models: %v", err)
+	}
+	path := filepath.Join(home, "pin.json")
+	id := config.Default().Model
+	if err := os.WriteFile(path, []byte(`{"model":"`+id+`"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"controller", "--model", id}, {"controller", "--config", path}} {
+		o, err := guidedOptions(args)
+		if err != nil || o.Config.AgentModels || o.Config.Model != id {
+			t.Fatalf("guided %v lost explicit model: %v", args, err)
+		}
+	}
+}
+
 func TestGuidedDirectRolePreservesLocalAndAssets(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	o, err := guidedOptions([]string{"--verbose", "agent", "--local", "--runtime-binary", "/manual/runtime", "--model-path", "/manual/model"})

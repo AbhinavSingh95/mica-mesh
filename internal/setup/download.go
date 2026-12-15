@@ -87,7 +87,7 @@ func (m *Manager) download(ctx context.Context, file *os.File, progress func(Pro
 	}()
 	// Join the watchdog before reading its close result or releasing the lock.
 	defer func() { close(w.stop); <-w.done; err = errors.Join(err, w.closeBody()) }()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.model.url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.model.URL, nil)
 	if err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func (m *Manager) download(ctx context.Context, file *os.File, progress func(Pro
 			return errors.New("download headers exceed 64 KiB")
 		}
 	}
-	if response.ContentLength >= 0 && response.ContentLength != m.model.size {
+	if response.ContentLength >= 0 && response.ContentLength != m.model.Size {
 		return errors.New("download size differs from the pinned size")
 	}
 	h := sha256.New()
@@ -141,7 +141,7 @@ func (m *Manager) download(ctx context.Context, file *os.File, progress func(Pro
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
-		limit := min(int64(len(buffer)), m.model.size+1-completed)
+		limit := min(int64(len(buffer)), m.model.Size+1-completed)
 		n, readErr := response.Body.Read(buffer[:int(limit)])
 		if n == 0 && readErr == nil {
 			emptyReads++
@@ -153,7 +153,7 @@ func (m *Manager) download(ctx context.Context, file *os.File, progress func(Pro
 			emptyReads = 0
 			w.activity(nil)
 			completed += int64(n)
-			if completed > m.model.size {
+			if completed > m.model.Size {
 				return errors.New("download exceeds the pinned size")
 			}
 			if _, err := file.Write(buffer[:n]); err != nil {
@@ -161,7 +161,7 @@ func (m *Manager) download(ctx context.Context, file *os.File, progress func(Pro
 			}
 			_, _ = h.Write(buffer[:n])
 			if progress != nil {
-				if err := progress(Progress{Downloading, completed, m.model.size}); err != nil {
+				if err := progress(Progress{Downloading, completed, m.model.Size}); err != nil {
 					return err
 				}
 			}
@@ -179,10 +179,10 @@ func (m *Manager) download(ctx context.Context, file *os.File, progress func(Pro
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
-	if completed != m.model.size {
+	if completed != m.model.Size {
 		return errors.New("download size differs from the pinned size")
 	}
-	if hex.EncodeToString(h.Sum(nil)) != m.model.digest {
+	if hex.EncodeToString(h.Sum(nil)) != m.model.SHA256 {
 		return errors.New("download SHA-256 differs from the pinned digest")
 	}
 	return nil

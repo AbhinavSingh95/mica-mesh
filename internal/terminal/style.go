@@ -105,12 +105,13 @@ func (m *screen) statusLabel(label string) string {
 	return s.Render(label)
 }
 
-// The static mark uses the existing theme and gives way to operational content.
-func (m *screen) brandView() string {
+// Share the mark's rows with the heading. Compact screens use one line.
+func (m *screen) heading(title, subtitle string) string {
+	name := m.styles.accent.Bold(true).Render(title)
 	if !m.roomy() {
-		return ""
+		return name + m.styles.muted.Render(" · "+subtitle)
 	}
-	return m.styles.muted.Render("  o───o") + "\n" +
-		m.styles.muted.Render("  │ ╲ │   ") + m.styles.accent.Bold(true).Render("MICA MESH") + "\n" +
-		m.styles.muted.Render("  o───o   Inference, together.") + "\n\n"
+	return m.styles.muted.Render("o───o") + "\n" +
+		m.styles.muted.Render("│ ╲ │   ") + name + "\n" +
+		m.styles.muted.Render("o───o   "+subtitle)
 }

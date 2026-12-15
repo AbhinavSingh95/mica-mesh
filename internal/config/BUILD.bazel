@@ -2,7 +2,10 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "config",
-    srcs = ["config.go"],
+    srcs = [
+        "config.go",
+        "models.go",
+    ],
     importpath = "github.com/AbhinavSingh95/mica-mesh/internal/config",
     visibility = ["//:__subpackages__"],
     deps = [

@@ -1,0 +1,31 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "remote",
+    srcs = [
+        "enrol.go",
+        "join.go",
+        "owner.go",
+        "store.go",
+        "usage.go",
+    ],
+    importpath = "github.com/AbhinavSingh95/mica-mesh/internal/remote",
+    visibility = ["//:__subpackages__"],
+    deps = ["@org_golang_x_sys//unix"],
+)
+
+filegroup(
+    name = "format_srcs",
+    srcs = glob(["*.go"]) + ["BUILD.bazel"],
+    visibility = ["//:__pkg__"],
+)
+
+go_test(
+    name = "remote_test",
+    size = "small",
+    srcs = [
+        "enrol_test.go",
+        "owner_test.go",
+    ],
+    embed = [":remote"],
+)

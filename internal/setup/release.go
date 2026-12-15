@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"golang.org/x/sys/unix"
 )
 
@@ -45,7 +46,10 @@ type ReleaseFile struct {
 }
 
 // Layout supplies the installed release and per-user managed data roots.
-type Layout struct{ ReleaseRoot, DataRoot string }
+type Layout struct {
+	ReleaseRoot, DataRoot string
+	model                 config.ReleaseModel
+}
 
 const maxManifestBytes = 64 * 1024
 const runtimeCommit = "7fe450e19305b828c199d602c23a8337aaa1f03b"

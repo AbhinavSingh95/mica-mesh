@@ -53,10 +53,11 @@ func ResolveManaged(ctx context.Context, cfg config.Config, fields config.AssetF
 	if err := ctx.Err(); err != nil {
 		return cfg, nil, err
 	}
-	defaults := config.Default()
-	if cfg.ModelDescriptor != defaults.ModelDescriptor || cfg.Model != defaults.Model {
+	entry, ok := config.LookupModel(cfg.Model)
+	if !ok || cfg.ModelDescriptor != entry.Model {
 		return cfg, nil, &ErrNotPrepared{Cause: errors.New("managed files require the pinned model descriptor; use manual paths for another descriptor")}
 	}
+	layout.model = entry
 	if err := checkReleaseRoot(layout.ReleaseRoot); err != nil {
 		return cfg, nil, &ErrNotPrepared{Cause: fmt.Errorf("%w; reinstall the native package", err), PackageInvalid: true}
 	}
@@ -68,7 +69,7 @@ func ResolveManaged(ctx context.Context, cfg config.Config, fields config.AssetF
 		return cfg, nil, &ErrNotPrepared{Cause: err, PackageInvalid: true}
 	}
 	if fields.ModelPath {
-		packaged := installation(layout, release, pinnedModel())
+		packaged := installation(layout, release, layout.selectedModel())
 		return packaged.Apply(cfg, fields), &release, nil
 	}
 	installed, err := LoadInstallation(ctx, layout, release)

@@ -506,6 +506,38 @@ func TestControllerNeedsNoAssets(t *testing.T) {
 		t.Fatalf("role=%v error=%v", c.roles, err)
 	}
 }
+
+func TestRemoteAgentRejectsLANOverrides(t *testing.T) {
+	for flag, value := range map[string]string{
+		"--controller-address": "127.0.0.1:50051",
+		"--worker-listen":      "0.0.0.0:50052",
+		"--advertise-address":  "192.168.1.2",
+	} {
+		if _, err := parse([]string{"agent", "--remote", flag, value}); err == nil || !strings.Contains(err.Error(), flag) {
+			t.Errorf("remote Agent with %s: %v", flag, err)
+		}
+	}
+}
+
+func TestRemoteControllerListenerPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		config, flag, want string
+	}{
+		{`{}`, "", "127.0.0.1:50051"},
+		{`{"controller_listen":"127.0.0.1:50123"}`, "", "127.0.0.1:50123"},
+		{`{"controller_listen":"127.0.0.1:50123"}`, "127.0.0.1:50124", "127.0.0.1:50124"},
+	} {
+		args := []string{"controller", "--remote", t.TempDir(), "--config", fileConfig(t, tc.config)}
+		if tc.flag != "" {
+			args = append(args, "--controller-listen", tc.flag)
+		}
+		c, err := parse(args)
+		if err != nil || c.cfg.ControllerListen != tc.want {
+			t.Errorf("listener = %q, want %q, error %v", c.cfg.ControllerListen, tc.want, err)
+		}
+	}
+}
+
 func TestLocalDefaultsUseDistinctFixedPorts(t *testing.T) {
 	for _, role := range []string{"controller", "agent"} {
 		c, err := parse([]string{role, "--local", "--config", fileConfig(t, `{}`)})

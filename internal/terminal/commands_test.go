@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/charmbracelet/x/ansi"
@@ -59,17 +60,17 @@ func TestStoppedAgentShortcutRunsVisibleAction(t *testing.T) {
 		prepared       bool
 		want           actionKind
 	}{
-		{"setup", "Enter Prepare files", tea.KeyPressMsg{Code: tea.KeyEnter}, false, prepareModel},
-		{"start", "S Start serving", tea.KeyPressMsg{Code: 's', Text: "s"}, true, startAgent},
+		{"setup", "[Enter] Prepare files", tea.KeyPressMsg{Code: tea.KeyEnter}, false, prepareModel},
+		{"start", "[S] Start serving", tea.KeyPressMsg{Code: 's', Text: "s"}, true, startAgent},
 		// A returning Agent has not checked its files yet; /start checks them.
-		{"start", "S Start serving", tea.KeyPressMsg{Code: 's', Text: "s"}, false, startAgent},
+		{"start", "[S] Start with prepared files", tea.KeyPressMsg{Code: 's', Text: "s"}, false, startAgent},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
 			m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
 			m.state.modelPrepared = tc.prepared
 			text := ansi.Strip(m.View().Content)
-			for _, want := range []string{tc.label, "/" + tc.command, "/ Commands", "Ctrl-C", "Stopped"} {
+			for _, want := range []string{tc.label, "/ Commands", "Ctrl-C", "Stopped"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("compact Agent hides %q:\n%s", want, text)
 				}
@@ -146,6 +147,48 @@ func TestStoppedAgentIgnoresOldDiscoveryChoices(t *testing.T) {
 	default:
 		t.Fatal("old discovery choices swallowed consent")
 	}
+}
+
+func TestModelChoiceIsExplicit(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.modelPrepared = true
+	typeKeys(m, "m")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	typeKeys(m, "M")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.controls.actions) != 0 || !m.state.modelPrepared || m.panelKind != homePanel {
+		t.Fatal("preview, cancel or choosing the same model changed the workspace")
+	}
+	typeKeys(m, "m")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireAction(t, m, action{kind: selectModel, value: config.ReleaseModels()[1].ID})
+	m.state.manualModel = true
+	typeKeys(m, "m2")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.controls.actions) != 0 || !strings.Contains(m.View().Content, "--model-path") {
+		t.Fatal("manual models must remain read-only")
+	}
+}
+
+func TestRemoteShortcutAndInvitationInput(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	typeKeys(m, "r")
+	requireAction(t, m, action{kind: setConnection, network: app.Remote})
+	typeKeys(m, "/remote")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireAction(t, m, action{kind: setConnection, network: app.Remote})
+	m.activateCommand("enrol")
+	m.Update(tea.PasteMsg{Content: "https://example.org:8443#private-token"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.editing || m.prompt.Value() != "" || strings.Contains(m.View().Content, "private-token") || len(m.controls.actions) != 0 {
+		t.Fatal("invitation editor echoed a link or submitted an invalid path")
+	}
+	const path = "~/Downloads/Agent invite"
+	m.Update(tea.PasteMsg{Content: path})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireAction(t, m, action{kind: enrolAgent, value: path})
 }
 
 func TestCommandNameTakesPriorityOverDescription(t *testing.T) {
@@ -537,5 +580,24 @@ func TestControllerDraftSurvivesWhileSendingWaits(t *testing.T) {
 	m.Update(observationMsg{})
 	if m.notice != "" || m.prompt.Value() != "a/b" {
 		t.Fatalf("finished draft=%q notice=%q", m.prompt.Value(), m.notice)
+	}
+}
+
+func TestGuidedAgentSelectsReleaseModelWhileStopped(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.state.phase = idle
+	m.activateCommand("model")
+	second := config.ReleaseModels()[1]
+	if text := ansi.Strip(m.modelView()); !strings.Contains(text, second.ID) {
+		t.Fatal("model list omits the second release model")
+	}
+	typeKeys(m, "2")
+	select {
+	case a := <-m.controls.actions:
+		if a.kind != selectModel || a.value != second.ID {
+			t.Fatalf("unexpected action: %+v", a)
+		}
+	default:
+		t.Fatal("model selection produced no action")
 	}
 }

@@ -33,6 +33,7 @@ enum WorkerState {
   WORKER_STATE_BUSY = 3;
   WORKER_STATE_UNHEALTHY = 4;
   WORKER_STATE_UNAVAILABLE = 5;
+  WORKER_STATE_PAUSED = 6;
 }
 
 message ModelDescriptor {
@@ -59,6 +60,7 @@ message WorkerReport {
   bool active = 2;
   optional string active_request_id = 3;
   string last_error = 4;
+  string pause_reason = 5;
 }
 message RegisterWorkerRequest {
   reserved 6;
@@ -109,6 +111,7 @@ message HealthRequest {}
 message HealthResponse {
   string worker_id = 1;
   WorkerReport report = 2;
+  string runtime_version = 3;
 }
 // Unspecified and unknown values are invalid input.
 enum ChatRole {
@@ -167,4 +170,43 @@ message Completed {
   string finish_reason = 1;
   optional int64 input_tokens = 2;
   optional int64 output_tokens = 3;
+}
+
+// Only the authenticated remote Agent listener exposes this service.
+service AgentSessions {
+  rpc Connect(stream AgentFrame) returns (stream ControllerFrame);
+}
+
+message AgentFrame {
+  oneof payload {
+    RegisterWorkerRequest register = 1;
+    WorkerReport heartbeat = 2;
+    ProbeReply health = 3;
+    RequestReply reply = 4;
+  }
+}
+message ProbeReply {
+  uint64 revision = 1;
+  HealthResponse health = 2;
+}
+message RequestReply {
+  uint64 assignment = 1;
+  oneof payload {
+    InferenceEvent event = 2;
+    int32 grpc_code = 3;
+  }
+}
+message ControllerFrame {
+  oneof payload {
+    string controller_id = 1;
+    uint64 probe_revision = 2;
+    RemoteDispatch dispatch = 3;
+    uint64 cancel_assignment = 4;
+    uint64 grant_credit = 5;
+  }
+}
+message RemoteDispatch {
+  uint64 assignment = 1;
+  DispatchRequest dispatch = 2;
+  int64 budget_ms = 3;
 }

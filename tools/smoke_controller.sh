@@ -1,9 +1,6 @@
 #!/bin/sh
-# Checks a built CLI in the Controller role with no Agent. Doctor must pass,
-# because the Controller needs no Apple silicon. Then a Controller starts and the
-# script checks what an application sees: status answers, the model list works,
-# and inference is refused with 503 because no Agent is ready. CI runs it on an
-# Intel Mac.
+# CI runs this on an Intel Mac without an Agent. The default Controller
+# must answer status, advertise no models and reject unlisted model IDs.
 # Usage: tools/smoke_controller.sh PATH_TO_MICA_MESH
 set -eu
 
@@ -46,12 +43,12 @@ done
 cat "$work/status.txt"
 
 curl -fsS "http://$api/v1/models" >"$work/models.json" || fail "GET /v1/models"
-grep -q '"qwen2.5-0.5b-instruct-q4_k_m"' "$work/models.json" || fail "the model list does not name the pinned model"
+grep -Eq '"data"[[:space:]]*:[[:space:]]*\[[[:space:]]*\]' "$work/models.json" || fail "expected an empty model list"
 
 code=$(curl -sS -o "$work/chat.json" -w '%{http_code}' "http://$api/v1/chat/completions" \
 	-H 'Content-Type: application/json' \
 	-d '{"model":"qwen2.5-0.5b-instruct-q4_k_m","messages":[{"role":"user","content":"Name a fruit."}]}')
-[ "$code" = 503 ] || fail "chat completion with no Agent returned $code, want 503"
-grep -q '"mesh_unavailable"' "$work/chat.json" || fail "the 503 response does not say mesh_unavailable"
+[ "$code" = 404 ] || fail "chat completion for an unlisted model returned $code, want 404"
+grep -q '"model_not_found"' "$work/chat.json" || fail "the 404 response does not say model_not_found"
 
 echo "Controller smoke check passed."

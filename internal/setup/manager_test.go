@@ -40,7 +40,10 @@ func setupFixture(t *testing.T, client *http.Client, url string) *Manager {
 	root, release := releaseFixture(t)
 	m := New(Layout{ReleaseRoot: root, DataRoot: canonicalTempDir(t)}, release, client)
 	sum := sha256.Sum256(fixtureModel)
-	m.model = modelDescriptor{id: "fixture-model", size: int64(len(fixtureModel)), digest: fmt.Sprintf("%x", sum), url: url}
+	m.model.ID = "fixture-model"
+	m.model.Size = int64(len(fixtureModel))
+	m.model.SHA256 = fmt.Sprintf("%x", sum)
+	m.model.URL = url
 	return m
 }
 func fixtureServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
@@ -50,10 +53,10 @@ func fixtureServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	return s
 }
 func activeModel(m *Manager) string {
-	return filepath.Join(m.layout.DataRoot, "models", m.model.digest, "model.gguf")
+	return filepath.Join(m.layout.DataRoot, "models", m.model.SHA256, "model.gguf")
 }
 func activeReceipt(m *Manager) string {
-	return filepath.Join(m.layout.DataRoot, "installations", m.release.Version+"-"+m.release.Architecture+".json")
+	return filepath.Join(m.layout.DataRoot, "installations", receiptName(m.release, m.model))
 }
 func requireAbsent(t *testing.T, name string) {
 	t.Helper()
@@ -341,7 +344,7 @@ func TestSetupDiskFull(t *testing.T) {
 		t.Error("network called without free space")
 		return nil, errors.New("unexpected network")
 	})}, "https://fixture.invalid/model")
-	m.model.size = math.MaxInt64 - (64 * 1024 * 1024)
+	m.model.Size = math.MaxInt64 - (64 * 1024 * 1024)
 	if _, err := m.Prepare(context.Background(), nil); !errors.Is(err, unix.ENOSPC) {
 		t.Fatalf("disk full = %v", err)
 	}
@@ -411,7 +414,7 @@ func TestSetupProgressFailureStopsDownload(t *testing.T) {
 }
 func TestSetupProductionIdentity(t *testing.T) {
 	m := New(Layout{}, Release{}, nil)
-	if m.model.size != 491400032 || m.model.digest != "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db" || m.model.url != "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf" {
+	if m.model.Size != 491400032 || m.model.SHA256 != "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db" || m.model.URL != "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf" {
 		t.Fatalf("unpinned production model %+v", m.model)
 	}
 }

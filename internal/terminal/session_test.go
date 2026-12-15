@@ -83,7 +83,7 @@ func TestControllerPromptIsIndependentAndFrozenWhileBusy(t *testing.T) {
 	}
 }
 func TestHistoryBoundsKeepCleanupAndUTF8(t *testing.T) {
-	m := newScreen(Options{Role: config.RoleController})
+	m := readyScreen()
 	for i := 0; i < 40; i++ {
 		m.records = append(m.records, record{prompt: strings.Repeat("p", 100), response: strings.Repeat("界", 400), done: true, cleanup: cleanupUnconfirmed})
 		m.trimHistory()

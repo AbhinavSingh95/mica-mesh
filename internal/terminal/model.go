@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -30,6 +31,19 @@ const (
 	failed
 	idle
 	profiling
+	checkingRemote
+	enrolling
+)
+
+// Setup choices are separate from the operation in progress. A file check or
+// invitation can finish on the same review screen without advancing the guide.
+type setupStep uint8
+
+const (
+	noGuide setupStep = iota
+	modelStep
+	connectionStep
+	reviewStep
 )
 
 type cleanupState uint8
@@ -47,6 +61,8 @@ const (
 	chooseRole actionKind = iota
 	acceptNetwork
 	useLocalNetwork
+	setConnection
+	backStep
 	consent
 	retry
 	returnToPicker
@@ -55,6 +71,10 @@ const (
 	chooseController
 	changeAddress
 	changePort
+	enrolAgent
+	selectModel
+	toggleMains
+	toggleActivity
 	submit
 	profileMachine
 	prepareModel
@@ -64,9 +84,11 @@ const (
 )
 
 type action struct {
-	kind  actionKind
-	role  config.Role
-	value string
+	kind    actionKind
+	model   string
+	role    config.Role
+	value   string
+	network app.NetworkMode
 }
 type controls struct {
 	actions                        chan action
@@ -86,7 +108,7 @@ type requestView struct {
 	text                                            *textQueue
 }
 type sessionSnapshot struct {
-	canChooseLocal             bool
+	step                       setupStep
 	network                    app.NetworkMode
 	role                       config.Role
 	phase                      flow
@@ -99,6 +121,7 @@ type sessionSnapshot struct {
 	statusAt, now              time.Time
 	statusError                bool
 	agent                      app.AgentStatus
+	enrolment                  enrolment
 	candidates                 []discovery.Candidate
 	interfaces                 []discovery.InterfaceAddress
 	progress                   setup.Progress
@@ -107,9 +130,24 @@ type sessionSnapshot struct {
 	profile                    setup.HardwareProfile
 	profilePath, profileNotice string
 	operationBusy              bool
+	localModel                 bool
 	modelPrepared              bool
+	manualModel                bool
 	submissions                uint64
 }
+
+func (s *sessionSnapshot) choosingSetup() bool {
+	return s.step == modelStep || s.step == connectionStep
+}
+
+func (s *sessionSnapshot) needsEnrolment() bool {
+	return s.network == app.Remote && s.enrolment.problem != ""
+}
+
+func (m *screen) canSelectModel() bool {
+	return m.state.role == config.RoleWorker && !m.state.manualModel && !m.state.operationBusy && (m.state.phase == idle || m.state.phase == failed)
+}
+
 type observationMsg struct{}
 type record struct {
 	id, prompt, response, worker, finish, failure string
@@ -132,6 +170,9 @@ type screen struct {
 	panelKind                panelKind
 	menu                     bool
 	menuSelection            int
+	modelIndex               int
+	testModel                string // Controller prompt target, independent of app requests.
+	connectionIndex          int
 	logsPaused               bool
 	input                    actionKind
 	editing                  bool
@@ -204,13 +245,10 @@ func (m *screen) recallPrompt(older bool) bool {
 const exitConfirmWindow = 3 * time.Second
 
 func newScreen(o Options) *screen {
-	phase := picking
-	if o.Role == config.RoleWorker {
-		phase = idle
-	} else if o.Role != 0 {
-		phase = checking
+	m := &screen{state: o.initialState(time.Now()), width: 80, height: 24, prompt: newPrompt(), progress: progress.New(progress.WithoutPercentage()), controls: newControls()}
+	if m.state.step == modelStep {
+		m.focusModel()
 	}
-	m := &screen{state: sessionSnapshot{network: o.Network, role: o.Role, phase: phase, cfg: o.Config, version: o.displayVersion(), now: time.Now()}, width: 80, height: 24, prompt: newPrompt(), progress: progress.New(progress.WithoutPercentage()), controls: newControls()}
 	m.prompt.DynamicHeight = true
 	m.prompt.MinHeight = 1
 	// Bubbles counts the existing wrapped row again when budgeting a paste.
@@ -253,12 +291,65 @@ func (m *screen) requestBusy() bool {
 	r := m.state.request
 	return r.id != "" && (!r.joined || r.cleanup == cleanupChecking)
 }
-func (m *screen) canSubmit() bool {
-	if m.state.role != config.RoleController || m.state.phase != running || m.requestBusy() || m.state.status == nil || !capacityFresh(m.state.statusAt, m.state.now) {
-		return false
+
+// A Controller may see several Agents serving the same model.
+func (s *sessionSnapshot) modelIDs() []string {
+	if s.role != config.RoleController || !s.cfg.AgentModels {
+		return []string{s.cfg.Model}
 	}
-	for _, w := range m.state.status.Workers {
-		if eligible(w, m.state.cfg.Model) {
+	if s.statusError || !capacityFresh(s.statusAt, s.now) {
+		return nil
+	}
+	var ids []string
+	for _, w := range s.status.GetWorkers() {
+		if w.GetState() != meshv1.WorkerState_WORKER_STATE_READY && w.GetState() != meshv1.WorkerState_WORKER_STATE_BUSY {
+			continue
+		}
+		if id := w.GetModel().GetId(); id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (m *screen) promptModel() string {
+	if m.state.cfg.AgentModels {
+		return m.testModel
+	}
+	return m.state.cfg.Model
+}
+
+// Keep a draft on its original model. Only Tab can move it to another one.
+func (m *screen) updateTestModel() {
+	if m.state.role != config.RoleController {
+		m.testModel = ""
+		return
+	}
+	if !m.state.cfg.AgentModels || m.requestBusy() || m.testModel != "" && m.prompt.Value() != "" {
+		return
+	}
+	ids := m.state.modelIDs()
+	if slices.Contains(ids, m.testModel) {
+		return
+	}
+	m.testModel = ""
+	for _, id := range ids {
+		m.testModel = id
+		if m.state.readyFor(id) {
+			break
+		}
+	}
+}
+
+func (m *screen) canSubmit() bool {
+	return m.state.role == config.RoleController && m.state.phase == running && !m.requestBusy() &&
+		!m.state.statusError && capacityFresh(m.state.statusAt, m.state.now) && m.state.readyFor(m.promptModel())
+}
+
+func (s *sessionSnapshot) readyFor(model string) bool {
+	for _, w := range s.status.GetWorkers() {
+		if model != "" && eligible(w, model) {
 			return true
 		}
 	}
@@ -329,13 +420,16 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pendingSubmission == 0 {
 			m.consume()
 		}
+		m.updateTestModel()
 		if m.notice != "" && m.notice == m.waitNotice && m.canSubmit() {
 			m.notice = ""
 		}
 		m.updateSelection(previous)
-		if previous.role != m.state.role {
+		if previous.role != m.state.role || previous.step == reviewStep && m.state.step == connectionStep {
 			m.openPanel(homePanel)
 			m.prompt.Reset()
+		} else if m.panelKind == homePanel && m.state.role == config.RoleWorker && (previous.phase != m.state.phase || previous.network != m.state.network) {
+			m.scroll = 0
 		}
 	case diagnosticsMsg:
 		if m.console != nil {
@@ -372,7 +466,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if key == "pgup" || key == "pgdown" {
 			step := max(1, m.height-10)
-			history := m.state.role == config.RoleController && m.panelKind == homePanel && !m.editing && m.state.phase != awaitingConsent && m.state.phase != choosingNetwork && !m.showAgentHandoff()
+			history := m.state.role == config.RoleController && m.state.phase == running && m.panelKind == homePanel && !m.waitingForAgents()
 			if history {
 				_, _, _, rows := m.controllerLayout(max(0, m.height-4))
 				step = max(1, rows)
@@ -403,8 +497,17 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if key == "esc" {
+			if m.editing {
+				m.prompt.Reset()
+			} else if m.panelKind == homePanel && !m.state.operationBusy {
+				switch {
+				case m.state.phase == idle && m.state.step != noGuide, m.state.role == config.RoleController && m.state.phase == choosingNetwork:
+					m.send(action{kind: backStep})
+				case m.state.role == config.RoleWorker && (m.state.phase == awaitingConsent || m.state.phase == choosingNetwork || m.state.phase == failed && m.state.step == reviewStep):
+					m.send(action{kind: cancelOperation})
+				}
+			}
 			m.openPanel(homePanel)
-			m.selection = 0
 			break
 		}
 		if key == "f2" {
@@ -421,13 +524,32 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
+		if m.panelKind == modelPanel && m.canSelectModel() {
+			m.modelKey(key)
+			break
+		}
 		if m.panelKind != homePanel {
+			break
+		}
+		if m.state.choosingSetup() && !m.editing {
+			if m.state.phase == idle && !m.state.operationBusy && (!v.IsRepeat || key == "up" || key == "down") {
+				if m.state.step == modelStep {
+					m.modelKey(key)
+				} else {
+					m.connectionKey(key)
+				}
+			}
 			break
 		}
 		if m.editing {
 			if key == "enter" {
+				if m.input == enrolAgent && strings.TrimSpace(m.prompt.Value()) == "" {
+					m.notice = "Drag in the invitation file or paste its path."
+					break
+				}
 				if m.send(action{kind: m.input, value: m.prompt.Value()}) {
 					m.editing = false
+					m.notice = ""
 					m.prompt.Reset()
 				}
 				break
@@ -463,7 +585,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.activateCommand("retry")
 			break
 		}
-		if key == "f4" && m.state.role == config.RoleWorker && !m.state.agent.Membership.Registered {
+		if key == "f4" && m.state.role == config.RoleWorker {
 			m.activateCommand("controller")
 			break
 		}
@@ -478,7 +600,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.state.phase == choosingNetwork || m.state.phase == running && m.state.role == config.RoleWorker && choices > 1 && !m.state.agent.Membership.Registered {
 			switch key {
 			case "m", "M":
-				if m.state.phase == choosingNetwork && m.state.canChooseLocal {
+				if m.state.phase == choosingNetwork && m.state.role == config.RoleController && m.state.step == reviewStep {
 					m.send(action{kind: useLocalNetwork})
 				}
 			case "up":
@@ -507,7 +629,14 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
+		if m.state.role == config.RoleWorker && m.state.network == app.Remote && (key == "a" || key == "A") {
+			m.activateCommand("api")
+			break
+		}
 		if m.state.phase == awaitingConsent {
+			if (key == "d" || key == "D") && m.state.step == reviewStep {
+				m.openPanel(filesPanel)
+			}
 			if key == "y" || key == "Y" {
 				m.send(action{kind: consent})
 			}
@@ -518,6 +647,12 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.state.role == config.RoleWorker && m.state.phase == idle && !m.state.operationBusy && !v.IsRepeat {
 			switch {
+			case (key == "r" || key == "R") && m.state.network == app.LAN:
+				m.activateCommand("remote")
+			case key == "m" || key == "M":
+				m.activateCommand("model")
+			case key == "enter" && m.state.needsEnrolment():
+				m.activateCommand("enrol")
 			case key == "enter" && !m.state.modelPrepared:
 				m.activateCommand("setup")
 			case key == "s" || key == "S":
@@ -526,11 +661,22 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if m.canEdit() {
+			if key == "tab" && m.state.cfg.AgentModels && !m.requestBusy() {
+				ids := m.state.modelIDs()
+				if len(ids) > 0 {
+					m.testModel = ids[(slices.Index(ids, m.testModel)+1)%len(ids)]
+					m.notice = ""
+				}
+				break
+			}
 			// Up on the first line and Down on the last line recall earlier prompts.
 			if key == "up" && m.prompt.Line() == 0 && m.recallPrompt(true) || key == "down" && m.prompt.Line() == m.prompt.LineCount()-1 && m.recallPrompt(false) {
 				break
 			}
 			if key == "enter" {
+				if m.waitingForAgents() {
+					break
+				}
 				prompt := m.prompt.Value()
 				switch {
 				case strings.TrimSpace(prompt) == "":
@@ -538,7 +684,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				case !m.canSubmit():
 					m.notice = m.submitWait()
 					m.waitNotice = m.notice
-				case m.send(action{kind: submit, value: prompt}):
+				case m.send(action{kind: submit, value: prompt, model: m.promptModel()}):
 					m.recall, m.draft = 0, ""
 					m.pendingSubmission = m.state.submissions + 1
 					m.previousRequest = m.state.request.id
@@ -553,8 +699,6 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				m.notice = ""
 			}
-		} else if key == "enter" && m.state.role == config.RoleController {
-			m.notice = "Wait for a ready Agent, then press Enter."
 		}
 	case tea.PasteMsg:
 		if m.menu {
@@ -562,6 +706,10 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if m.editing || m.panelKind == homePanel && m.canEdit() {
+			if m.editing && m.input == enrolAgent && strings.Contains(v.Content, "://") {
+				m.notice = "Use the file path. Keep the invitation link private."
+				break
+			}
 			var accepted bool
 			m.prompt, accepted = updatePrompt(m.prompt, v)
 			if !accepted {
@@ -575,6 +723,22 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *screen) updateSelection(previous sessionSnapshot) {
+	if previous.step != m.state.step {
+		m.scroll, m.selection = 0, 0
+		if m.state.step == modelStep {
+			m.focusModel()
+		}
+		if m.state.step == connectionStep && previous.step == reviewStep {
+			for i, choice := range m.connectionChoices() {
+				if choice.mode == m.state.network {
+					m.connectionIndex = i
+				}
+			}
+		} else if m.state.step == noGuide {
+			m.connectionIndex = 0
+		}
+		return
+	}
 	if previous.role != m.state.role || previous.phase != m.state.phase {
 		m.selection = 0
 		return

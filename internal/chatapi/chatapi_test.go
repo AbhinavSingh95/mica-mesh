@@ -56,7 +56,7 @@ func serve(t *testing.T, c *controller) (string, context.CancelFunc) {
 		t.Fatal(err)
 	}
 	base, cancel := context.WithCancel(context.Background())
-	api := NewServer(base, mesh, model)
+	api := NewServer(base, mesh, func() ([]string, error) { return []string{model}, nil })
 	served := make(chan struct{})
 	go func() { defer close(served); _ = api.Serve(httpListener) }()
 	t.Cleanup(func() {
@@ -418,7 +418,7 @@ func TestShutdownIsReportedToConnectedClient(t *testing.T) {
 
 // A client disconnect while the API runs leaves nothing to report.
 func TestClientDisconnectIsNotReported(t *testing.T) {
-	h := &handler{model: model, base: context.Background()}
+	h := &handler{base: context.Background()}
 	ctx, disconnect := context.WithCancel(context.Background())
 	disconnect()
 	if got := h.classify(ctx, status.Error(codes.Canceled, "context canceled")); got != nil {

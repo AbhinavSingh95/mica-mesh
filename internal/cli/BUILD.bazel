@@ -19,6 +19,7 @@ go_library(
         "//internal/discovery",
         "//internal/doctor",
         "//internal/protocol",
+        "//internal/remote",
         "//internal/setup",
         "//internal/terminal",
         "//protocol/mesh/v1:mesh",

@@ -1,7 +1,6 @@
 package terminal
 
 import (
-	"fmt"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -221,20 +220,6 @@ func (m *screen) outcomeRows(r record, live bool) []string {
 			lead = "  " + markStyle.Render(mark) + " "
 		}
 		rows[i] = lead + style.Render(row)
-	}
-	return rows
-}
-
-// welcomeRows fills an empty transcript with the purpose of this screen and
-// the keys that the footer does not show.
-func (m *screen) welcomeRows() []string {
-	width := m.contentWidth()
-	if !m.canSubmit() {
-		return m.styleRows(wrapRows("Open /agents to check Agent readiness and connection details.", width), m.styles.muted)
-	}
-	rows := []string{m.section("Inference test"), "Send a prompt to check the mesh.", m.styles.muted.Render("Your application supplies its own context."), ""}
-	for _, tip := range [][2]string{{"↑ ↓", "Recall an earlier prompt"}, {"Esc", "Cancel a running answer"}, {"/agents", "Agent details"}, {"/help", "All commands and keys"}} {
-		rows = append(rows, m.styles.accent.Render(fmt.Sprintf("%-9s", tip[0]))+m.styles.muted.Render(tip[1]))
 	}
 	return rows
 }

@@ -5,7 +5,7 @@
 
 Mica Mesh turns the Macs on your local network into one private inference service. A **Controller** accepts requests from applications and from the CLI. It gives each request to an available **Agent**. Each Agent runs a local model with llama.cpp on Apple silicon and streams the answer back.
 
-Applications use an OpenAI-compatible Chat Completions API. Nothing leaves your network after the one-time model download.
+Applications use an OpenAI-compatible Chat Completions API. Local and LAN deployments keep requests on your network. In remote mode, applications send requests to your Linux Controller over HTTPS. The Mac connects out to that Controller.
 
 > **Status: MVP.** Release candidates are unsigned and not yet published. Automated tests pass. A two-Mac test passed with an Intel Controller and two Agents on one Apple silicon Mac. Agents on two separate Apple silicon Macs, signed distribution, and a first-time user trial are pending. See [Project status](#project-status).
 
@@ -25,7 +25,7 @@ flowchart LR
 - **One request per Agent.** An Agent serves one request at a time. There is no queue: when every Agent is busy, the Controller rejects the request at once, and the API returns HTTP 429.
 - **Discovery.** Agents find the Controller with mDNS on the LAN. You can also give the address.
 - **Stateless requests.** The application sends the whole conversation with each request. The mesh stores no conversations, memory, or retrieval data.
-- **Pinned model.** Agents serve Qwen2.5 0.5B Instruct (`qwen2.5-0.5b-instruct-q4_k_m`, about 491 MB). Agent setup downloads it only after you approve.
+- **Model selection.** Each Agent serves Qwen2.5 0.5B Instruct (491 MB) or 1.5B Instruct (1.12 GB). Agent setup asks before downloading. The Controller routes each request by model ID.
 - **Two roles, two processes.** Controller and Agent each run in their own process and terminal, also on one Mac.
 
 Read [architecture.md](docs/architecture.md) for the request lifecycle, capacity, membership, and failure handling.
@@ -38,18 +38,20 @@ Read [architecture.md](docs/architecture.md) for the request lifecycle, capacity
 | Controller | Apple silicon | 12 or later | Installs from the same package. Needs no model or runtime. |
 | Controller | Intel | 12 or later | Runs a plain CLI built with `bazel build --config=intel`. Passed the two-Mac test as the Controller. |
 
-All Macs must share a trusted LAN that allows multicast discovery and TCP connections in both directions. There is no authentication; see [SECURITY.md](SECURITY.md).
+LAN mode uses a trusted network with multicast discovery and TCP in both directions. Remote mode uses an owner API key and enrolled Agents. See the [remote setup](docs/api.md#remote-controller) and [security model](SECURITY.md).
 
 ## Quick start on one Mac
 
 A maintainer provides the package. Install it, then open a new terminal.
 
-1. Run `mica-mesh`, select **Controller**, then press the key shown for **This Mac only**.
-2. Open a second terminal and run the command that the Controller shows. The default is `mica-mesh agent --local`.
-3. In the Agent workspace, press **Enter** to check the model files. Review the download and press **Y** to prepare them. Then press **S** to start serving.
+1. Run `mica-mesh` and select **Controller**. Press **Enter** on **This device only**. The Controller shows **Waiting for Agents**.
+2. In a second terminal, run `mica-mesh` and select **Agent**. Choose **Qwen2.5 0.5B**, then **This device only**.
+3. At **Review setup**, the Agent checks for a prepared model. If it needs preparation, press **D** for file details, **Esc** to return and **Y** to approve. Press **S** to start serving.
 4. When the Controller shows **1 ready**, type a prompt and press **Enter**. The answer streams in the Controller terminal.
 
-Keep both terminals open while you work. [Getting started](docs/getting-started.md) explains each step, the LAN setup for two Macs, and where Mica Mesh keeps its files.
+Keep both terminals open. In the Controller, use `/agents` for connection instructions and `/api` for the URLs and model IDs your app can use.
+
+To join a remote Controller, select **Agent**, choose a model, then select **Remote Controller**. See [Join a remote Controller](docs/getting-started.md#join-a-remote-controller) for the invitation and app setup steps.
 
 ## Call the API
 
@@ -86,9 +88,10 @@ Streaming, limits, and error codes are in the [API reference](docs/api.md).
 | Cancellation, cleanup, Agent loss, and Controller restart | Implemented; automated tests and one-Mac native checks pass |
 | Two-Mac test | Passed on 9 December 2026: all 11 checks with an Intel Controller and two Agents on one Apple silicon Mac. Agents on two separate Apple silicon Macs not yet tested. See the [runbook](docs/two-mac-test.md). |
 | Intel Controller | CI cross-builds it and smoke-checks it on an Intel runner. Passed the two-Mac test as the Controller. |
+| Remote Linux Controller and Mac Agent | Supports HTTPS requests and streaming through an outbound Agent connection. See [remote setup](docs/api.md#remote-controller). |
 | Signed and notarized package | Pending |
 
-Mica Mesh is an MVP. It does not include authentication, encryption, a request queue, several models, or model splitting across machines.
+Each request runs on one Agent. Mica Mesh does not split a model across devices.
 
 ## Contributing
 
