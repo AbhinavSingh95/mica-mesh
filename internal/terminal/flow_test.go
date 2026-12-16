@@ -129,7 +129,13 @@ func TestRemoteChoiceChecksOnlySavedAccess(t *testing.T) {
 
 func TestAgentGuideKeepsChoicesSeparateFromStartup(t *testing.T) {
 	e := testEffects()
-	var checks, interfaces, starts atomic.Int32
+	var checks, profiles, interfaces, starts atomic.Int32
+	e.profile = func(context.Context, Options) (setup.HardwareProfile, string, error) {
+		if profiles.Add(1) == 1 {
+			return setup.HardwareProfile{}, "", errors.New("permission denied")
+		}
+		return setup.HardwareProfile{CapturedAt: time.Now()}, "/saved", nil
+	}
 	e.check = func(_ context.Context, o Options) (Options, bool, error) {
 		checks.Add(1)
 		return o, false, nil
@@ -148,7 +154,18 @@ func TestAgentGuideKeepsChoicesSeparateFromStartup(t *testing.T) {
 	h := startSession(t, Options{Config: cfg, Layout: setup.Layout{DataRoot: t.TempDir()}}, e)
 	h.act(action{kind: chooseRole, role: config.RoleWorker})
 	h.await(t, func(s sessionSnapshot) bool { return s.step == modelStep && !s.operationBusy })
-	model := config.ReleaseModels()[1]
+	if profiles.Load() != 0 {
+		t.Fatal("opening the picker collected a profile")
+	}
+	h.act(action{kind: profileMachine})
+	h.await(t, func(s sessionSnapshot) bool {
+		return s.step == modelStep && s.phase == idle && strings.Contains(s.notice, "permission denied")
+	})
+	h.act(action{kind: profileMachine})
+	h.await(t, func(s sessionSnapshot) bool {
+		return s.step == modelStep && s.phase == idle && s.profilePath == "/saved" && s.cfg.Model == cfg.Model
+	})
+	model := config.ReleaseModels()[2]
 	h.act(action{kind: selectModel, value: model.ID})
 	h.await(t, func(s sessionSnapshot) bool { return s.step == connectionStep })
 	if checks.Load() != 0 {

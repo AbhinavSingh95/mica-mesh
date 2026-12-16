@@ -25,7 +25,7 @@ flowchart LR
 - **One request per Agent.** An Agent serves one request at a time. There is no queue: when every Agent is busy, the Controller rejects the request at once, and the API returns HTTP 429.
 - **Discovery.** Agents find the Controller with mDNS on the LAN. You can also give the address.
 - **Stateless requests.** The application sends the whole conversation with each request. The mesh stores no conversations, memory, or retrieval data.
-- **Model selection.** Each Agent serves Qwen2.5 0.5B Instruct (491 MB) or 1.5B Instruct (1.12 GB). Agent setup asks before downloading. The Controller routes each request by model ID.
+- **Model selection.** Choose a [release model](docs/cli.md#release-models) for quick tests, general text or coding. Each Agent serves one model. Setup asks before downloading. The Controller routes each request by model ID.
 - **Two roles, two processes.** Controller and Agent each run in their own process and terminal, also on one Mac.
 
 Read [architecture.md](docs/architecture.md) for the request lifecycle, capacity, membership, and failure handling.

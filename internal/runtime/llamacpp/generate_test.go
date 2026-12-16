@@ -100,23 +100,27 @@ func TestSamplingReachesCompletion(t *testing.T) {
 	}
 }
 func TestContextBudgetIncludesTemplateAndOutput(t *testing.T) {
-	for _, n := range []int{1536, 1537} {
-		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			f := setup(t)
-			f.tokenCount = n
-			f.generateHandler = func(w http.ResponseWriter, _ *http.Request) {
-				frame(w, `{"content":"","stop":true,"stop_type":"limit","tokens_evaluated":1536,"tokens_predicted":512,"truncated":true}`)
-			}
-			r := running(t, f)
-			events, err := collect(r, bound(t), request())
-			if n == 1536 {
-				if err != nil || len(events) != 2 || events[1].FinishReason != "length" {
-					t.Fatalf("exact budget = %+v %v", events, err)
+	for _, size := range []int{2048, 4096, 8192} {
+		req := request()
+		limit := size - req.MaxOutputTokens
+		for _, input := range []int{limit, limit + 1} {
+			t.Run(fmt.Sprintf("context%d/input%d", size, input), func(t *testing.T) {
+				f := setup(t)
+				f.cfg.Model.ContextTokens = size
+				f.tokenCount = input
+				f.generateHandler = func(w http.ResponseWriter, _ *http.Request) {
+					frame(w, fmt.Sprintf(`{"content":"","stop":true,"stop_type":"limit","tokens_evaluated":%d,"tokens_predicted":%d,"truncated":true}`, input, req.MaxOutputTokens))
 				}
-			} else if !errors.Is(err, mesh.ErrInvalidInput) || len(events) != 0 || f.completionCalls.Load() != 0 {
-				t.Fatalf("overflow = %+v %v dispatches=%d", events, err, f.completionCalls.Load())
-			}
-		})
+				events, err := collect(running(t, f), bound(t), req)
+				if input == limit {
+					if err != nil || len(events) != 2 || events[1].FinishReason != "length" {
+						t.Fatalf("exact budget = %+v %v", events, err)
+					}
+				} else if !errors.Is(err, mesh.ErrInvalidInput) || len(events) != 0 || f.completionCalls.Load() != 0 {
+					t.Fatalf("overflow = %+v %v dispatches=%d", events, err, f.completionCalls.Load())
+				}
+			})
+		}
 	}
 }
 func TestSSEFragmentedUTF8(t *testing.T) {
@@ -735,19 +739,6 @@ func TestCancellationDuringIdleConfirmation(t *testing.T) {
 		t.Errorf("idle cleanup cancellation = %v", err)
 	}
 	assertNoCompleted(t, events)
-}
-func TestGenerationUsesConfiguredContext(t *testing.T) {
-	f := setup(t)
-	f.cfg.Model.ContextTokens = 4096
-	f.tokenCount = 3584
-	f.generateHandler = func(w http.ResponseWriter, _ *http.Request) {
-		frame(w, `{"content":"","stop":true,"stop_type":"limit","tokens_evaluated":3584,"tokens_predicted":512,"truncated":true}`)
-	}
-	r := running(t, f)
-	events, err := collect(r, bound(t), request())
-	if err != nil || len(events) != 2 || events[1].FinishReason != "length" {
-		t.Fatalf("configured budget = %+v %v", events, err)
-	}
 }
 func TestTokenizeBoundsTrailingWhitespace(t *testing.T) {
 	f := setup(t)

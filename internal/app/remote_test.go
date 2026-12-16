@@ -518,7 +518,9 @@ func TestRemoteModelChangeRequiresVerifiedRuntime(t *testing.T) {
 
 func TestRemoteModelRoutingAndRestart(t *testing.T) {
 	withRemoteMesh(t, func(m *remoteMesh) {
-		models := config.ReleaseModels()
+		// Overlap two requests with different context budgets.
+		release := config.ReleaseModels()
+		models := [2]config.ReleaseModel{release[0], release[2]}
 		var macs [2]string
 		var agents [2]*Process
 		var runtimes [2]*fakeruntime.Runtime

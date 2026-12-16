@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 )
 
@@ -73,6 +74,8 @@ func (m *screen) helpView() string {
 		text = m.section("Help") + "\n\nAgent opens stopped. Type / to find a command.\n"
 		if m.state.choosingSetup() {
 			text += "Choose the model to run on this Mac. Match the model your app requests.\n" +
+				"At model selection, P saves a local hardware profile. This is optional.\n" +
+				"Fit compares model size with total memory. Other apps and the runtime also need memory.\n" +
 				"Choose where the Controller runs. It sends requests to this Agent.\n" +
 				"This device only uses a second terminal. LAN requires a trusted network.\n" +
 				"Remote uses a saved credential or an invitation file from the owner.\n" +
@@ -395,10 +398,66 @@ func (m *screen) profileView() string {
 	out += "\n\nHardware inventory only. This is not an inference benchmark."
 	if m.state.phase == running {
 		out += "\nUse /stop, then /profile to refresh it."
+	} else if m.state.step == modelStep {
+		out += "\nPress Esc to return to model selection."
 	} else {
 		out += "\nNext: /setup prepares model files; /start uses prepared files."
 	}
 	return out
+}
+
+// A saved profile reports total memory, not current pressure. Leave at least
+// half for the runtime, macOS and apps before suggesting a likely fit.
+func (m *screen) modelFit(model config.ReleaseModel) string {
+	if m.state.phase == profiling {
+		return m.activity() + " Saving hardware profile…"
+	}
+	h := m.state.profile.Hardware
+	if h == nil {
+		if m.roomy() {
+			return "Fit unknown · Save a profile to check this Mac."
+		}
+		return "Fit unknown"
+	}
+	if h.Architecture != "arm64" {
+		return "Needs Apple silicon"
+	}
+	ram := h.GetRamBytes()
+	if ram == 0 || !h.GetUnifiedMemory() {
+		return "Fit unknown · No memory data"
+	}
+	fit := "Likely fit"
+	switch {
+	case uint64(model.Size) >= ram:
+		fit = "File exceeds RAM"
+	case uint64(model.Size) > ram/2:
+		fit = "Memory may be tight"
+	}
+	return fmt.Sprintf("%s · %d GiB RAM", fit, ram>>30)
+}
+
+func (m *screen) modelChoices() string {
+	models := config.ReleaseModels()
+	var out string
+	for i, entry := range models {
+		label := entry.Name + " · " + setup.FormatModelSize(entry.Size)
+		detail := fmt.Sprintf("%s · %d tokens", entry.Purpose, entry.ContextTokens)
+		if m.panelKind == modelPanel {
+			label = fmt.Sprintf("%d  %s", i+1, label)
+			detail = entry.ID
+			if entry.ID == m.state.cfg.Model {
+				label += " ✓"
+			}
+		}
+		out += m.choice(label, detail, "", i == m.modelIndex)
+	}
+	model := models[m.modelIndex]
+	if !m.roomy() || m.panelKind == modelPanel {
+		out += fmt.Sprintf("\n%s · %d tokens", model.Purpose, model.ContextTokens)
+	} else {
+		out += "\n"
+	}
+	return out + "\n" + m.styles.muted.Render(m.modelFit(model))
 }
 
 func (m *screen) modelView() string {
@@ -407,21 +466,16 @@ func (m *screen) modelView() string {
 		state = "Prepared. Runtime readiness is checked at /start."
 	}
 	out := m.section("Model")
+	if m.state.phase == profiling {
+		return out + "\n" + m.activity() + " Saving hardware profile…"
+	}
 	if m.canSelectModel() {
-		out += "  Choose before setup"
-		for i, entry := range config.ReleaseModels() {
-			label := fmt.Sprintf("%d  %s · %.0f MB", i+1, entry.Name, float64(entry.Size)/1e6)
-			if entry.ID == m.state.cfg.Model {
-				label += "  ✓"
-			}
-			if m.modelIndex == i {
-				out += "\n" + m.styles.selected.Bold(true).Render("› "+label)
-			} else {
-				out += "\n  " + label
-			}
-			if m.roomy() {
-				out += "\n     " + m.styles.muted.Render(entry.ID)
-			}
+		out = m.modelChoices()
+		if m.roomy() {
+			out = m.heading("Change model", "Agent stopped") + out
+		}
+		if m.state.phase == failed {
+			out += "\n" + m.styles.failure.Render(cleanText(m.state.notice))
 		}
 		out += "\n" + m.styles.muted.Render("✓ Current model · Choose one, then use /setup.")
 	}

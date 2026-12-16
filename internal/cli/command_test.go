@@ -580,6 +580,21 @@ func TestLocalRejectsExplicitNonLoopbackFlags(t *testing.T) {
 		}
 	}
 }
+func TestReleaseModelsAreAvailableFromTheCommandLine(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, model := range config.ReleaseModels() {
+		for _, name := range []string{"agent", "setup"} {
+			if !strings.Contains(commandHelp(name), model.ID) {
+				t.Errorf("%s help omits %s", name, model.ID)
+			}
+			cmd, err := parse([]string{name, "--model", model.ID})
+			if err != nil || cmd.cfg.Model != model.ID || name == "agent" && cmd.cfg.ModelDescriptor != model.Model {
+				t.Fatalf("%s --model %s: %+v, %v", name, model.ID, cmd.cfg, err)
+			}
+		}
+	}
+}
+
 func TestRoleHelpShowsAgentTerminology(t *testing.T) {
 	for _, role := range []string{"controller", "agent"} {
 		help := commandHelp(role)

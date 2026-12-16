@@ -141,6 +141,7 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		report.Checks = append(report.Checks, Check{Name: "Agent files and runtime", State: NotChecked, Detail: "This role needs no local runtime or model."}, Check{Name: "controller connection", State: NotChecked, Detail: "Doctor makes no outbound connection. Use mica-mesh status to check the controller."})
 		return report, ctx.Err()
 	}
+	setupCommand := setup.CommandForModel(cfg.Model)
 	managedModel := cfg.ModelPath == ""
 	if cfg.RuntimeBinary == "" || managedModel {
 		var err error
@@ -152,7 +153,7 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		if interrupted := ctx.Err(); interrupted != nil {
 			return report, interrupted
 		}
-		action := "Use /setup in the Agent workspace or run mica-mesh setup."
+		action := "Use /setup in the Agent workspace or run " + setupCommand + "."
 		var unavailable *setup.ErrNotPrepared
 		if errors.As(err, &unavailable) {
 			err = unavailable.Cause
@@ -175,10 +176,10 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		ready = record("data folder", layout.DataRoot, "Give your user write access to the managed data folder, then run doctor again.", folderErr) && ready
 	}
 	if cfg.RuntimeBinary != "" {
-		ready = record("runtime file", cfg.RuntimeBinary, "Set --runtime-binary to an executable llama-server file, or run mica-mesh setup.", setup.CheckAsset(cfg.RuntimeBinary, true)) && ready
+		ready = record("runtime file", cfg.RuntimeBinary, "Set --runtime-binary to an executable llama-server file, or run "+setupCommand+".", setup.CheckAsset(cfg.RuntimeBinary, true)) && ready
 	}
 	if cfg.ModelPath != "" {
-		ready = record("model file", cfg.ModelPath, "Set --model-path to the prepared GGUF file, or run mica-mesh setup.", setup.CheckAsset(cfg.ModelPath, false)) && ready
+		ready = record("model file", cfg.ModelPath, "Set --model-path to the prepared GGUF file, or run "+setupCommand+".", setup.CheckAsset(cfg.ModelPath, false)) && ready
 	}
 	if !options.OutboundOnly {
 		ready = port("Agent port", cfg.WorkerListen, "Stop the process you own on this port, or set --worker-listen HOST:PORT.") && ready

@@ -533,6 +533,13 @@ func (s *session) completeOperation(r operationResult) {
 		s.publish()
 		return
 	}
+	if r.kind == profiling && r.err != nil && s.state.step == modelStep {
+		// Optional inventory must never block model selection.
+		s.state.phase = idle
+		s.state.notice = "Profile failed. Retry with P or continue.\n" + cleanText(r.err.Error())
+		s.publish()
+		return
+	}
 	if r.kind == profiling && r.err == nil {
 		s.state.profile, s.state.profilePath = r.profile, r.profilePath
 		s.state.profileNotice = "Hardware profile saved."
@@ -816,6 +823,10 @@ func (s *session) fail(err error) {
 func (s *session) handle(ctx context.Context, a action) error {
 	if s.state.choosingSetup() {
 		switch a.kind {
+		case profileMachine:
+			if s.state.step != modelStep {
+				return nil
+			}
 		case selectModel, setConnection, backStep, returnToPicker, diagnose, cancelOperation:
 		default:
 			return nil

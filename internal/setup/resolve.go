@@ -18,6 +18,18 @@ import (
 type ErrNotPrepared struct {
 	Cause          error
 	PackageInvalid bool // The installed release failed verification.
+	modelID        string
+}
+
+// CommandForModel keeps recovery instructions on the selected release model.
+func CommandForModel(id string) string {
+	if id == config.ReleaseModels()[0].ID {
+		return "mica-mesh setup"
+	}
+	if _, ok := config.LookupModel(id); !ok {
+		return "mica-mesh setup --help"
+	}
+	return "mica-mesh setup --model " + id
 }
 
 // NeedsSetup reports whether mica-mesh setup repairs the failure: managed files
@@ -29,9 +41,9 @@ func (e *ErrNotPrepared) NeedsSetup() bool {
 func (e *ErrNotPrepared) Error() string {
 	switch {
 	case e.PackageInvalid:
-		return fmt.Sprintf("check installed package: %v. Then run mica-mesh setup if Agent uses the managed model", e.Cause)
+		return fmt.Sprintf("check installed package: %v. Then run %s if Agent uses the managed model", e.Cause, CommandForModel(e.modelID))
 	case e.NeedsSetup():
-		return fmt.Sprintf("managed files are not prepared: %v; run mica-mesh setup", e.Cause)
+		return fmt.Sprintf("managed files are not prepared: %v; run %s", e.Cause, CommandForModel(e.modelID))
 	}
 	return fmt.Sprintf("managed files are not prepared: %v", e.Cause)
 }
@@ -59,14 +71,14 @@ func ResolveManaged(ctx context.Context, cfg config.Config, fields config.AssetF
 	}
 	layout.model = entry
 	if err := checkReleaseRoot(layout.ReleaseRoot); err != nil {
-		return cfg, nil, &ErrNotPrepared{Cause: fmt.Errorf("%w; reinstall the native package", err), PackageInvalid: true}
+		return cfg, nil, &ErrNotPrepared{Cause: fmt.Errorf("%w; reinstall the native package", err), PackageInvalid: true, modelID: entry.ID}
 	}
 	release, err := LoadRelease(ctx, layout.ReleaseRoot)
 	if interrupted := ctx.Err(); interrupted != nil {
 		return cfg, nil, interrupted
 	}
 	if err != nil {
-		return cfg, nil, &ErrNotPrepared{Cause: err, PackageInvalid: true}
+		return cfg, nil, &ErrNotPrepared{Cause: err, PackageInvalid: true, modelID: entry.ID}
 	}
 	if fields.ModelPath {
 		packaged := installation(layout, release, layout.selectedModel())
@@ -77,7 +89,7 @@ func ResolveManaged(ctx context.Context, cfg config.Config, fields config.AssetF
 		return cfg, nil, interrupted
 	}
 	if err != nil {
-		return cfg, &release, &ErrNotPrepared{Cause: err}
+		return cfg, &release, &ErrNotPrepared{Cause: err, modelID: entry.ID}
 	}
 	return installed.Apply(cfg, fields), &release, nil
 }

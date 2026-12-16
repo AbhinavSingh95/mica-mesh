@@ -41,6 +41,9 @@ func (m *screen) commands() []menuCommand {
 	if m.state.role == config.RoleController {
 		commands = append(commands, menuCommand{"agents", "View Agents and how to connect one", ""}, menuCommand{"clear", "Clear completed test output", ""}, menuCommand{"cancel", "Cancel the current inference request", ""})
 	}
+	if m.state.role == config.RoleWorker && m.state.step != connectionStep {
+		commands = append(commands, menuCommand{"profile", "Save a hardware profile to estimate model fit", ""})
+	}
 	if m.state.role == config.RoleWorker && !m.state.choosingSetup() {
 		if m.state.network == app.LAN {
 			commands = append(commands, menuCommand{"remote", "Use a remote Controller", ""})
@@ -51,7 +54,6 @@ func (m *screen) commands() []menuCommand {
 			menuCommand{"start", "Start serving requests", ""},
 			menuCommand{"stop", "Stop serving and keep this workspace", ""},
 			menuCommand{"enrol", "Join with an invitation file", ""},
-			menuCommand{"profile", "Save optional hardware inventory", ""},
 			menuCommand{"power", "Toggle mains-only serving", ""},
 			menuCommand{"activity", "Toggle pause during Mac use", ""},
 			menuCommand{"cancel", "Cancel the current operation", ""},
@@ -236,6 +238,13 @@ func (m *screen) focusModel() {
 
 func (m *screen) modelKey(key string) {
 	models := config.ReleaseModels()
+	if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
+		index := int(key[0] - '1')
+		if index >= len(models) {
+			return
+		}
+		m.modelIndex, key = index, "enter"
+	}
 	switch key {
 	case "up":
 		m.modelIndex = max(0, m.modelIndex-1)
@@ -243,16 +252,14 @@ func (m *screen) modelKey(key string) {
 		m.modelIndex = min(len(models)-1, m.modelIndex+1)
 	case "tab":
 		m.modelIndex = (m.modelIndex + 1) % len(models)
-	case "1", "2", "enter":
-		if key != "enter" {
-			m.modelIndex = int(key[0] - '1')
-		}
+	case "p", "P":
+		m.send(action{kind: profileMachine})
+	case "enter":
 		id := models[m.modelIndex].ID
 		unchanged := m.state.step != modelStep && id == m.state.cfg.Model
 		if unchanged || m.send(action{kind: selectModel, value: id}) {
 			m.openPanel(homePanel)
 		}
-		return
 	default:
 		return
 	}

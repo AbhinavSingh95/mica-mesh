@@ -38,7 +38,7 @@ The mesh does not store conversations. It keeps no messages after a request ends
 
 Your application owns conversation history, persistent memory, retrieval, and context selection. The mesh owns Agent membership, capacity, request validation, routing, inference, streaming, and cleanup.
 
-Each release model has a context of 2,048 tokens. This budget must hold all messages after the chat template is applied, plus the output limit that you request. Your application must select which earlier messages to send.
+The [selected model](cli.md#release-models) determines the context budget. This budget must hold all messages after the chat template is applied, plus the output limit that you request. Your application must select which earlier messages to send.
 
 ## Endpoints
 
@@ -107,7 +107,7 @@ Any other order of roles is accepted. If you send no system message, the model's
 
 ### Context budget
 
-The Agent applies the chat template to your messages and counts the tokens before it starts generation. The input tokens plus `max_completion_tokens` must fit in 2,048 tokens. The full output limit is reserved, even if the answer is shorter.
+The Agent applies the chat template to your messages and counts the tokens before it starts generation. Input tokens plus `max_completion_tokens` must fit in 2,048 tokens for Qwen2.5 0.5B and 1.5B or 8,192 for Qwen2.5 Coder 7B. All models accept up to 16 KiB of message content and an output limit of up to 512 tokens. The full output limit is reserved, even if the answer is shorter.
 
 If the request does not fit, the API returns 400 with code `invalid_request`. The mesh never truncates input. To fix the request, send fewer or shorter messages, or lower `max_completion_tokens`.
 

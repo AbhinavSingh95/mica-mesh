@@ -61,7 +61,7 @@ func (m *screen) View() tea.View {
 	case m.panelKind == modelPanel:
 		controls := m.panelControls()
 		if m.canSelectModel() {
-			controls = "↑/↓ Select · Enter Choose · Esc Back · PgUp/PgDn Details"
+			controls = "↑/↓ Select · Enter Choose · P Save profile · Esc Back · PgUp/PgDn Details"
 		}
 		body = m.panel(m.modelView(), controls, budget)
 	case m.panelKind == apiPanel:
@@ -102,7 +102,7 @@ func (m *screen) View() tea.View {
 		body += "\n" + m.controlsView(controls)
 	case m.state.phase == picking:
 		body = m.pickerView(budget)
-	case m.state.choosingSetup() && m.state.phase == idle:
+	case m.state.choosingSetup() && (m.state.phase == idle || m.state.phase == profiling):
 		body = m.setupChoices(budget)
 	case m.state.phase == choosingNetwork:
 		body = m.networkView(budget)
@@ -253,20 +253,14 @@ func (m *screen) setupChoices(budget int) string {
 		}
 		controls = "↑/↓ Select · Enter " + action + " · Esc Back · F1 Help"
 	} else if m.state.step == modelStep {
-		text = m.heading("Choose a model", "1 of 3")
+		text = m.heading("Choose a model", "1 of 3") + m.modelChoices()
+		controls = "↑/↓ Select · Enter Continue · P Save profile · Esc Back"
 		if m.roomy() {
-			text += "\n\nYou can change this later. Downloads need your approval."
+			text += "\n" + m.styles.muted.Render("Downloads need your approval.")
+			controls += " · F1 Help"
 		}
-		for i, model := range config.ReleaseModels() {
-			name := fmt.Sprintf("%s  ·  %.0f MB", model.Name, float64(model.Size)/1e6)
-			detail := "Uses more memory on this Mac."
-			if i == 0 {
-				detail = "Recommended for a first test."
-			}
-			text += m.choice(name, detail, "", i == m.modelIndex)
-		}
-		if !m.roomy() {
-			text += "\n" + m.styles.muted.Render("Try 0.5B for your first test.")
+		if m.state.phase == profiling {
+			controls = "Ctrl-C Cancel"
 		}
 	} else {
 		step := "2 of 3"
@@ -811,7 +805,7 @@ func (m *screen) modelFilesView() string {
 	return m.heading("Model files", cleanText(modelName(m.state.cfg.Model))) + "\n\nMica verifies your local copy. It downloads the model only if missing.\n\n" +
 		m.detailGroup("", [][2]string{
 			{"Model ID", d.ID},
-			{"Size", fmt.Sprintf("%.1f MB (%d bytes)", float64(d.SizeBytes)/1e6, d.SizeBytes)},
+			{"Size", fmt.Sprintf("%s (%d bytes)", setup.FormatModelSize(d.SizeBytes), d.SizeBytes)},
 			{"Source", d.URL},
 			{"Save to", d.Path},
 		})
@@ -841,7 +835,7 @@ func (m *screen) idleWorkspace(budget int) string {
 		if m.state.localModel {
 			status = "Local copy found"
 		}
-		out += gap + m.styles.strong.Render(status) + m.styles.muted.Render(fmt.Sprintf(" · %.1f MB", float64(m.state.download.SizeBytes)/1e6))
+		out += gap + m.styles.strong.Render(status) + m.styles.muted.Render(" · "+setup.FormatModelSize(m.state.download.SizeBytes))
 		if m.roomy() {
 			if m.state.localModel {
 				out += "\nMica will verify your copy for this version.\nIt downloads a model only if the file is missing."

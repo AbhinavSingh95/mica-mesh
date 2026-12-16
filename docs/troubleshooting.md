@@ -67,10 +67,10 @@ On the Controller, `/agents` shows each Agent with a state and a next action:
 
 | Message or symptom | What to do |
 | --- | --- |
-| `Model files need setup. Press Enter for /setup, then S for /start.` | Press **Enter**, review the details, press **Y**, then press **S**. In plain mode, run `mica-mesh setup`. |
-| `managed files are not prepared: …; run mica-mesh setup` | Run `mica-mesh setup`, or use `/setup` in the Agent. After an upgrade, each new release needs its own setup record. Setup reuses the verified model if it is present, so no download occurs. |
-| `setup needs a terminal; use mica-mesh setup --yes for scripts` | Run setup in a terminal, or add `--yes`. |
-| `setup declined; run mica-mesh setup when ready` | Run setup again and answer `y`. |
+| `Model files need setup. Press Enter for /setup, then S for /start.` | Press **Enter**, review the details, press **Y**, then press **S**. In plain mode, run `mica-mesh setup --model ID` with the same ID as the Agent. |
+| `managed files are not prepared: …; run mica-mesh setup` | Run the setup command shown in the error, or use `/setup` in the Agent. After an upgrade, each new release needs its own setup record. Setup reuses the verified model if it is present, so no download occurs. |
+| `setup needs a terminal. For scripts, add --yes` | Run setup in a terminal, or add `--yes`. |
+| `setup declined. When ready, run …` | Run setup again and answer `y`. |
 | `setup is active; wait for it to finish, then run setup again` | Another setup for your user is running, for example in a second Agent. Wait for it to finish. |
 | `model needs 491400032 bytes plus 64 MiB: …` | Free disk space, then run setup again. |
 | `download returned HTTP …`, `response headers timed out`, or `no model bytes received` | Check the internet connection and any proxy settings. Run setup again. A failed download starts again from the beginning. |
@@ -78,7 +78,7 @@ On the Controller, `/agents` shows each Agent with a state and a next action:
 | `managed model is corrupt: …` | Stop the Agents that use the model. Move the model file aside, then run setup again. |
 | `…; move it aside, then run mica-mesh setup` | A file in the data folder has the wrong size or is a link or another file type. Move the named file aside, then run setup. |
 | `managed directory must belong to this user with no group or other access` | Remove access for other users, then run setup again: `chmod -R go-rwx "$HOME/Library/Application Support/Mica Mesh"` |
-| `managed files require the pinned model descriptor; use manual paths for another descriptor` | Remove `model` and `model_descriptor` from your configuration file, and do not use `--model`. Managed setup supports only the pinned model. |
+| `managed files require the pinned model descriptor; use manual paths for another descriptor` | Choose a [release model](cli.md#release-models). Set `model` to its ID and omit `model_descriptor` so setup uses the pinned values. |
 | `check model "PATH": …` or `model checksum mismatch` | A manual `--model-path` file is missing, unreadable or a different model. Use the pinned model file, or remove the option to use the managed model. |
 | `Cannot read saved profile: …` | Use `/profile` while the Agent is stopped to collect the inventory again. The profile is optional. |
 
@@ -202,7 +202,7 @@ Wait, then send a new request. Add Agents to serve more requests at the same tim
 
 ## Requests that fail
 
-- **Input too long.** The model context holds 2048 tokens for the prompt and the answer together. A request that does not fit fails with `Input plus output limit exceeds the model context on the Agent. Shorten the input or lower the output limit.` Shorten the prompt, or lower `--max-output-tokens`. A prompt can contain at most 16 KiB of UTF-8 text.
+- **Input too long.** Check the [context budget](api.md#context-budget) for your model. It includes the formatted prompt and the full output allowance. A request that does not fit fails with `Input plus output limit exceeds the model context on the Agent. Shorten the input or lower the output limit.` Shorten the prompt, or lower `--max-output-tokens`. A prompt can contain at most 16 KiB of UTF-8 text.
 - **Partial answer.** If a request fails after text arrives, the text stays visible. Send a new prompt to try again.
 - **Time limit.** Each test prompt has a time limit of 300 seconds or less (`--timeout`).
 - **Model not supported.** Check `/api` or `GET /v1/models` for the model ID. If the list is empty, use `/agents` to check Agent health. If you set `--model` on the Controller, check that the Agent serves that model.

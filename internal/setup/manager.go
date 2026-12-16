@@ -41,7 +41,7 @@ type Progress struct {
 }
 
 // ErrSetupBusy means another process owns the non-waiting setup lock.
-var ErrSetupBusy = errors.New("setup is active; wait for it to finish, then run setup again")
+var ErrSetupBusy = errors.New("setup is active. Wait for it to finish")
 
 const spaceReserveBytes int64 = 64 * 1024 * 1024
 const progressInterval = 100 * time.Millisecond
@@ -69,7 +69,7 @@ func (l Layout) selectedModel() config.ReleaseModel {
 func (l Layout) ForModel(id string) (Layout, error) {
 	entry, ok := config.LookupModel(id)
 	if !ok {
-		return l, fmt.Errorf("unknown model %q. Select a model from the release list", id)
+		return l, fmt.Errorf("unknown model %q. See mica-mesh setup --help for release IDs", id)
 	}
 	l.model = entry
 	return l, nil
@@ -100,10 +100,10 @@ func New(layout Layout, release Release, client *http.Client) *Manager {
 	}
 	copied.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if req.URL.Scheme != "https" {
-			return errors.New("download redirect must use HTTPS; run setup again after checking the network")
+			return errors.New("download redirect must use HTTPS. Check the network")
 		}
 		if len(via) > 5 {
-			return errors.New("download exceeds five redirects; run setup again after checking the network")
+			return errors.New("download exceeds five redirects. Check the network")
 		}
 		return nil
 	}
@@ -213,7 +213,7 @@ func (m *Manager) Prepare(ctx context.Context, progress func(Progress) error) (r
 			if ctx.Err() != nil {
 				return Installation{}, errors.Join(ctx.Err(), err)
 			}
-			return Installation{}, fmt.Errorf("managed model is corrupt: %w; stop Agents that use it, move the file aside, then run setup again", err)
+			return Installation{}, fmt.Errorf("managed model is corrupt: %w. Stop Agents that use it and move the file aside", err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Installation{}, fmt.Errorf("open managed model: %w; check the model directory", err)
@@ -224,7 +224,7 @@ func (m *Manager) Prepare(ctx context.Context, progress func(Progress) error) (r
 		}
 		// Compare by division to avoid overflow in the platform's block count.
 		if space.Bsize <= 0 || m.model.Size > int64(^uint64(0)>>1)-spaceReserveBytes || uint64(space.Bavail) < requiredBlocks(m.model.Size+spaceReserveBytes, uint64(space.Bsize)) {
-			return Installation{}, fmt.Errorf("model needs %d bytes plus 64 MiB: %w; free disk space, then run setup again", m.model.Size, unix.ENOSPC)
+			return Installation{}, fmt.Errorf("model needs %d bytes plus 64 MiB: %w. Free disk space", m.model.Size, unix.ENOSPC)
 		}
 		if err := emit(Downloading, 0); err != nil {
 			return Installation{}, err
@@ -243,7 +243,7 @@ func (m *Manager) Prepare(ctx context.Context, progress func(Progress) error) (r
 		}
 		downloadErr = errors.Join(downloadErr, temp.Close())
 		if downloadErr != nil {
-			return Installation{}, fmt.Errorf("prepare model: %w; run setup again", downloadErr)
+			return Installation{}, fmt.Errorf("prepare model: %w", downloadErr)
 		}
 		if err := ctx.Err(); err != nil {
 			return Installation{}, err
@@ -252,7 +252,7 @@ func (m *Manager) Prepare(ctx context.Context, progress func(Progress) error) (r
 		// preserves any entry created during the download, including a link.
 		if err := renameExclusive(int(staging.Fd()), name, int(modelDir.Fd()), "model.gguf"); err != nil {
 			if errors.Is(err, os.ErrExist) {
-				return Installation{}, fmt.Errorf("model entry appeared during setup: %w; preserve valid files, or stop its Agents and move unsafe files aside, then run setup again", err)
+				return Installation{}, fmt.Errorf("model entry appeared during setup: %w. Keep valid files. Stop Agents before moving unsafe files aside", err)
 			}
 			return Installation{}, fmt.Errorf("activate model: %w; check free space and permissions", err)
 		}
@@ -320,7 +320,7 @@ func privateDirectory(file *os.File) error {
 		return err
 	}
 	if stat.Uid != uint32(os.Geteuid()) || stat.Mode&0077 != 0 {
-		return errors.New("managed directory must belong to this user with no group or other access; restrict its permissions, then run setup again")
+		return errors.New("managed directory must belong to this user with no group or other access. Restrict its permissions")
 	}
 	return nil
 }
@@ -393,11 +393,11 @@ func cleanStaging(ctx context.Context, dir *os.File) error {
 		}
 		name := entries[0].Name()
 		if !strings.HasPrefix(name, "setup-") {
-			return fmt.Errorf("unexpected staging file %q; move it aside, then run setup again", name)
+			return fmt.Errorf("unexpected staging file %q. Move it aside", name)
 		}
 		f, err := openRegular(int(dir.Fd()), name)
 		if err != nil {
-			return fmt.Errorf("unsafe staging file %q: %w; move it aside, then run setup again", name, err)
+			return fmt.Errorf("unsafe staging file %q: %w. Move it aside", name, err)
 		}
 		if err := errors.Join(f.Close(), removeTemp(dir, name)); err != nil {
 			return err
@@ -440,6 +440,14 @@ func verifyModel(ctx context.Context, file *os.File, model config.ReleaseModel) 
 type Download struct {
 	ID, URL, Path string
 	SizeBytes     int64
+}
+
+// FormatModelSize uses decimal units in CLI help and the guided download review.
+func FormatModelSize(bytes int64) string {
+	if bytes >= 1e9 {
+		return fmt.Sprintf("%.2f GB", float64(bytes)/1e9)
+	}
+	return fmt.Sprintf("%.1f MB", float64(bytes)/1e6)
 }
 
 // ModelDownload returns the compiled model identity and its managed destination.

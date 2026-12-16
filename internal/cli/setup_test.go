@@ -35,20 +35,39 @@ type terminalReader struct{ *strings.Reader }
 func (terminalReader) IsTerminal() (bool, error) { return true, nil }
 
 func TestSetupDeclineHasNoEffects(t *testing.T) {
+	const id = "qwen2.5-coder-7b-instruct-q4_k_m"
+	layout, err := (setup.Layout{DataRoot: t.TempDir()}).ForModel(id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, answer := range []string{"no\n", "", "yes", strings.Repeat("x", 130) + "\n"} {
 		t.Run(answer, func(t *testing.T) {
 			var diag bytes.Buffer
 			called := false
-			err := prepareSetup(context.Background(), false, terminalReader{strings.NewReader(answer)}, &diag, setup.Layout{DataRoot: t.TempDir()}, func(context.Context, func(setup.Progress) error) (setup.Installation, error) {
+			err := prepareSetup(context.Background(), false, terminalReader{strings.NewReader(answer)}, &diag, layout, func(context.Context, func(setup.Progress) error) (setup.Installation, error) {
 				called = true
 				return setup.Installation{}, nil
 			})
-			if err == nil || called || !strings.Contains(diag.String(), "491400032") {
+			if err == nil || called || !strings.Contains(diag.String(), "4683073536") || !strings.Contains(err.Error(), "setup --model "+id) {
 				t.Fatalf("err=%v prepared=%v diagnostic=%q", err, called, diag.String())
 			}
 		})
 	}
 }
+func TestSetupFailureGivesOneRetryForSelectedModel(t *testing.T) {
+	const id = "qwen2.5-coder-7b-instruct-q4_k_m"
+	layout, err := (setup.Layout{DataRoot: t.TempDir()}).ForModel(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = prepareSetup(t.Context(), true, nil, io.Discard, layout, func(context.Context, func(setup.Progress) error) (setup.Installation, error) {
+		return setup.Installation{}, setup.ErrSetupBusy
+	})
+	if !errors.Is(err, setup.ErrSetupBusy) || !strings.Contains(err.Error(), "mica-mesh setup --model "+id) || strings.Contains(err.Error(), "run setup again") {
+		t.Fatalf("setup recovery: %v", err)
+	}
+}
+
 func TestSetupYesWorksWithoutTTY(t *testing.T) {
 	var diag bytes.Buffer
 	called := false

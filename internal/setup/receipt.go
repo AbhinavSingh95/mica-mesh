@@ -94,7 +94,7 @@ func LoadInstallation(ctx context.Context, layout Layout, release Release) (resu
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
 	model := layout.selectedModel()
-	file, err := openPrepared(root, "installations/"+receiptName(release, model), "setup receipt")
+	file, err := openPrepared(root, "installations/"+receiptName(release, model), "setup receipt", model.ID)
 	if err != nil {
 		return Installation{}, err
 	}
@@ -122,7 +122,7 @@ func LoadInstallation(ctx context.Context, layout Layout, release Release) (resu
 		return Installation{}, err
 	}
 	if err := errors.Join(checkFileSize(ctx, modelFile, model.Size, false), modelFile.Close()); err != nil {
-		return Installation{}, fmt.Errorf("check prepared model: %w; move it aside, then run mica-mesh setup", err)
+		return Installation{}, fmt.Errorf("check prepared model: %w; move it aside, then run %s", err, CommandForModel(model.ID))
 	}
 	releaseFD, err := unix.Open(layout.ReleaseRoot, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -146,12 +146,12 @@ func LoadInstallation(ctx context.Context, layout Layout, release Release) (resu
 }
 
 func openModelFile(root *os.File, model config.ReleaseModel) (*os.File, error) {
-	return openPrepared(root, "models/"+model.SHA256+"/model.gguf", "prepared model")
+	return openPrepared(root, "models/"+model.SHA256+"/model.gguf", "prepared model", model.ID)
 }
 
 // openPrepared opens a managed file. A missing file needs only setup, which
 // ErrNotPrepared names; setup refuses to replace an unsafe entry.
-func openPrepared(root *os.File, name, what string) (*os.File, error) {
+func openPrepared(root *os.File, name, what, modelID string) (*os.File, error) {
 	file, err := openRegular(int(root.Fd()), name)
 	switch {
 	case err == nil:
@@ -159,7 +159,7 @@ func openPrepared(root *os.File, name, what string) (*os.File, error) {
 	case errors.Is(err, os.ErrNotExist):
 		return nil, fmt.Errorf("open %s: %w", what, err)
 	}
-	return nil, fmt.Errorf("open %s: %w; move it aside, then run mica-mesh setup", what, err)
+	return nil, fmt.Errorf("open %s: %w; move it aside, then run %s", what, err, CommandForModel(modelID))
 }
 func checkFileSize(ctx context.Context, file *os.File, size int64, executable bool) error {
 	if err := ctx.Err(); err != nil {

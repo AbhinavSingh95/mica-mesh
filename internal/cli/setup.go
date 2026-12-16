@@ -19,17 +19,16 @@ type deadlineInput interface{ SetReadDeadline(time.Time) error }
 
 func requireTerminal(stdin io.Reader) error {
 	terminal, ok := stdin.(terminalInput)
-	if !ok {
-		return errors.New("setup needs a terminal; use mica-mesh setup --yes for scripts")
+	if ok {
+		yes, err := terminal.IsTerminal()
+		if err != nil {
+			return fmt.Errorf("open consent input: %w. For scripts, add --yes", err)
+		}
+		if yes {
+			return nil
+		}
 	}
-	yes, err := terminal.IsTerminal()
-	if err != nil {
-		return fmt.Errorf("open consent input: %w; use mica-mesh setup --yes for scripts", err)
-	}
-	if !yes {
-		return errors.New("setup needs a terminal; use mica-mesh setup --yes for scripts")
-	}
-	return nil
+	return errors.New("setup needs a terminal. For scripts, add --yes")
 }
 
 func runSetup(ctx context.Context, model string, yes bool, stdin io.Reader, stderr io.Writer) error {
@@ -71,7 +70,7 @@ func prepareSetup(ctx context.Context, yes bool, stdin io.Reader, stderr io.Writ
 			return err
 		}
 		if err := readConsent(ctx, stdin); err != nil {
-			return err
+			return fmt.Errorf("%w. When ready, run %s", err, setup.CommandForModel(model.ID))
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -96,7 +95,7 @@ func prepareSetup(ctx context.Context, yes bool, stdin io.Reader, stderr io.Writ
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("prepare files: %w; resolve this issue, then run mica-mesh setup again", err)
+		return fmt.Errorf("prepare files: %w. Retry with %s", err, setup.CommandForModel(model.ID))
 	}
 	_, err = fmt.Fprintln(stderr, "Files prepared. The Agent verifies runtime readiness when it starts.")
 	return err
@@ -126,11 +125,11 @@ func readConsent(ctx context.Context, stdin io.Reader) (err error) {
 		return err
 	}
 	if readErr != nil || len(line) > 128 {
-		return errors.New("setup consent ended without a complete answer; run mica-mesh setup again")
+		return errors.New("setup consent ended without a complete answer")
 	}
 	answer := strings.TrimSpace(line)
 	if !strings.EqualFold(answer, "y") && !strings.EqualFold(answer, "yes") {
-		return errors.New("setup declined; run mica-mesh setup when ready")
+		return errors.New("setup declined")
 	}
 	return nil
 }

@@ -265,13 +265,14 @@ Y prepares the model. S starts serving.
 With a remote Controller, press A for API details.
 In the workspace, M changes the model. /setup prepares it. /stop keeps it.
 Use /status to see the model ID and recent request activity.
-/profile saves optional hardware information.
+At model selection, P or /profile saves a local profile to estimate memory fit.
 --plain serves prepared files in the foreground. It never downloads.
 `,
-	"setup": `Usage: mica-mesh setup [--yes]
+	"setup": `Usage: mica-mesh setup [--model ID] [--yes]
 
-Prepare the pinned model in your managed data folder. Setup reuses a
-verified file and downloads only a missing or different file.
+Prepare one release model in your managed data folder. Setup reuses a
+verified file and downloads only a missing file.
+Use the same --model ID when starting the Agent.
 `,
 	"doctor": `Usage: mica-mesh doctor [--role agent|controller|client] [--probe] [options]
 
@@ -324,6 +325,12 @@ func commandHelp(name string) string {
 	for _, o := range options {
 		if slices.Contains(strings.Fields(o.commands), name) {
 			text += fmt.Sprintf("  %-30s  %s\n", o.flag, o.text)
+		}
+	}
+	if name == "setup" || name == "agent" {
+		text += "\nRelease models (first is the default):\n"
+		for _, model := range config.ReleaseModels() {
+			text += fmt.Sprintf("  %-32s  %s · %s · %d tokens\n", model.ID, model.Purpose, setup.FormatModelSize(model.Size), model.ContextTokens)
 		}
 	}
 	text += "\nExamples:\n"
