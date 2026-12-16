@@ -98,7 +98,9 @@ Use `mica-mesh setup --help` to see the models in your installed version. The Co
 
 Each model uses Q4_K_M weights. The [context budget](api.md#context-budget) includes the formatted input and the requested output. The input byte limit and output limit still apply.
 
-At **Choose a model**, highlight a model to preview it. Press **P** to save a hardware profile on this Mac and see the estimate. Use `/profile` for details. You can skip this step. Without a usable profile the Agent shows **Fit unknown**.
+**Choose a model** and `/model` show **Downloaded** for a local file of the expected size. The Agent checks its contents before serving. **Download** (↓ in compact views) shows the size of a missing file. If you see **Check file**, select that model and use `/setup` for details.
+
+Highlight a model to preview it. Press **P** to save a hardware profile on this Mac and see the estimate. Use `/profile` for details. You can skip this step. Without a usable profile the Agent shows **Fit unknown**.
 
 The estimate compares the download size with total unified memory in the saved profile. If the file takes more than half, the Agent warns that memory may be tight. Try a smaller model or close other apps. A likely fit is an estimate. Only startup checks runtime readiness.
 

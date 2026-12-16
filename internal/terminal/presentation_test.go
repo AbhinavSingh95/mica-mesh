@@ -131,6 +131,32 @@ func TestRoleAndAgentActionsStayTogether(t *testing.T) {
 	}
 }
 
+func TestModelPickerShowsFileState(t *testing.T) {
+	models := config.ReleaseModels()
+	for _, guided := range []bool{true, false} {
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker, GuidedSetup: guided})
+		m.state.modelFiles = map[string]bool{models[0].ID: true, models[1].ID: false}
+		if !guided {
+			m.activateCommand("model")
+		}
+		for _, width := range []int{40, 80} {
+			m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+			text := ansi.Strip(m.View().Content)
+			download := "Download 1.12 GB"
+			if width == 40 {
+				download = "↓ 1.12 GB"
+			}
+			for i, want := range []string{"Downloaded", download, "Check file"} {
+				_, row, ok := strings.Cut(text, models[i].Name)
+				row, _, _ = strings.Cut(row, "\n")
+				if !ok || !strings.Contains(row, want) {
+					t.Errorf("missing %q for %s:\n%s", want, models[i].Name, text)
+				}
+			}
+		}
+	}
+}
+
 func TestModelPreviewUsesOnlySavedInventory(t *testing.T) {
 	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker, GuidedSetup: true})
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})

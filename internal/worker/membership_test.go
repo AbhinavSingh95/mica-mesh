@@ -472,12 +472,13 @@ func TestMembershipProblemNamesCauseAndRecovery(t *testing.T) {
 		{"192.0.2.1:50051", status.Error(codes.Unavailable, "down"), "Cannot reach the Controller at 192.0.2.1:50051. Check that it runs at this address. On macOS, also allow Local Network access"},
 		{"192.0.2.1:50051", status.Error(codes.DeadlineExceeded, "slow"), "Local Network access"},
 		{"192.0.2.1:50051", status.Error(codes.FailedPrecondition, "Install matching releases."), "The Controller rejected this Agent: Install matching releases."},
+		{"127.0.0.1:50051", protocol.ErrUnlistedModel, "choose another model"},
 	} {
-		if got := membershipProblem(c.target, c.err); c.want == "" && got != "" || !strings.Contains(got, c.want) {
+		if got := membershipProblem(c.target, "", c.err); c.want == "" && got != "" || !strings.Contains(got, c.want) {
 			t.Errorf("membershipProblem(%q, %v)=%q", c.target, c.err, got)
 		}
 	}
-	if got := membershipProblem("127.0.0.1:50051", status.Error(codes.Unavailable, "down")); strings.Contains(got, "Local Network") {
+	if got := membershipProblem("127.0.0.1:50051", "", status.Error(codes.Unavailable, "down")); strings.Contains(got, "Local Network") {
 		t.Errorf("loopback problem names Local Network: %q", got)
 	}
 }

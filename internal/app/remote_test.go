@@ -497,6 +497,18 @@ func TestRemoteModelChangeRequiresVerifiedRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		unknown := next
+		unknown.ID = "future-model"
+		rejected := m.startAgent(mac, unknown, fakeruntime.New())
+		waitAgent(t, rejected, func(s AgentStatus) bool {
+			return strings.Contains(s.Membership.Problem, "does not support this model")
+		})
+		checkModel(original.ID, 200)
+		checkModel(unknown.ID, 404)
+		if err := rejected.Close(); err != nil {
+			t.Fatal(err)
+		}
+
 		rt := fakeruntime.New()
 		rt.StartError = mesh.ErrInvalidInput
 		failed := m.startAgent(mac, next, rt)

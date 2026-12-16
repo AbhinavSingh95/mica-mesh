@@ -184,6 +184,7 @@ type operationResult struct {
 	options      Options
 	needsConsent bool
 	localModel   bool
+	modelFiles   map[string]bool
 	process      *roleHandle
 	interfaces   []discovery.InterfaceAddress
 	diagnosis    string
@@ -390,6 +391,9 @@ func (s *session) beginRole(parent context.Context, role config.Role) {
 		go func() {
 			p, path, err := e.loadProfile(ctx, o)
 			r := operationResult{kind: idle, profile: p, profilePath: path, err: err}
+			if !o.Assets.ModelPath {
+				r.modelFiles = o.Layout.ModelFiles(ctx)
+			}
 			if o.Network == app.Remote {
 				r.enrolment = checkEnrolment(o.RemoteDir)
 			}
@@ -502,6 +506,9 @@ func invitationPath(input string) string {
 }
 
 func (s *session) completeOperation(r operationResult) {
+	if r.modelFiles != nil {
+		s.state.modelFiles = r.modelFiles
+	}
 	if r.kind == enrolling || r.kind == checkingRemote {
 		s.state.phase = idle
 		if r.err != nil {
@@ -690,7 +697,7 @@ func (s *session) beginAgentOperation(kind actionKind) {
 			r := operationResult{kind: checking}
 			r.options, r.needsConsent, r.err = e.check(ctx, o)
 			if review && r.err == nil && r.needsConsent {
-				r.localModel, r.err = r.options.Layout.HasModelFile()
+				r.localModel, r.err = r.options.Layout.HasModelFile(ctx)
 			}
 			out <- r
 		}()
@@ -795,7 +802,7 @@ func (s *session) prepare() {
 			return nil
 		})
 		o.Config = cfg
-		out <- operationResult{kind: preparing, options: o, err: err}
+		out <- operationResult{kind: preparing, options: o, modelFiles: o.Layout.ModelFiles(ctx), err: err}
 	}()
 	s.publish()
 }

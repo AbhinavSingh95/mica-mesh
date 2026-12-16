@@ -15,6 +15,10 @@ import (
 // registration. Major 3 replaced the single prompt with an ordered message list.
 const Major uint32 = 3
 
+// ErrUnlistedModel preserves the registration status sent by older Controllers.
+// Agents can match it with errors.Is after a gRPC round trip.
+var ErrUnlistedModel = status.Error(codes.FailedPrecondition, "model is outside the release list")
+
 var roles = map[meshv1.ChatRole]runtime.Role{
 	meshv1.ChatRole_CHAT_ROLE_SYSTEM:    runtime.RoleSystem,
 	meshv1.ChatRole_CHAT_ROLE_USER:      runtime.RoleUser,

@@ -45,7 +45,7 @@ func (s *Service) RunRemote(ctx context.Context, address string, identity *tls.C
 		if ctx.Err() != nil {
 			break
 		}
-		if next := remoteProblem(status.Code(err), problem); next != problem {
+		if next := remoteProblem(err, s.cfg.Model.ID, problem); next != problem {
 			problem = next
 			slog.Warn("remote Agent disconnected", "controller", address, "reason", problem)
 			observe(MembershipStatus{ControllerAddress: address, Problem: problem})
@@ -60,8 +60,11 @@ func (s *Service) RunRemote(ctx context.Context, address string, identity *tls.C
 
 // After revocation, later TLS handshakes can fail before gRPC gets another
 // status. Preserve the Controller's refusal until a session succeeds.
-func remoteProblem(code codes.Code, previous string) string {
-	switch code {
+func remoteProblem(err error, modelID, previous string) string {
+	if errors.Is(err, protocol.ErrUnlistedModel) {
+		return unsupportedModelProblem(modelID)
+	}
+	switch status.Code(err) {
 	case codes.PermissionDenied, codes.Unauthenticated:
 		return "The Controller refused this Agent. Check enrolment with the owner. Use /stop, then /enrol with a new invitation."
 	case codes.InvalidArgument, codes.FailedPrecondition, codes.Unimplemented:

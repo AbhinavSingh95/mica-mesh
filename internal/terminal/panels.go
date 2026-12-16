@@ -438,9 +438,16 @@ func (m *screen) modelFit(model config.ReleaseModel) string {
 
 func (m *screen) modelChoices() string {
 	models := config.ReleaseModels()
+	width := 0
+	for _, entry := range models {
+		width = max(width, lipgloss.Width(entry.Name))
+	}
+	if m.panelKind == modelPanel {
+		width += 5 // Number and current model marker.
+	}
 	var out string
 	for i, entry := range models {
-		label := entry.Name + " · " + setup.FormatModelSize(entry.Size)
+		label := entry.Name
 		detail := fmt.Sprintf("%s · %d tokens", entry.Purpose, entry.ContextTokens)
 		if m.panelKind == modelPanel {
 			label = fmt.Sprintf("%d  %s", i+1, label)
@@ -449,6 +456,7 @@ func (m *screen) modelChoices() string {
 				label += " ✓"
 			}
 		}
+		label = fmt.Sprintf("%-*s  %s", width, label, m.modelFileLabel(entry))
 		out += m.choice(label, detail, "", i == m.modelIndex)
 	}
 	model := models[m.modelIndex]
@@ -458,6 +466,22 @@ func (m *screen) modelChoices() string {
 		out += "\n"
 	}
 	return out + "\n" + m.styles.muted.Render(m.modelFit(model))
+}
+
+func (m *screen) modelFileLabel(model config.ReleaseModel) string {
+	local, known := m.state.modelFiles[model.ID]
+	switch {
+	case m.state.modelFiles == nil:
+		return setup.FormatModelSize(model.Size)
+	case !known:
+		return "Check file"
+	case local:
+		return "Downloaded"
+	case !m.roomy():
+		return "↓ " + setup.FormatModelSize(model.Size)
+	default:
+		return "Download " + setup.FormatModelSize(model.Size)
+	}
 }
 
 func (m *screen) modelView() string {

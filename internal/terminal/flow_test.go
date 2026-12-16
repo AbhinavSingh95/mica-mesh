@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -313,24 +314,38 @@ func TestLocalDiagnosisAcceptsEphemeralListeners(t *testing.T) {
 	}
 }
 func TestAgentConsentPrecedesEffects(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout := setup.Layout{DataRoot: filepath.Join(root, "managed")}
+	model := setup.ModelDownload(layout)
 	e := testEffects()
 	e.check = func(ctx context.Context, o Options) (Options, bool, error) { return o, true, nil }
-	var prepares atomic.Int32
 	e.prepare = func(ctx context.Context, o Options, p func(setup.Progress) error) (config.Config, error) {
-		prepares.Add(1)
-		return o.Config, nil
+		if err := os.MkdirAll(filepath.Dir(model.Path), 0700); err != nil {
+			return o.Config, err
+		}
+		file, err := os.OpenFile(model.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return o.Config, err
+		}
+		return o.Config, errors.Join(file.Truncate(model.SizeBytes), file.Close())
 	}
-	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}, e)
-	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local, Layout: layout}, e)
+	before := h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	if local, known := before.modelFiles[model.ID]; !known || local {
+		t.Fatal("picker did not show the missing download")
+	}
 	h.act(action{kind: prepareModel})
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == awaitingConsent })
-	if prepares.Load() != 0 {
-		t.Fatal("setup started without consent")
+	if _, err := os.Stat(layout.DataRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no managed directory before consent, got %v", err)
 	}
 	h.act(action{kind: consent})
-	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && s.modelPrepared })
-	if prepares.Load() != 1 {
-		t.Fatal("consent did not prepare")
+	after := h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && s.modelPrepared })
+	if !after.modelFiles[model.ID] || before.modelFiles[model.ID] {
+		t.Fatal("setup did not publish a new snapshot with the downloaded file")
 	}
 }
 func TestSetupFailureKeepsRecoveryAction(t *testing.T) {

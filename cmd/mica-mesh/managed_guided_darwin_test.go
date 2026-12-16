@@ -145,6 +145,8 @@ func TestAgentReviewDistinguishesPreparedAndUnverifiedCopies(t *testing.T) {
 	openReview := func() *terminalChild {
 		p := startTerminal(t, binary, []string{"agent"}, env)
 		p.await("Choose a model")
+		p.await("Downloaded")
+		p.await("Download 1.12 GB")
 		p.send("\r")
 		p.await("Where is the Controller?")
 		p.send("\r")

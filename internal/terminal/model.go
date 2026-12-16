@@ -131,6 +131,7 @@ type sessionSnapshot struct {
 	profilePath, profileNotice string
 	operationBusy              bool
 	localModel                 bool
+	modelFiles                 map[string]bool
 	modelPrepared              bool
 	manualModel                bool
 	submissions                uint64

@@ -210,13 +210,15 @@ Wait, then send a new request. Add Agents to serve more requests at the same tim
 
 ## Version and protocol mismatch
 
-The Controller and all Agents must run the same release. Signs of a mismatch:
+If the Agent says `This Controller does not support Qwen2.5 Coder 7B`, the Controller's release does not list that model. Update the Controller or use `/stop`, then `/model` to choose a model both releases support. You can keep your enrolment.
+
+Check for a protocol mismatch if you see any of these signs.
 
 - The Agent shows `The Controller rejected this Agent: Agent uses protocol major N. Controller requires M. Install matching releases.`
 - Discovery finds no Controller, although a Controller runs on the LAN.
 - `/agents` shows `Agent does not support dispatch. Use matching releases on Controller and Agent.` or `Agent health check returned an invalid report. Check that both Macs use matching releases.`
 
-Run `mica-mesh version` on each Mac. Install the same release on all Macs, then restart both roles.
+Run `mica-mesh version` on each device. Install the same release on all devices, then restart both roles.
 
 ## Runtime problems
 
