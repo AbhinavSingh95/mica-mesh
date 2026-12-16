@@ -61,7 +61,7 @@ func (m *screen) View() tea.View {
 	case m.panelKind == modelPanel:
 		controls := m.panelControls()
 		if m.canSelectModel() {
-			controls = "↑/↓ Select · Enter Choose · P Save profile · Esc Back · PgUp/PgDn Details"
+			controls = "↑/↓ Select · Enter Choose · " + m.profileShortcut() + " · Esc Back · PgUp/PgDn Details"
 		}
 		body = m.panel(m.modelView(), controls, budget)
 	case m.panelKind == apiPanel:
@@ -253,10 +253,13 @@ func (m *screen) setupChoices(budget int) string {
 		}
 		controls = "↑/↓ Select · Enter " + action + " · Esc Back · F1 Help"
 	} else if m.state.step == modelStep {
-		text = m.heading("Choose a model", "1 of 3") + m.modelChoices()
-		controls = "↑/↓ Select · Enter Continue · P Save profile · Esc Back"
+		step := "1 of 3"
+		if !m.roomy() && m.state.profileNotice != "" && m.state.profile.Hardware != nil {
+			step = m.state.profileNotice
+		}
+		text = m.heading("Choose a model", step) + m.modelChoices()
+		controls = "↑/↓ Select · Enter Continue · " + m.profileShortcut() + " · Esc Back"
 		if m.roomy() {
-			text += "\n" + m.styles.muted.Render("Downloads need your approval.")
 			controls += " · F1 Help"
 		}
 		if m.state.phase == profiling {
@@ -350,6 +353,8 @@ func (m *screen) phaseLabel() string {
 		return "Checking credential"
 	case profiling:
 		return "Profiling"
+	case probing:
+		return "Testing startup"
 	case checking:
 		return "Checking"
 	case preparing:
@@ -659,7 +664,7 @@ func (m *screen) agentStatusView() string {
 // The card shows a runtime from /start until it stops.
 func (m *screen) agentStopped() bool {
 	switch m.state.phase {
-	case idle, enrolling, checkingRemote, profiling, checking, preparing, awaitingConsent, failed:
+	case idle, enrolling, checkingRemote, profiling, probing, checking, preparing, awaitingConsent, failed:
 		return true
 	}
 	return false
@@ -673,6 +678,11 @@ func (m *screen) agentView(budget int) string {
 }
 
 func (m *screen) workspaceView(budget int) string {
+	if m.state.phase == probing {
+		text := m.heading("Testing startup", cleanText(modelName(m.state.cfg.Model)))
+		text += "\n\n" + m.activity() + " Warming up the model…\nThe runtime will stop after the test."
+		return m.homeMenu(text, "Ctrl-C Cancel", budget)
+	}
 	if m.state.phase == idle && !m.state.operationBusy {
 		return m.idleWorkspace(budget)
 	}
@@ -848,15 +858,21 @@ func (m *screen) idleWorkspace(budget int) string {
 		out += gap + primary.Render(" [Enter] Join a Controller ")
 		out += "\n" + cleanText(m.state.enrolment.problem)
 	case m.state.modelPrepared && m.state.step == reviewStep:
-		footer = primary.Render(" S Start serving ") + " · Esc Back · / Commands"
+		footer = primary.Render(" S Start serving ") + " · V Test startup · Esc Back · / Commands"
 	case m.state.modelPrepared:
-		out += gap + primary.Render(" [S] Start serving ")
+		out += gap + primary.Render(" [S] Start serving ") + "  " + m.shortcut("V", "Test startup")
 	default:
 		out += gap + primary.Render(" [Enter] Prepare files ")
 		if m.roomy() {
 			out += "  " + m.styles.muted.Render("Downloads need your approval.")
 		}
 		footer = "[S] Start with prepared files · " + footer
+	}
+	if m.state.startupVerified {
+		out += "\n" + m.styles.ready.Render("✓ Startup verified this session")
+	}
+	if warning := m.pressureWarning(); warning != "" {
+		out += "\n" + warning
 	}
 	if m.state.notice != "" {
 		out += "\n" + cleanText(m.state.notice)

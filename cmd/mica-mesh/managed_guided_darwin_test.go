@@ -300,7 +300,7 @@ func TestStockGuidedAgentSavedProfileAcrossStoppedSessions(t *testing.T) {
 		t.Fatal("prepared Agent launched runtime on entry")
 	}
 	first.send("/profile\r")
-	first.await("Hardware profile saved.")
+	first.await("Profile saved.")
 	root := filepath.Join(home, "Library", "Application Support", "Mica Mesh")
 	path := filepath.Join(root, setup.HardwareProfileFilename)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

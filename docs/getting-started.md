@@ -104,10 +104,11 @@ Each prompt is a new, independent request. The Controller does not send earlier 
 You can also start with the Agent:
 
 1. Run `mica-mesh`, select **Agent**, and press **Enter**.
-2. At **Choose a model**, highlight a model with **Up** or **Down**. Qwen2.5 0.5B is the smallest download. For a memory estimate, press **P** to save a hardware profile. Press **Enter** to choose.
+2. At **Choose a model**, highlight a model with **Up** or **Down**. Qwen2.5 0.5B is the smallest download. Press **P** for an optional [memory estimate](cli.md#release-models) for each model. Press **Enter** to choose.
 3. At **Where is the Controller?**, choose **This device only**. Press **Esc** to go back if you want to change your model.
-4. At **Review setup**, check the model and connection. If you see **Prepare model**, press **D** for file details, **Esc** to return and **Y** to approve. Press **S** to start serving.
-5. In a second terminal, run `mica-mesh controller --local`. The Controller detects the Agent's model.
+4. At **Review setup**, check the model and connection. If you see **Prepare model**, press **D** for file details, **Esc** to return and **Y** to approve.
+5. To test the model first, press **V**. The runtime warms up and stops on this Mac. Press **S** to start serving.
+6. In a second terminal, run `mica-mesh controller --local`. The Controller detects the Agent's model.
 
 ### Try the application API
 

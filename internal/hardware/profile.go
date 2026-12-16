@@ -13,6 +13,16 @@ import (
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 )
 
+// Pressure is a point-in-time observation. Never save it as a hardware capability.
+type Pressure uint8
+
+const (
+	PressureUnknown Pressure = iota
+	PressureNormal
+	PressureWarning
+	PressureCritical
+)
+
 // Profile always returns a nonnil snapshot. Optional unavailable fields are
 // absent. Native metadata has one total bound; no GPU profiler runs at startup.
 func Profile(ctx context.Context) *meshv1.HardwareInfo {

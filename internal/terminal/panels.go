@@ -75,7 +75,7 @@ func (m *screen) helpView() string {
 		if m.state.choosingSetup() {
 			text += "Choose the model to run on this Mac. Match the model your app requests.\n" +
 				"At model selection, P saves a local hardware profile. This is optional.\n" +
-				"Fit compares model size with total memory. Other apps and the runtime also need memory.\n" +
+				"Memory estimates include runtime buffers and context. ! marks models with limited memory.\n" +
 				"Choose where the Controller runs. It sends requests to this Agent.\n" +
 				"This device only uses a second terminal. LAN requires a trusted network.\n" +
 				"Remote uses a saved credential or an invitation file from the owner.\n" +
@@ -88,7 +88,7 @@ func (m *screen) helpView() string {
 		if m.state.phase == awaitingConsent && m.state.step == reviewStep {
 			text += "Press D for the size, source and destination. Esc closes the details.\nY prepares the model. Esc goes back to the connection choice.\n"
 		} else if !m.state.choosingSetup() {
-			text += "Press M to inspect the model. Use /setup to prepare the files.\nPress S to start serving. /stop keeps your files.\n/profile saves optional hardware information.\n"
+			text += "Press M to inspect the model. Use /setup to prepare the files.\nAfter setup, V tests startup and stops. S starts serving. /stop keeps your files.\n/profile saves optional hardware information.\n"
 		}
 	}
 	text += "\n" + m.section("Commands")
@@ -360,6 +360,8 @@ func (m *screen) profileView() string {
 	out := m.section("Hardware profile")
 	if m.state.phase == profiling {
 		out += "\n" + m.activity() + " Collecting and saving hardware information…"
+	} else if m.state.profileNotice != "" {
+		out += "\n" + cleanText(m.state.profileNotice)
 	}
 	p := m.state.profile
 	if p.Hardware == nil {
@@ -387,10 +389,12 @@ func (m *screen) profileView() string {
 			}
 		}
 		out += "\n\n" + m.detailGroup("This Mac", [][2]string{{"Host", h.Hostname}, {"Architecture", h.Architecture}, {"OS", p.OS}, {"CPU", cpu}, {"CPU cores", cores}, {"RAM", ram}, {"GPU", gpu}, {"Unified memory", memory}})
+		budget := unknown
+		if p.MetalBudgetBytes > 0 {
+			budget = fmt.Sprintf("%.1f GiB (shared)", float64(p.MetalBudgetBytes)/(1<<30))
+		}
+		out += "\n\n" + m.detailGroup("Memory", [][2]string{{"Metal budget", budget}, {"Pressure", m.pressureLabel()}})
 		out += "\n\n" + m.detailGroup("Saved record", [][2]string{{"Captured", p.CapturedAt.Local().Format("02 Jan 2006 15:04:05 MST")}, {"File", m.state.profilePath}})
-	}
-	if m.state.profileNotice != "" {
-		out += "\n\n" + cleanText(m.state.profileNotice)
 	}
 	if m.state.notice != "" {
 		out += "\n\n" + cleanText(m.state.notice)
@@ -401,39 +405,9 @@ func (m *screen) profileView() string {
 	} else if m.state.step == modelStep {
 		out += "\nPress Esc to return to model selection."
 	} else {
-		out += "\nNext: /setup prepares model files; /start uses prepared files."
+		out += "\nUse /setup to prepare files or /start to serve."
 	}
 	return out
-}
-
-// A saved profile reports total memory, not current pressure. Leave at least
-// half for the runtime, macOS and apps before suggesting a likely fit.
-func (m *screen) modelFit(model config.ReleaseModel) string {
-	if m.state.phase == profiling {
-		return m.activity() + " Saving hardware profile…"
-	}
-	h := m.state.profile.Hardware
-	if h == nil {
-		if m.roomy() {
-			return "Fit unknown · Save a profile to check this Mac."
-		}
-		return "Fit unknown"
-	}
-	if h.Architecture != "arm64" {
-		return "Needs Apple silicon"
-	}
-	ram := h.GetRamBytes()
-	if ram == 0 || !h.GetUnifiedMemory() {
-		return "Fit unknown · No memory data"
-	}
-	fit := "Likely fit"
-	switch {
-	case uint64(model.Size) >= ram:
-		fit = "File exceeds RAM"
-	case uint64(model.Size) > ram/2:
-		fit = "Memory may be tight"
-	}
-	return fmt.Sprintf("%s · %d GiB RAM", fit, ram>>30)
 }
 
 func (m *screen) modelChoices() string {
@@ -445,10 +419,20 @@ func (m *screen) modelChoices() string {
 	if m.panelKind == modelPanel {
 		width += 5 // Number and current model marker.
 	}
-	var out string
+	out := m.profileSummary()
+	allLikely := true
+	var selected modelFit
 	for i, entry := range models {
+		fit := estimateFit(m.state.profile, entry.Memory)
+		if i == m.modelIndex {
+			selected = fit
+		}
+		allLikely = allLikely && fit == fitLikely
 		label := entry.Name
 		detail := fmt.Sprintf("%s · %d tokens", entry.Purpose, entry.ContextTokens)
+		if m.state.profile.Hardware != nil && entry.Memory.WorkingSetMiB > 0 {
+			detail += fmt.Sprintf(" · ~%.1f GiB RAM", float64(entry.Memory.WorkingSetMiB)/1024)
+		}
 		if m.panelKind == modelPanel {
 			label = fmt.Sprintf("%d  %s", i+1, label)
 			detail = entry.ID
@@ -456,7 +440,15 @@ func (m *screen) modelChoices() string {
 				label += " ✓"
 			}
 		}
-		label = fmt.Sprintf("%-*s  %s", width, label, m.modelFileLabel(entry))
+		gap := "  "
+		warn := fit == fitTight || fit == fitUnlikely
+		if warn && !m.roomy() {
+			gap = " ! "
+		}
+		label = fmt.Sprintf("%-*s%s%s", width, label, gap, m.modelFileLabel(entry))
+		if warn && m.roomy() {
+			label += "  ! Memory"
+		}
 		out += m.choice(label, detail, "", i == m.modelIndex)
 	}
 	model := models[m.modelIndex]
@@ -465,7 +457,7 @@ func (m *screen) modelChoices() string {
 	} else {
 		out += "\n"
 	}
-	return out + "\n" + m.styles.muted.Render(m.modelFit(model))
+	return out + "\n" + m.fitSummary(model, selected, allLikely)
 }
 
 func (m *screen) modelFileLabel(model config.ReleaseModel) string {
@@ -502,8 +494,22 @@ func (m *screen) modelView() string {
 			out += "\n" + m.styles.failure.Render(cleanText(m.state.notice))
 		}
 		out += "\n" + m.styles.muted.Render("✓ Current model · Choose one, then use /setup.")
+		preview := config.ReleaseModels()[m.modelIndex]
+		details := [][2]string{
+			{"Model", preview.Name},
+			{"File size", setup.FormatModelSize(preview.Size)},
+			{"Context cache", fmt.Sprintf("%d MiB", preview.Memory.KVCacheMiB)},
+			{"Estimated RAM", fmt.Sprintf("%.1f GiB including cache", float64(preview.Memory.WorkingSetMiB)/1024)},
+		}
+		if budget := m.state.profile.MetalBudgetBytes; budget > 0 {
+			details = append(details, [2]string{"Metal", fmt.Sprintf("%.1f of %.1f GiB (shared)", float64(preview.Memory.MetalMiB)/1024, float64(budget)/(1<<30))})
+		}
+		out += "\n\n" + m.detailGroup("Highlighted model", details)
 	}
 	out += "\n\n" + m.detailGroup("Current model", [][2]string{{"Model ID", m.state.cfg.Model}, {"Files", state}, {"Context tokens", fmt.Sprint(m.state.cfg.ModelDescriptor.ContextTokens)}})
+	if m.state.startupVerified {
+		out += "\n" + m.styles.ready.Render("✓ Startup verified this session")
+	}
 	if m.state.cfg.ModelPath != "" {
 		out += "\n\n" + m.detailGroup("Local files", [][2]string{{"Model path", m.state.cfg.ModelPath}, {"Runtime", m.state.cfg.RuntimeBinary}})
 	}

@@ -35,6 +35,7 @@ func TestHardwareProfileRoundTrip(t *testing.T) {
 				want.Hardware.Gpu = &gpu
 				want.Hardware.GpuMemoryBytes = &ram
 				want.Hardware.UnifiedMemory = &unified
+				want.MetalBudgetBytes = 3840 << 20
 			}
 			if err := SaveHardwareProfile(context.Background(), root, want); err != nil {
 				t.Fatal(err)

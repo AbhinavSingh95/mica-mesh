@@ -13,6 +13,7 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
+	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 )
@@ -31,6 +32,7 @@ const (
 	failed
 	idle
 	profiling
+	probing
 	checkingRemote
 	enrolling
 )
@@ -77,6 +79,7 @@ const (
 	toggleActivity
 	submit
 	profileMachine
+	testStartup
 	prepareModel
 	startAgent
 	stopAgent
@@ -128,6 +131,9 @@ type sessionSnapshot struct {
 	download                   setup.Download
 	request                    requestView
 	profile                    setup.HardwareProfile
+	pressure                   hardware.Pressure
+	pressureAt                 time.Time
+	startupVerified            bool
 	profilePath, profileNotice string
 	operationBusy              bool
 	localModel                 bool
@@ -200,7 +206,7 @@ type motionMsg time.Time
 // moving reports whether the view shows progress that animates.
 func (m *screen) moving() bool {
 	switch m.state.phase {
-	case checking, profiling, preparing, starting, stopping:
+	case checking, profiling, probing, preparing, starting, stopping:
 		return true
 	}
 	if m.requestBusy() || m.state.operationBusy {
@@ -656,6 +662,8 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.activateCommand("enrol")
 			case key == "enter" && !m.state.modelPrepared:
 				m.activateCommand("setup")
+			case (key == "v" || key == "V") && m.state.modelPrepared:
+				m.send(action{kind: testStartup})
 			case key == "s" || key == "S":
 				m.activateCommand("start")
 			}

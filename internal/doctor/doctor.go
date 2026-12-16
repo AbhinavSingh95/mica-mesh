@@ -41,7 +41,7 @@ const (
 type Options struct {
 	Mode         Mode
 	Local        bool // Validate loopback-only settings, including ephemeral listeners.
-	OutboundOnly bool // An enrolled remote Agent has no inbound listener.
+	OutboundOnly bool // Remote Agents and local startup tests need no Agent listener.
 }
 
 // CheckState distinguishes failure from an omitted or unavailable observation.
@@ -61,7 +61,11 @@ type Check struct {
 }
 
 // Report contains local observations; port results hold only at check time.
-type Report struct{ Checks []Check }
+type Report struct {
+	Checks []Check
+	// StartupVerified requires a successful warm-up and clean shutdown.
+	StartupVerified bool
+}
 
 // Run never repairs files or makes outbound connections. Probe explicitly owns
 // one runtime start/warm-up/stop. Failed checks belong in the report; errors mean
@@ -203,7 +207,7 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		if err := ctx.Err(); err != nil {
 			return report, errors.Join(err, stopErr)
 		}
-		record("runtime probe", "Runtime became ready and stopped.", "Check the runtime and model paths and --runtime-port; then run doctor --probe again.", errors.Join(startErr, stopErr))
+		report.StartupVerified = record("runtime probe", "Runtime became ready and stopped.", "Check the runtime and model paths and --runtime-port; then run doctor --probe again.", errors.Join(startErr, stopErr))
 	} else {
 		report.Checks = append(report.Checks, Check{Name: "runtime probe", State: NotChecked, Detail: "Use doctor --probe after the required local checks pass."})
 	}

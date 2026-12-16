@@ -18,6 +18,7 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/doctor"
+	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
 	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
@@ -180,6 +181,7 @@ type operationResult struct {
 	kind         flow
 	enrolment    enrolment
 	profile      setup.HardwareProfile
+	pressure     hardware.Pressure
 	profilePath  string
 	options      Options
 	needsConsent bool
@@ -355,6 +357,9 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 			s.publish()
 		case <-ticks:
 			s.state.now = s.effects.now()
+			if s.state.profile.Hardware != nil && s.state.now.Sub(s.state.profile.CapturedAt) >= 3*time.Second {
+				s.state.profileNotice = ""
+			}
 			s.observeCleanup()
 			if !capacityFresh(s.state.statusAt, s.state.now) {
 				s.state.status = nil
@@ -506,6 +511,18 @@ func invitationPath(input string) string {
 }
 
 func (s *session) completeOperation(r operationResult) {
+	if r.kind == profiling || r.kind == checking || r.kind == probing || r.kind == preparing {
+		s.state.pressure, s.state.pressureAt = r.pressure, s.effects.now()
+	}
+	if r.kind == probing {
+		s.state.phase = idle
+		s.state.startupVerified = r.err == nil
+		if r.err != nil {
+			s.state.notice = "Startup test failed. " + cleanText(r.err.Error())
+		}
+		s.publish()
+		return
+	}
 	if r.modelFiles != nil {
 		s.state.modelFiles = r.modelFiles
 	}
@@ -549,7 +566,7 @@ func (s *session) completeOperation(r operationResult) {
 	}
 	if r.kind == profiling && r.err == nil {
 		s.state.profile, s.state.profilePath = r.profile, r.profilePath
-		s.state.profileNotice = "Hardware profile saved."
+		s.state.profileNotice = "Profile saved."
 		s.state.phase = idle
 		s.state.notice = ""
 		s.publish()
@@ -588,6 +605,15 @@ func (s *session) completeOperation(r operationResult) {
 			s.state.notice = "Model files need setup. Press Enter for /setup, then S for /start."
 		case s.operationAction == prepareModel:
 			s.modelPrepared()
+		case s.operationAction == testStartup:
+			s.state.modelPrepared = true
+			s.state.phase = probing
+			s.operation = make(chan operationResult, 1)
+			out, ctx, o, e := s.operation, s.roleCtx, s.options, s.effects
+			go func() {
+				err := e.testStartup(ctx, o)
+				out <- operationResult{kind: probing, pressure: e.pressure(), err: err}
+			}()
 		default:
 			s.state.modelPrepared = true
 			s.beginNetwork()
@@ -686,10 +712,11 @@ func (s *session) beginAgentOperation(kind actionKind) {
 		s.state.phase = profiling
 		go func() {
 			p, path, err := e.profile(ctx, o)
-			out <- operationResult{kind: profiling, profile: p, profilePath: path, err: err}
+			out <- operationResult{kind: profiling, profile: p, profilePath: path, pressure: e.pressure(), err: err}
 		}()
 	} else {
 		s.state.modelPrepared = false
+		s.state.startupVerified = false
 		s.state.phase = checking
 		review := s.state.step == reviewStep && kind == prepareModel
 		go func() {
@@ -699,6 +726,7 @@ func (s *session) beginAgentOperation(kind actionKind) {
 			if review && r.err == nil && r.needsConsent {
 				r.localModel, r.err = r.options.Layout.HasModelFile(ctx)
 			}
+			r.pressure = e.pressure()
 			out <- r
 		}()
 	}
@@ -802,7 +830,7 @@ func (s *session) prepare() {
 			return nil
 		})
 		o.Config = cfg
-		out <- operationResult{kind: preparing, options: o, modelFiles: o.Layout.ModelFiles(ctx), err: err}
+		out <- operationResult{kind: preparing, options: o, modelFiles: o.Layout.ModelFiles(ctx), pressure: s.effects.pressure(), err: err}
 	}()
 	s.publish()
 }
@@ -815,6 +843,8 @@ func (s *session) fail(err error) {
 		operation = "Hardware profile"
 	case prepareModel:
 		operation = "Model setup"
+	case testStartup:
+		operation = "Startup test"
 	case startAgent:
 		operation = "Agent start"
 		if s.state.role == config.RoleController {
@@ -843,7 +873,7 @@ func (s *session) handle(ctx context.Context, a action) error {
 	switch a.kind {
 	case consent, acceptNetwork, useLocalNetwork, chooseInterface:
 		blocked = s.operation != nil
-	case toggleMains, toggleActivity, selectModel, setConnection, backStep, enrolAgent, profileMachine, prepareModel, startAgent, changePort, changeAddress, retry:
+	case toggleMains, toggleActivity, selectModel, setConnection, backStep, enrolAgent, profileMachine, prepareModel, testStartup, startAgent, changePort, changeAddress, retry:
 		blocked = s.state.role == config.RoleWorker && (s.operation != nil || s.state.phase == awaitingConsent || s.state.phase == choosingNetwork)
 	}
 	if blocked {
@@ -904,6 +934,7 @@ func (s *session) handle(ctx context.Context, a action) error {
 			s.options.Config.Model, s.options.Config.ModelDescriptor = model.ID, model.Model
 			s.options.Config.ModelPath = ""
 			s.state.modelPrepared = false
+			s.state.startupVerified = false
 		}
 		s.state.notice = ""
 		if s.state.step == modelStep {
@@ -928,7 +959,10 @@ func (s *session) handle(ctx context.Context, a action) error {
 		if s.state.role == config.RoleWorker && s.process == nil {
 			s.checkRemote(a)
 		}
-	case profileMachine, prepareModel, startAgent:
+	case profileMachine, prepareModel, testStartup, startAgent:
+		if a.kind == testStartup && (!s.state.modelPrepared || s.state.phase != idle) {
+			return nil
+		}
 		if s.state.role != config.RoleWorker {
 			return nil
 		}
@@ -1076,6 +1110,7 @@ func (s *session) handle(ctx context.Context, a action) error {
 			return nil
 		}
 		s.options.Config.RuntimePort = port
+		s.state.startupVerified = false
 		s.state.cfg = s.options.Config
 		s.state.notice = "Runtime port updated. Use /start when ready."
 		s.publish()
@@ -1246,6 +1281,9 @@ func (s *session) startPoll() {
 }
 func (s *session) applyPoll(p pollResult) {
 	s.state.agent = p.agent
+	if p.agent.Report != nil {
+		s.state.startupVerified = p.agent.Report.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_READY
+	}
 	s.state.statusAt = p.started
 	s.state.status = p.status
 	s.state.statusError = p.err != nil

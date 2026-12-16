@@ -20,10 +20,11 @@ const HardwareProfileFilename = "hardware-profile.json"
 
 // HardwareProfile is a diagnostic snapshot, not a readiness or capacity check.
 type HardwareProfile struct {
-	Schema     int                  `json:"schema"`
-	CapturedAt time.Time            `json:"captured_at"`
-	OS         string               `json:"os"`
-	Hardware   *meshv1.HardwareInfo `json:"hardware"`
+	Schema           int                  `json:"schema"`
+	CapturedAt       time.Time            `json:"captured_at"`
+	OS               string               `json:"os"`
+	Hardware         *meshv1.HardwareInfo `json:"hardware"`
+	MetalBudgetBytes uint64               `json:"metal_budget_bytes,omitempty"`
 }
 
 const maxHardwareProfileBytes = 64 * 1024
@@ -50,7 +51,7 @@ func LoadHardwareProfile(ctx context.Context, dataRoot string) (profile Hardware
 	if len(data) > maxHardwareProfileBytes {
 		return HardwareProfile{}, errors.New("hardware profile exceeds 64 KiB")
 	}
-	fields := map[string]bool{"schema": true, "captured_at": true, "os": true, "hardware": true, "hostname": true, "architecture": true, "cpu": true, "cpu_cores": true, "ram_bytes": true, "gpu": true, "gpu_memory_bytes": true, "unified_memory": true}
+	fields := map[string]bool{"schema": true, "captured_at": true, "os": true, "hardware": true, "metal_budget_bytes": true, "hostname": true, "architecture": true, "cpu": true, "cpu_cores": true, "ram_bytes": true, "gpu": true, "gpu_memory_bytes": true, "unified_memory": true}
 	if err := strictJSONFields(data, fields); err != nil {
 		return HardwareProfile{}, fmt.Errorf("invalid hardware profile: %w", err)
 	}

@@ -2,10 +2,26 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "hardware",
-    srcs = ["profile.go"],
+    srcs = [
+        "memory_darwin_arm64.go",
+        "memory_darwin_arm64.m",
+        "memory_other.go",
+        "profile.go",
+    ],
+    cgo = True,
+    clinkopts = select({
+        "@rules_go//go/platform:darwin_arm64": [
+            "-framework Foundation",
+            "-framework Metal",
+        ],
+        "//conditions:default": [],
+    }),
     importpath = "github.com/AbhinavSingh95/mica-mesh/internal/hardware",
     visibility = ["//:__subpackages__"],
-    deps = ["//protocol/mesh/v1:mesh"],
+    deps = [
+        "//protocol/mesh/v1:mesh",
+        "@org_golang_x_sys//unix",
+    ],
 )
 
 go_test(

@@ -177,10 +177,13 @@ func TestModelPreviewUsesOnlySavedInventory(t *testing.T) {
 	}
 	check("Fit unknown")
 	ram, unified := uint64(8<<30), true
+	m.state.profile.OS = "darwin"
+	m.state.profile.MetalBudgetBytes = 5 << 30
 	m.state.profile.Hardware = &meshv1.HardwareInfo{Architecture: "arm64", RamBytes: &ram, UnifiedMemory: &unified}
 	check("Memory may be tight")
 	ram = 24 << 30
-	check("Likely fit")
+	m.state.profile.MetalBudgetBytes = 18 << 30
+	check("All models likely fit")
 	typeKeys(m, "p")
 	requireAction(t, m, action{kind: profileMachine})
 	m.state.phase, m.state.operationBusy = profiling, true
@@ -188,14 +191,14 @@ func TestModelPreviewUsesOnlySavedInventory(t *testing.T) {
 		t.Fatalf("lost the highlighted model while profiling:\n%s", text)
 	}
 	m.state.phase, m.state.operationBusy = idle, false
-	check("Likely fit")
+	check("All models likely fit")
 	typeKeys(m, "3")
 	requireAction(t, m, action{kind: selectModel, value: "qwen2.5-coder-7b-instruct-q4_k_m"})
 	m.state.step = noGuide
 	typeKeys(m, "m")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "Likely fit") || !strings.Contains(text, "8192 tokens") {
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "All models likely fit") || !strings.Contains(text, "8192 tokens") {
 		t.Fatalf("model panel hides preview:\n%s", text)
 	}
 }
