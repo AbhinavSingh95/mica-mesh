@@ -161,9 +161,12 @@ func TestLoadInstallationRejectsUnsafeOrMissingFiles(t *testing.T) {
 			if _, err := LoadInstallation(context.Background(), m.layout, m.release); err == nil || errors.Is(err, errReceiptUnusable) {
 				t.Fatalf("unsafe or missing file error = %v", err)
 			}
-			if kind == "model_link" || kind == "directory_link" || kind == "hardlink" {
-				if found, err := m.layout.HasModelFile(); found || err == nil {
-					t.Fatalf("review accepted an unsafe model path: found=%t, err=%v", found, err)
+			if kind == "model_link" || kind == "directory_link" || kind == "hardlink" || kind == "model_size" {
+				if found, err := m.layout.HasModelFile(t.Context()); found || err == nil {
+					t.Fatalf("review accepted an invalid model file: found=%t, err=%v", found, err)
+				}
+				if _, known := m.layout.ModelFiles(t.Context())[m.model.ID]; known {
+					t.Fatal("picker reported a download state for an invalid file")
 				}
 			}
 		})
@@ -177,7 +180,7 @@ func TestReleaseModelSelectionKeepsOriginalReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	download := ModelDownload(next)
-	if found, err := next.HasModelFile(); found || err != nil {
+	if found, err := next.HasModelFile(t.Context()); found || err != nil {
 		t.Fatalf("review checked a different model: found=%t, err=%v", found, err)
 	}
 	if download.Path == activeModel(installed) || download.SizeBytes != 1117320736 || !strings.Contains(download.URL, "dd26da440ef0330c47919d1ecae0966d24022222") {

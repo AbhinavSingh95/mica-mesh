@@ -41,7 +41,7 @@ const (
 type Options struct {
 	Mode         Mode
 	Local        bool // Validate loopback-only settings, including ephemeral listeners.
-	OutboundOnly bool // An enrolled remote Agent has no inbound listener.
+	OutboundOnly bool // Remote Agents and local startup tests need no Agent listener.
 }
 
 // CheckState distinguishes failure from an omitted or unavailable observation.
@@ -61,7 +61,11 @@ type Check struct {
 }
 
 // Report contains local observations; port results hold only at check time.
-type Report struct{ Checks []Check }
+type Report struct {
+	Checks []Check
+	// StartupVerified requires a successful warm-up and clean shutdown.
+	StartupVerified bool
+}
 
 // Run never repairs files or makes outbound connections. Probe explicitly owns
 // one runtime start/warm-up/stop. Failed checks belong in the report; errors mean
@@ -141,6 +145,7 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		report.Checks = append(report.Checks, Check{Name: "Agent files and runtime", State: NotChecked, Detail: "This role needs no local runtime or model."}, Check{Name: "controller connection", State: NotChecked, Detail: "Doctor makes no outbound connection. Use mica-mesh status to check the controller."})
 		return report, ctx.Err()
 	}
+	setupCommand := setup.CommandForModel(cfg.Model)
 	managedModel := cfg.ModelPath == ""
 	if cfg.RuntimeBinary == "" || managedModel {
 		var err error
@@ -152,7 +157,7 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		if interrupted := ctx.Err(); interrupted != nil {
 			return report, interrupted
 		}
-		action := "Use /setup in the Agent workspace or run mica-mesh setup."
+		action := "Use /setup in the Agent workspace or run " + setupCommand + "."
 		var unavailable *setup.ErrNotPrepared
 		if errors.As(err, &unavailable) {
 			err = unavailable.Cause
@@ -175,10 +180,10 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		ready = record("data folder", layout.DataRoot, "Give your user write access to the managed data folder, then run doctor again.", folderErr) && ready
 	}
 	if cfg.RuntimeBinary != "" {
-		ready = record("runtime file", cfg.RuntimeBinary, "Set --runtime-binary to an executable llama-server file, or run mica-mesh setup.", setup.CheckAsset(cfg.RuntimeBinary, true)) && ready
+		ready = record("runtime file", cfg.RuntimeBinary, "Set --runtime-binary to an executable llama-server file, or run "+setupCommand+".", setup.CheckAsset(cfg.RuntimeBinary, true)) && ready
 	}
 	if cfg.ModelPath != "" {
-		ready = record("model file", cfg.ModelPath, "Set --model-path to the prepared GGUF file, or run mica-mesh setup.", setup.CheckAsset(cfg.ModelPath, false)) && ready
+		ready = record("model file", cfg.ModelPath, "Set --model-path to the prepared GGUF file, or run "+setupCommand+".", setup.CheckAsset(cfg.ModelPath, false)) && ready
 	}
 	if !options.OutboundOnly {
 		ready = port("Agent port", cfg.WorkerListen, "Stop the process you own on this port, or set --worker-listen HOST:PORT.") && ready
@@ -202,7 +207,7 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		if err := ctx.Err(); err != nil {
 			return report, errors.Join(err, stopErr)
 		}
-		record("runtime probe", "Runtime became ready and stopped.", "Check the runtime and model paths and --runtime-port; then run doctor --probe again.", errors.Join(startErr, stopErr))
+		report.StartupVerified = record("runtime probe", "Runtime became ready and stopped.", "Check the runtime and model paths and --runtime-port; then run doctor --probe again.", errors.Join(startErr, stopErr))
 	} else {
 		report.Checks = append(report.Checks, Check{Name: "runtime probe", State: NotChecked, Detail: "Use doctor --probe after the required local checks pass."})
 	}

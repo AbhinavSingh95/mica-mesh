@@ -16,8 +16,8 @@ Mica Mesh is a release candidate. The latest candidate is `0.1.0-rc.15`.
 | --- | --- |
 | Agent Mac | A Mac with Apple silicon. The packaged runtime targets macOS 26.4 or later. |
 | Controller Mac | A Mac with Apple silicon when you use the package. The Controller needs no model. |
-| Disk space | On each Agent Mac, allow 491 MB for Qwen2.5 0.5B or 1,117 MB for 1.5B, plus 64 MiB. |
-| Internet | Needed once per Agent Mac, for the model download. After setup, the Agent needs no internet access. |
+| Disk space | Allow space for the [selected model](cli.md#release-models) plus 64 MiB. The default download is 491.4 MB. |
+| Internet | Needed to download each new model. Prepared models work offline on a LAN. |
 | Network | For two Macs: a trusted LAN that allows multicast discovery and direct TCP connections in both directions. |
 | Permissions | An administrator password to install the package. |
 
@@ -104,10 +104,11 @@ Each prompt is a new, independent request. The Controller does not send earlier 
 You can also start with the Agent:
 
 1. Run `mica-mesh`, select **Agent**, and press **Enter**.
-2. At **Choose a model**, use **Up** or **Down** and press **Enter**. Qwen2.5 0.5B is the default and the smaller download.
+2. At **Choose a model**, highlight a model with **Up** or **Down**. Qwen2.5 0.5B is the smallest download. Press **P** for an optional [memory estimate](cli.md#release-models) for each model. Press **Enter** to choose.
 3. At **Where is the Controller?**, choose **This device only**. Press **Esc** to go back if you want to change your model.
-4. At **Review setup**, check the model and connection. If you see **Prepare model**, press **D** for file details, **Esc** to return and **Y** to approve. Press **S** to start serving.
-5. In a second terminal, run `mica-mesh controller --local`. The Controller detects the Agent's model.
+4. At **Review setup**, check the model and connection. If you see **Prepare model**, press **D** for file details, **Esc** to return and **Y** to approve.
+5. To test the model first, press **V**. The runtime warms up and stops on this Mac. Press **S** to start serving.
+6. In a second terminal, run `mica-mesh controller --local`. The Controller detects the Agent's model.
 
 ### Try the application API
 
@@ -226,14 +227,15 @@ The Agent data folder has this layout:
 
 ```text
 ~/Library/Application Support/Mica Mesh/
-  hardware-profile.json                  saved by /profile
+  hardware-profile.json                  optional saved profile
   models/SHA256/model.gguf               the verified model
-  installations/VERSION-ARCH.json        setup record for each release
+  installations/VERSION-ARCH.json        default model record
+  installations/VERSION-ARCH-ID.json     other model records
   setup.lock                             prevents two setups at once
   staging/                               temporary download files
 ```
 
-Type `/status` in the Agent to see the folder path. All Agents of the same user on one Mac share the verified model. The folder must belong to you, with no access for other users.
+Type `/status` in the Agent to see the folder path. All Agents of the same user on one Mac share the verified files. The folder must belong to you, with no access for other users.
 
 Logs stay in memory. Use `/logs` in a guided role. Plain commands write logs to stderr. Mica Mesh does not write a log file.
 

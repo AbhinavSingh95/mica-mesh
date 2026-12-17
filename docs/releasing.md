@@ -96,6 +96,18 @@ The tool refuses a different source commit, local changes in the source, and an 
 
 Keep the complete runtime directory. You can use one runtime preparation for many release candidates while the pins and deployment target stay the same. The package tool checks the runtime bytes again each time. If a build fails, the tool removes its output. If it cannot stop a build process, it keeps the output. In that case, make sure that no build process is still running before you remove the directory.
 
+### Check model memory estimates
+
+Remeasure the affected entries in `internal/config/models.go` when the runtime, model, context or batch settings change. Use the Agent's launch settings on Apple silicon. Run a short request and a request near the context limit. Record the chip, RAM, runtime revision and sizes in MiB.
+
+Use the runtime allocation log for the Metal weights, context cache and compute buffers. Their sum is the Metal estimate. For the RAM estimate, take the largest of the following values and round up to whole MiB.
+
+- The sum of host and Metal buffer sizes.
+- Peak resident memory for the runtime process.
+- The model file size plus peak physical footprint from `vmmap -summary`, to allow for mapped weights.
+
+Metal shares RAM. Do not add the Metal estimate to the RAM estimate.
+
 ## Build and test the mesh
 
 Use a fresh clone at the release revision. A fresh clone keeps uncommitted work out of the release. Set `MICA_REPO` to the repository URL or a local clone. Set `MICA_REVISION` to the full 40-character commit.

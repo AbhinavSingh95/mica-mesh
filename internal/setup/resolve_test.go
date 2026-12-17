@@ -39,6 +39,29 @@ func TestExplicitEmptyPathDoesNotUseManagedDefault(t *testing.T) {
 	}
 }
 
+func TestMissingCodingModelKeepsSelectionInRecovery(t *testing.T) {
+	m, _ := writePinnedInstallation(t)
+	const id = "qwen2.5-coder-7b-instruct-q4_k_m"
+	entry, ok := config.LookupModel(id)
+	if !ok || entry.ContextTokens != 8192 {
+		t.Fatalf("unexpected coding model: %+v", entry)
+	}
+	cfg := config.Default()
+	cfg.Model, cfg.ModelDescriptor = id, entry.Model
+	_, _, err := ResolveManaged(t.Context(), cfg, config.AssetFields{}, m.layout)
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "mica-mesh setup --model "+id) {
+		t.Fatalf("missing model recovery: %v", err)
+	}
+	layout, err := m.layout.ForModel(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := ModelDownload(layout)
+	if d.ID != id || d.SizeBytes != 4683073536 || !strings.HasSuffix(d.URL, "/13fb94bfda8c8cf22497dc57b78f391a9acb426a/"+id+".gguf") || filepath.Base(filepath.Dir(d.Path)) != "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c" {
+		t.Fatalf("wrong coding model download: %+v", d)
+	}
+}
+
 func TestManualPathsWorkWithoutReceipt(t *testing.T) {
 	cfg := config.Default()
 	cfg.RuntimeBinary, cfg.ModelPath = "/manual/server", "/manual/model"

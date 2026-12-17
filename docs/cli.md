@@ -67,7 +67,7 @@ At **Review setup**, a remote Agent can ask for an invitation. Once you choose t
 | **Join a Controller** | Press **Enter** and provide the invitation file from the owner. |
 | **Download needed** | Press **D** to review the size, source and destination. Press **Esc** to return and **Y** to approve the download. |
 | **Local copy found** | Press **Y** to verify the copy for this version. The Agent downloads a model only if the file is missing. |
-| **Prepared** | Press **S** to start serving. The Agent checks the files again during startup. |
+| **Prepared** | Press **S** to start serving. For an optional local startup test, press **V**. |
 
 Both roles use the same loopback policy for **This device only** as for `--local`. On this build, only **L** confirms LAN access. **Enter** and **N** never open LAN access. Package `0.1.0-rc.15` shows **N** for **Start on LAN** and **L** for **This Mac only**. Follow the labels on your screen.
 
@@ -86,6 +86,30 @@ In LAN mode, the role writes one line to stderr before it starts, for example `c
 
 Press **Ctrl-C** or send `SIGTERM` to stop the service. The process stops its services, including the Agent runtime, and exits with status 0 after a clean shutdown.
 
+### Release models
+
+Use `mica-mesh setup --help` to see the models in your installed version. The Controller and Agent must both recognise the selected model.
+
+| Model | Use | Download | Context | Model ID |
+| --- | --- | --- | --- | --- |
+| Qwen2.5 0.5B (default) | Quick tests | 491.4 MB | 2,048 tokens | `qwen2.5-0.5b-instruct-q4_k_m` |
+| Qwen2.5 1.5B | General text | 1.12 GB | 2,048 tokens | `qwen2.5-1.5b-instruct-q4_k_m` |
+| [Qwen2.5 Coder 7B](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/tree/13fb94bfda8c8cf22497dc57b78f391a9acb426a) | Coding and review (experimental) | 4.68 GB | 8,192 tokens | `qwen2.5-coder-7b-instruct-q4_k_m` |
+
+Each model uses Q4_K_M weights. The [context budget](api.md#context-budget) includes the formatted input and the requested output. The input byte limit and output limit still apply.
+
+**Choose a model** and `/model` show **Downloaded** for a local file of the expected size. The Agent checks its contents before serving. **Download** (↓ in compact views) shows the size of a missing file. If you see **Check file**, select that model and use `/setup` for details.
+
+Press **P** to save or refresh this Mac's hardware profile. This is optional. The Agent estimates each model separately. **All models likely fit** means you can expect to run any one of them at a time. **!** marks a model that may leave too little memory. Highlight it for advice. If an older profile shows **Fit unknown**, press **P** once to refresh it.
+
+The estimates use measurements from the packaged runtime on an M4 Pro. They include the model, the context cache and runtime buffers. The Agent checks total RAM and the recommended Metal budget separately because they share memory. It warns if either estimate leaves less than 1 GiB. Use `/model` for the figures. A warning never changes the model or its context.
+
+The Agent also checks current memory pressure when you save a profile, check or prepare files, or test startup. A warning lasts up to one minute. Close unused apps and press **P** to check again. The saved profile contains no pressure reading.
+
+After setup, press **V** to test the selected model on this Mac. The Agent checks the files, starts the runtime, warms up the model and stops the runtime. It does not join a Controller. **Startup verified** applies to this model in this session. Large requests can still need more memory. Press **S** to start serving.
+
+To switch, use `/stop`, then `/model`. Choose a model, use `/setup` if needed, then `/start`. Switching preserves the other model files. With direct commands, pass the same `--model ID` to `setup`, `agent` and `run`.
+
 ### setup
 
 ```sh
@@ -96,7 +120,7 @@ mica-mesh setup [--model ID] [--yes]
 
 1. Setup writes the model ID, storage path, size in bytes and HTTPS source to stderr.
 2. Without `--yes`, it asks `Prepare these files? [y/N]`. Type `y` or `yes` to continue. Any other answer stops setup with status 1. Standard input must be a terminal. For scripts, use `--yes`.
-3. Setup reuses a verified model file. It downloads the file only if it is missing or does not match the pinned SHA-256.
+3. Setup reuses a verified model file. It downloads only a missing file. If a local copy fails verification, setup preserves the file and reports how to repair it.
 4. Setup writes progress lines to stderr in the form `PHASE: COMPLETED/TOTAL bytes`, one line when a phase starts and one for each further 10%. The phases are `checking`, `downloading`, `verifying`, `saving` and `complete`.
 5. At the end, setup writes `Files prepared. The Agent verifies runtime readiness when it starts.`
 
@@ -295,7 +319,7 @@ In guided mode, type `/` to open the command menu. In the Controller, type `/` i
 | `/stop` | Agent | Stop serving. The workspace stays open and the files stay prepared. |
 | `/profile` | Agent | When stopped, collect and save a hardware inventory. When serving, show the saved record. |
 | `/model` | Agent | Show the model, files and context size. Choose a managed model while stopped. |
-| `/cancel` | Agent | Cancel a file check, setup, profile or start that is in progress |
+| `/cancel` | Agent | Cancel a file check, setup, profile, startup test or start in progress |
 | `/controller` | Agent | On the LAN, enter a Controller address (same as **F4**). In remote mode, inspect the saved session and application addresses. With `--local`, show how to restart with another address. |
 | `/port` | Agent | Change the runtime port while stopped (same as **F6**). `/start` applies it. |
 
@@ -314,6 +338,8 @@ The menu shows why a command is unavailable. Use `/stop` before `/setup`, `/star
 | **R** | Agent connection choice | Choose **Remote Controller** |
 | **Esc** | Controller or Agent setup | Go back one step. From the first step, return to the role picker. |
 | **R** | Stopped LAN Agent | Open the remote workspace (`/remote`) |
+| **P** | Model selection | Save or refresh the local hardware profile and memory estimates. |
+| **V** | Stopped Agent with prepared files | Test startup locally and stop the runtime. |
 | **M** | Stopped Agent workspace | Open `/model`. Use **Up** or **Down** and **Enter** to choose, or **Esc** to keep the current model. |
 | **D** | Agent review, before approval | Show the exact model size, source and storage path. **Esc** closes the details. |
 | **A** | Remote Agent review or workspace | API details (`/api`) |
@@ -344,7 +370,7 @@ The menu shows why a command is unavailable. Use `/stop` before `/setup`, `/star
 | State | Ctrl-C does this |
 | --- | --- |
 | A Controller request is running | Cancels the request. Both roles keep running. |
-| An Agent file check, setup, profile or start is in progress | Cancels it and returns to the stopped workspace after cleanup |
+| An Agent file check, setup, profile, startup test or start is in progress | Cancels it and returns to the stopped workspace after cleanup |
 | The Controller runs, or the Agent serves | Shows a warning. Press Ctrl-C again within 3 seconds to exit. |
 | Role picker, or stopped Agent | Exits |
 | Request cleanup is in progress | Shows that cleanup is in progress. It does not skip cleanup. |
@@ -369,7 +395,7 @@ The Agent checks its saved credential on this Mac and stays stopped. If it shows
 
 Press **A** to open **API details**. Choose **Base URL** for an OpenAI-compatible client or **Chat completions** for a client that needs the complete Chat Completions endpoint. Copy the exact **Model ID**. Ask the Controller owner for the API key. Press **Esc** to return. The Agent keeps serving while you view these details.
 
-Use `/model` to select Qwen2.5 Instruct 0.5B or 1.5B in Q4_K_M format. Each has a 2,048-token context. `/setup` shows the download and asks for consent. Once the files are ready, press **S** to start.
+Use `/model` to select a [release model](#release-models). `/setup` shows the download and asks for consent. Once the files are ready, press **S** to start.
 
 The home screen counts requests that finished on this Agent since `/start`. A cancellation counts as a finished attempt. A rejection before admission does not. The result describes local generation. Check the client for delivery. Use `/status` to compare the last request ID with the client's `X-Request-Id` header. The summary resets on restart. [Controller usage counts](api.md#inspect-private-counts) persist separately.
 

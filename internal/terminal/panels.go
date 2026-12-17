@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 )
 
@@ -73,6 +74,8 @@ func (m *screen) helpView() string {
 		text = m.section("Help") + "\n\nAgent opens stopped. Type / to find a command.\n"
 		if m.state.choosingSetup() {
 			text += "Choose the model to run on this Mac. Match the model your app requests.\n" +
+				"At model selection, P saves a local hardware profile. This is optional.\n" +
+				"Memory estimates include runtime buffers and context. ! marks models with limited memory.\n" +
 				"Choose where the Controller runs. It sends requests to this Agent.\n" +
 				"This device only uses a second terminal. LAN requires a trusted network.\n" +
 				"Remote uses a saved credential or an invitation file from the owner.\n" +
@@ -85,7 +88,7 @@ func (m *screen) helpView() string {
 		if m.state.phase == awaitingConsent && m.state.step == reviewStep {
 			text += "Press D for the size, source and destination. Esc closes the details.\nY prepares the model. Esc goes back to the connection choice.\n"
 		} else if !m.state.choosingSetup() {
-			text += "Press M to inspect the model. Use /setup to prepare the files.\nPress S to start serving. /stop keeps your files.\n/profile saves optional hardware information.\n"
+			text += "Press M to inspect the model. Use /setup to prepare the files.\nAfter setup, V tests startup and stops. S starts serving. /stop keeps your files.\n/profile saves optional hardware information.\n"
 		}
 	}
 	text += "\n" + m.section("Commands")
@@ -357,6 +360,8 @@ func (m *screen) profileView() string {
 	out := m.section("Hardware profile")
 	if m.state.phase == profiling {
 		out += "\n" + m.activity() + " Collecting and saving hardware information…"
+	} else if m.state.profileNotice != "" {
+		out += "\n" + cleanText(m.state.profileNotice)
 	}
 	p := m.state.profile
 	if p.Hardware == nil {
@@ -384,10 +389,12 @@ func (m *screen) profileView() string {
 			}
 		}
 		out += "\n\n" + m.detailGroup("This Mac", [][2]string{{"Host", h.Hostname}, {"Architecture", h.Architecture}, {"OS", p.OS}, {"CPU", cpu}, {"CPU cores", cores}, {"RAM", ram}, {"GPU", gpu}, {"Unified memory", memory}})
+		budget := unknown
+		if p.MetalBudgetBytes > 0 {
+			budget = fmt.Sprintf("%.1f GiB (shared)", float64(p.MetalBudgetBytes)/(1<<30))
+		}
+		out += "\n\n" + m.detailGroup("Memory", [][2]string{{"Metal budget", budget}, {"Pressure", m.pressureLabel()}})
 		out += "\n\n" + m.detailGroup("Saved record", [][2]string{{"Captured", p.CapturedAt.Local().Format("02 Jan 2006 15:04:05 MST")}, {"File", m.state.profilePath}})
-	}
-	if m.state.profileNotice != "" {
-		out += "\n\n" + cleanText(m.state.profileNotice)
 	}
 	if m.state.notice != "" {
 		out += "\n\n" + cleanText(m.state.notice)
@@ -395,10 +402,78 @@ func (m *screen) profileView() string {
 	out += "\n\nHardware inventory only. This is not an inference benchmark."
 	if m.state.phase == running {
 		out += "\nUse /stop, then /profile to refresh it."
+	} else if m.state.step == modelStep {
+		out += "\nPress Esc to return to model selection."
 	} else {
-		out += "\nNext: /setup prepares model files; /start uses prepared files."
+		out += "\nUse /setup to prepare files or /start to serve."
 	}
 	return out
+}
+
+func (m *screen) modelChoices() string {
+	models := config.ReleaseModels()
+	width := 0
+	for _, entry := range models {
+		width = max(width, lipgloss.Width(entry.Name))
+	}
+	if m.panelKind == modelPanel {
+		width += 5 // Number and current model marker.
+	}
+	out := m.profileSummary()
+	allLikely := true
+	var selected modelFit
+	for i, entry := range models {
+		fit := estimateFit(m.state.profile, entry.Memory)
+		if i == m.modelIndex {
+			selected = fit
+		}
+		allLikely = allLikely && fit == fitLikely
+		label := entry.Name
+		detail := fmt.Sprintf("%s · %d tokens", entry.Purpose, entry.ContextTokens)
+		if m.state.profile.Hardware != nil && entry.Memory.WorkingSetMiB > 0 {
+			detail += fmt.Sprintf(" · ~%.1f GiB RAM", float64(entry.Memory.WorkingSetMiB)/1024)
+		}
+		if m.panelKind == modelPanel {
+			label = fmt.Sprintf("%d  %s", i+1, label)
+			detail = entry.ID
+			if entry.ID == m.state.cfg.Model {
+				label += " ✓"
+			}
+		}
+		gap := "  "
+		warn := fit == fitTight || fit == fitUnlikely
+		if warn && !m.roomy() {
+			gap = " ! "
+		}
+		label = fmt.Sprintf("%-*s%s%s", width, label, gap, m.modelFileLabel(entry))
+		if warn && m.roomy() {
+			label += "  ! Memory"
+		}
+		out += m.choice(label, detail, "", i == m.modelIndex)
+	}
+	model := models[m.modelIndex]
+	if !m.roomy() || m.panelKind == modelPanel {
+		out += fmt.Sprintf("\n%s · %d tokens", model.Purpose, model.ContextTokens)
+	} else {
+		out += "\n"
+	}
+	return out + "\n" + m.fitSummary(model, selected, allLikely)
+}
+
+func (m *screen) modelFileLabel(model config.ReleaseModel) string {
+	local, known := m.state.modelFiles[model.ID]
+	switch {
+	case m.state.modelFiles == nil:
+		return setup.FormatModelSize(model.Size)
+	case !known:
+		return "Check file"
+	case local:
+		return "Downloaded"
+	case !m.roomy():
+		return "↓ " + setup.FormatModelSize(model.Size)
+	default:
+		return "Download " + setup.FormatModelSize(model.Size)
+	}
 }
 
 func (m *screen) modelView() string {
@@ -407,25 +482,34 @@ func (m *screen) modelView() string {
 		state = "Prepared. Runtime readiness is checked at /start."
 	}
 	out := m.section("Model")
+	if m.state.phase == profiling {
+		return out + "\n" + m.activity() + " Saving hardware profile…"
+	}
 	if m.canSelectModel() {
-		out += "  Choose before setup"
-		for i, entry := range config.ReleaseModels() {
-			label := fmt.Sprintf("%d  %s · %.0f MB", i+1, entry.Name, float64(entry.Size)/1e6)
-			if entry.ID == m.state.cfg.Model {
-				label += "  ✓"
-			}
-			if m.modelIndex == i {
-				out += "\n" + m.styles.selected.Bold(true).Render("› "+label)
-			} else {
-				out += "\n  " + label
-			}
-			if m.roomy() {
-				out += "\n     " + m.styles.muted.Render(entry.ID)
-			}
+		out = m.modelChoices()
+		if m.roomy() {
+			out = m.heading("Change model", "Agent stopped") + out
+		}
+		if m.state.phase == failed {
+			out += "\n" + m.styles.failure.Render(cleanText(m.state.notice))
 		}
 		out += "\n" + m.styles.muted.Render("✓ Current model · Choose one, then use /setup.")
+		preview := config.ReleaseModels()[m.modelIndex]
+		details := [][2]string{
+			{"Model", preview.Name},
+			{"File size", setup.FormatModelSize(preview.Size)},
+			{"Context cache", fmt.Sprintf("%d MiB", preview.Memory.KVCacheMiB)},
+			{"Estimated RAM", fmt.Sprintf("%.1f GiB including cache", float64(preview.Memory.WorkingSetMiB)/1024)},
+		}
+		if budget := m.state.profile.MetalBudgetBytes; budget > 0 {
+			details = append(details, [2]string{"Metal", fmt.Sprintf("%.1f of %.1f GiB (shared)", float64(preview.Memory.MetalMiB)/1024, float64(budget)/(1<<30))})
+		}
+		out += "\n\n" + m.detailGroup("Highlighted model", details)
 	}
 	out += "\n\n" + m.detailGroup("Current model", [][2]string{{"Model ID", m.state.cfg.Model}, {"Files", state}, {"Context tokens", fmt.Sprint(m.state.cfg.ModelDescriptor.ContextTokens)}})
+	if m.state.startupVerified {
+		out += "\n" + m.styles.ready.Render("✓ Startup verified this session")
+	}
 	if m.state.cfg.ModelPath != "" {
 		out += "\n\n" + m.detailGroup("Local files", [][2]string{{"Model path", m.state.cfg.ModelPath}, {"Runtime", m.state.cfg.RuntimeBinary}})
 	}

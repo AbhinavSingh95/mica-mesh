@@ -9,6 +9,7 @@ import (
 	"net"
 	"time"
 
+	meshconfig "github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/google/uuid"
@@ -160,7 +161,7 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 		if ctx.Err() != nil {
 			return nil
 		}
-		publish("", false, membershipProblem(target, err))
+		publish("", false, membershipProblem(target, svc.cfg.Model.ID, err))
 		slog.Warn("worker membership retry", "worker_id", svc.id, "controller", target, "error", err, "retry_limit", delay)
 		if timing.wait(ctx, timing.jitter(delay), reconnect) != nil {
 			return nil
@@ -173,13 +174,23 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 	return nil
 }
 
-// membershipProblem names a cause and a next step for the operator. Controller
-// rejections carry the Controller's own reason. A transport failure cannot tell a
-// stopped Controller from a blocked route, so its text names both. Without a
-// target, the resolver owns the explanation.
-func membershipProblem(target string, err error) string {
+func unsupportedModelProblem(modelID string) string {
+	name := "this model"
+	if model, ok := meshconfig.LookupModel(modelID); ok {
+		name = model.Name
+	}
+	return "This Controller does not support " + name + ". Update the Controller or choose another model."
+}
+
+// membershipProblem names a cause and a next step for the operator.
+// A transport failure cannot distinguish a stopped Controller from a blocked
+// route. Without a target, the resolver owns the explanation.
+func membershipProblem(target, modelID string, err error) string {
 	if target == "" {
 		return ""
+	}
+	if errors.Is(err, protocol.ErrUnlistedModel) {
+		return unsupportedModelProblem(modelID)
 	}
 	switch status.Code(err) {
 	case codes.FailedPrecondition, codes.InvalidArgument:

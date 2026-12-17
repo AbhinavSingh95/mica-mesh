@@ -84,7 +84,7 @@ sequenceDiagram
 2. **Validation.** The shared client checks the mesh request before it sends it. The Controller checks it again, including the model ID. The Agent checks it a third time. Each check applies the message limits (1–64 messages, the last from `user`, at most 16 KiB of content). It also checks the output limit (1–512 tokens) and the sampling ranges.
 3. **Admission.** The Controller selects one ready Agent and records a reservation in one atomic operation. It uses round-robin order. If all healthy Agents are busy, it returns `RESOURCE_EXHAUSTED`. If no Agent is ready, it returns `UNAVAILABLE`. It never queues a request.
 4. **Dispatch.** The Controller calls `WorkerService.Dispatch` on the selected Agent. The call carries the Agent process ID from the reservation. The Agent rejects the call if the ID is not its own. Then it takes its local one-slot guard.
-5. **Input preparation.** The runtime adapter applies the chat template and counts the tokens. The input plus the requested output must fit in 2,048 tokens. If it does not fit, the request fails before generation starts.
+5. **Input preparation.** The runtime adapter applies the chat template and counts the tokens. The input plus the requested output must fit in the selected model's context. If it does not fit, the request fails before generation starts.
 6. **Generation.** The Agent sends `Started`, then streams text from the runtime as `TextDelta` events of at most 4 KiB each. Each hop sends events one at a time and waits for the next hop. A slow application therefore slows generation and does not fill a buffer.
 7. **Completion.** The Agent sends `Completed` only after the runtime confirms that it is idle. The Controller holds `Completed` until the Agent stream ends with gRPC OK. The API sends the finish chunk and `[DONE]` only after that.
 8. **Cleanup.** The Controller releases its reservation exactly once when the call ends. It does not reuse the Agent until a new health probe confirms that the runtime is ready and idle. The Agent sends a heartbeat at once when its slot becomes free, so this check starts quickly.
@@ -167,7 +167,7 @@ mDNS works only on one network segment. Client isolation on the network blocks b
 
 The Agent talks to the runtime through a small interface in `internal/runtime`: `Start`, `Stop`, `Health`, `Capabilities`, and `Generate`. The llama.cpp details stay in `internal/runtime/llamacpp`. Tests use a controllable fake runtime with the same interface.
 
-**Process ownership.** The Agent starts `llama-server` as its own child process, with an argument array and no shell. The child listens only on `127.0.0.1` at the runtime port. The adapter sets one slot, a 2,048-token context, and the Metal device `MTL0` with all layers on the GPU. It also sets offline mode, no context shift, and no idle sleep. It removes `LLAMA_ARG_*` variables from the child environment and sends the child output to the null device. The Agent stops and reaps only its own child. It never stops another process to free a port.
+**Process ownership.** The Agent starts `llama-server` as its own child process, with an argument array and no shell. The child listens only on `127.0.0.1` at the runtime port. The adapter sets one slot, the selected context size, and the Metal device `MTL0` with all layers on the GPU. It also sets offline mode, no context shift, and no idle sleep. It removes `LLAMA_ARG_*` variables from the child environment and sends the child output to the null device. The Agent stops and reaps only its own child. It never stops another process to free a port.
 
 **Readiness.** A running process or an open port is not proof of readiness. `Start` does these checks in order, within 120 seconds:
 
@@ -175,7 +175,7 @@ The Agent talks to the runtime through a small interface in `internal/runtime`: 
 2. Check that the runtime reports version `0.5.0` and lists the Metal device `MTL0`.
 3. Check that the runtime port is free, then start the child.
 4. Poll `/health` every second until it is `ok`.
-5. Check `/props` and `/slots`: the configured model, one awake slot, the 2,048-token context, and no active work.
+5. Check `/props` and `/slots`: the configured model, one awake slot, the expected context size, and no active work.
 6. Generate one token as a warm-up, then confirm that the slot is idle again.
 
 **Health.** While the runtime is ready, the Agent checks `/health` and `/slots` every second. Each HTTP call has a 1-second limit.
@@ -218,7 +218,7 @@ A successful stream has one `Started`, zero or more `TextDelta`, one `Completed`
 
 **Package.** A release is one macOS installer package, `mica-mesh-<version>-darwin-arm64.pkg`. It installs each version under `/Library/Application Support/Mica Mesh/<version>/` and links `/usr/local/bin/mica-mesh` to that version. The version folder holds `bin/mica-mesh`, `runtime/arm64/llama-server`, licence notices, and `release.json`. The manifest lists the size and SHA-256 of each file. The CLI verifies the files against it before it uses the runtime. The runtime is llama.cpp version `0.5.0`, built from a pinned commit with Metal embedded.
 
-**Release models.** Each Agent can serve Qwen2.5 0.5B or 1.5B Instruct in Q4_K_M format. Both have a 2,048-token context. The [release list](../internal/config/models.go) defines the exact files. The table describes the default model.
+**Release models.** Each Agent serves one of the [release models](cli.md#release-models). The Controller checks the model ID, SHA-256 and context size at registration. The [release list](../internal/config/models.go) defines the exact files. The table describes the default model.
 
 | Field | Value |
 | --- | --- |
@@ -236,7 +236,8 @@ A successful stream has one `Started`, zero or more `TextDelta`, one `Completed`
 | Path | Content |
 | --- | --- |
 | `models/<sha256>/model.gguf` | The verified model, stored by its digest |
-| `installations/<version>-arm64.json` | The setup receipt for one installed release |
+| `installations/<version>-arm64.json` | The default model receipt for this release |
+| `installations/<version>-arm64-<model-id>.json` | A separate receipt for each other model |
 | `staging/` | Temporary download files |
 | `setup.lock` | The lock that allows one setup at a time |
 | `hardware-profile.json` | The optional hardware profile from `/profile` |

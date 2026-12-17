@@ -436,7 +436,7 @@ func (r *Registry) validateRegistration(info *meshv1.RegisterWorkerRequest, remo
 	if r.agentModels {
 		entry, ok := config.LookupModel(info.Model.Id)
 		if !ok {
-			return status.Error(codes.FailedPrecondition, "model is outside the release list")
+			return protocol.ErrUnlistedModel
 		}
 		model = entry.Model
 	}

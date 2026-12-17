@@ -98,7 +98,7 @@ func TestRoleAndAgentActionsStayTogether(t *testing.T) {
 			step setupStep
 			want []string
 		}{
-			{modelStep, []string{"Choose a model", "1 of 3", "Qwen2.5 0.5B", "491 MB", "Qwen2.5 1.5B", "1117 MB", "Enter Continue", "Esc Back"}},
+			{modelStep, []string{"Choose a model", "1 of 3", "Qwen2.5 0.5B", "491.4 MB", "Qwen2.5 1.5B", "1.12 GB", "Qwen2.5 Coder 7B", "4.68 GB", "Fit unknown", "P Save profile", "Enter Continue", "Esc Back"}},
 			{connectionStep, []string{"Where is the Controller?", "2 of 3", "This device only", "Local network", "Remote Controller", "[R]", "Enter Continue", "Esc Back"}},
 			{reviewStep, []string{"Review setup", "3 of 3", "Stopped", "Qwen2.5 0.5B", "Local network", "Start serving", "Esc Back"}},
 		} {
@@ -128,6 +128,78 @@ func TestRoleAndAgentActionsStayTogether(t *testing.T) {
 		m.state.step = connectionStep
 		typeKeys(m, "R")
 		requireAction(t, m, action{kind: setConnection, network: app.Remote})
+	}
+}
+
+func TestModelPickerShowsFileState(t *testing.T) {
+	models := config.ReleaseModels()
+	for _, guided := range []bool{true, false} {
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker, GuidedSetup: guided})
+		m.state.modelFiles = map[string]bool{models[0].ID: true, models[1].ID: false}
+		if !guided {
+			m.activateCommand("model")
+		}
+		for _, width := range []int{40, 80} {
+			m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+			text := ansi.Strip(m.View().Content)
+			download := "Download 1.12 GB"
+			if width == 40 {
+				download = "↓ 1.12 GB"
+			}
+			for i, want := range []string{"Downloaded", download, "Check file"} {
+				_, row, ok := strings.Cut(text, models[i].Name)
+				row, _, _ = strings.Cut(row, "\n")
+				if !ok || !strings.Contains(row, want) {
+					t.Errorf("missing %q for %s:\n%s", want, models[i].Name, text)
+				}
+			}
+		}
+	}
+}
+
+func TestModelPreviewUsesOnlySavedInventory(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker, GuidedSetup: true})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	typeKeys(m, "90")
+	check := func(want string) {
+		t.Helper()
+		text := ansi.Strip(m.View().Content)
+		for _, part := range []string{"› Qwen2.5 Coder 7B", "8192 tokens", want, "Enter Continue"} {
+			if !strings.Contains(text, part) {
+				t.Fatalf("missing %q:\n%s", part, text)
+			}
+		}
+		if m.state.cfg.Model != config.Default().Model || len(m.controls.actions) != 0 {
+			t.Fatal("preview changed the model or started an operation")
+		}
+	}
+	check("Fit unknown")
+	ram, unified := uint64(8<<30), true
+	m.state.profile.OS = "darwin"
+	m.state.profile.MetalBudgetBytes = 5 << 30
+	m.state.profile.Hardware = &meshv1.HardwareInfo{Architecture: "arm64", RamBytes: &ram, UnifiedMemory: &unified}
+	check("Memory may be tight")
+	ram = 24 << 30
+	m.state.profile.MetalBudgetBytes = 18 << 30
+	check("All models likely fit")
+	typeKeys(m, "p")
+	requireAction(t, m, action{kind: profileMachine})
+	m.state.phase, m.state.operationBusy = profiling, true
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "› Qwen2.5 Coder 7B") || !strings.Contains(text, "Saving hardware profile") || strings.Contains(text, "Enter Continue") {
+		t.Fatalf("lost the highlighted model while profiling:\n%s", text)
+	}
+	m.state.phase, m.state.operationBusy = idle, false
+	check("All models likely fit")
+	typeKeys(m, "3")
+	requireAction(t, m, action{kind: selectModel, value: "qwen2.5-coder-7b-instruct-q4_k_m"})
+	m.state.step = noGuide
+	typeKeys(m, "m")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "All models likely fit") || !strings.Contains(text, "8192 tokens") {
+		t.Fatalf("model panel hides preview:\n%s", text)
 	}
 }
 

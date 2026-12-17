@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,13 +17,15 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/doctor"
+	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 )
 
 func testEffects() sessionEffects {
 	return sessionEffects{
-		now: time.Now,
+		now:      time.Now,
+		pressure: func() hardware.Pressure { return hardware.PressureUnknown },
 		loadProfile: func(context.Context, Options) (setup.HardwareProfile, string, error) {
 			return setup.HardwareProfile{}, "", nil
 		},
@@ -129,7 +132,13 @@ func TestRemoteChoiceChecksOnlySavedAccess(t *testing.T) {
 
 func TestAgentGuideKeepsChoicesSeparateFromStartup(t *testing.T) {
 	e := testEffects()
-	var checks, interfaces, starts atomic.Int32
+	var checks, profiles, interfaces, starts atomic.Int32
+	e.profile = func(context.Context, Options) (setup.HardwareProfile, string, error) {
+		if profiles.Add(1) == 1 {
+			return setup.HardwareProfile{}, "", errors.New("permission denied")
+		}
+		return setup.HardwareProfile{CapturedAt: time.Now()}, "/saved", nil
+	}
 	e.check = func(_ context.Context, o Options) (Options, bool, error) {
 		checks.Add(1)
 		return o, false, nil
@@ -148,7 +157,18 @@ func TestAgentGuideKeepsChoicesSeparateFromStartup(t *testing.T) {
 	h := startSession(t, Options{Config: cfg, Layout: setup.Layout{DataRoot: t.TempDir()}}, e)
 	h.act(action{kind: chooseRole, role: config.RoleWorker})
 	h.await(t, func(s sessionSnapshot) bool { return s.step == modelStep && !s.operationBusy })
-	model := config.ReleaseModels()[1]
+	if profiles.Load() != 0 {
+		t.Fatal("opening the picker collected a profile")
+	}
+	h.act(action{kind: profileMachine})
+	h.await(t, func(s sessionSnapshot) bool {
+		return s.step == modelStep && s.phase == idle && strings.Contains(s.notice, "permission denied")
+	})
+	h.act(action{kind: profileMachine})
+	h.await(t, func(s sessionSnapshot) bool {
+		return s.step == modelStep && s.phase == idle && s.profilePath == "/saved" && s.cfg.Model == cfg.Model
+	})
+	model := config.ReleaseModels()[2]
 	h.act(action{kind: selectModel, value: model.ID})
 	h.await(t, func(s sessionSnapshot) bool { return s.step == connectionStep })
 	if checks.Load() != 0 {
@@ -296,26 +316,132 @@ func TestLocalDiagnosisAcceptsEphemeralListeners(t *testing.T) {
 	}
 }
 func TestAgentConsentPrecedesEffects(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout := setup.Layout{DataRoot: filepath.Join(root, "managed")}
+	model := setup.ModelDownload(layout)
 	e := testEffects()
 	e.check = func(ctx context.Context, o Options) (Options, bool, error) { return o, true, nil }
-	var prepares atomic.Int32
 	e.prepare = func(ctx context.Context, o Options, p func(setup.Progress) error) (config.Config, error) {
-		prepares.Add(1)
-		return o.Config, nil
+		if err := os.MkdirAll(filepath.Dir(model.Path), 0700); err != nil {
+			return o.Config, err
+		}
+		file, err := os.OpenFile(model.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return o.Config, err
+		}
+		return o.Config, errors.Join(file.Truncate(model.SizeBytes), file.Close())
 	}
-	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}, e)
-	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local, Layout: layout}, e)
+	before := h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	if local, known := before.modelFiles[model.ID]; !known || local {
+		t.Fatal("picker did not show the missing download")
+	}
 	h.act(action{kind: prepareModel})
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == awaitingConsent })
-	if prepares.Load() != 0 {
-		t.Fatal("setup started without consent")
+	if _, err := os.Stat(layout.DataRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no managed directory before consent, got %v", err)
 	}
 	h.act(action{kind: consent})
-	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && s.modelPrepared })
-	if prepares.Load() != 1 {
-		t.Fatal("consent did not prepare")
+	after := h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && s.modelPrepared })
+	if !after.modelFiles[model.ID] || before.modelFiles[model.ID] {
+		t.Fatal("setup did not publish a new snapshot with the downloaded file")
 	}
 }
+
+func TestStartupProbeStaysLocalAndResetsOnModelChange(t *testing.T) {
+	e := testEffects()
+	e.check = func(_ context.Context, o Options) (Options, bool, error) {
+		o.Config.RuntimeBinary, o.Config.ModelPath = "/package/runtime", "/managed/model.gguf"
+		return o, false, nil
+	}
+	e.start = func(context.Context, config.Config, config.Role, app.Options) (*roleHandle, error) {
+		t.Error("startup test started a serving Agent")
+		return nil, errors.New("unexpected start")
+	}
+	e.diagnose = func(_ context.Context, cfg config.Config, _ setup.Layout, role doctor.Role, options doctor.Options) (doctor.Report, error) {
+		if options.Mode != doctor.Probe || !options.Local || !options.OutboundOnly || role != doctor.Agent || cfg.Model != config.Default().Model {
+			t.Errorf("unexpected probe: %s %s %+v", cfg.Model, role, options)
+		}
+		if cfg.RuntimeBinary != "/package/runtime" || cfg.ModelPath != "/managed/model.gguf" {
+			t.Error("probe did not use the verified files")
+		}
+		return doctor.Report{StartupVerified: true}, nil
+	}
+	h := startSession(t, Options{Role: config.RoleWorker, Config: config.Default(), Network: app.Local}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: prepareModel})
+	h.await(t, func(s sessionSnapshot) bool { return s.modelPrepared && !s.startupVerified })
+	h.act(action{kind: testStartup})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && s.startupVerified })
+	model := config.ReleaseModels()[1]
+	h.act(action{kind: selectModel, value: model.ID})
+	s := h.await(t, func(s sessionSnapshot) bool { return s.cfg.Model == model.ID })
+	if s.startupVerified || s.modelPrepared {
+		t.Fatal("new model inherited setup or startup verification")
+	}
+}
+
+func TestStartupProbeRechecksPreparedFiles(t *testing.T) {
+	e := testEffects()
+	var missing atomic.Bool
+	e.check = func(_ context.Context, o Options) (Options, bool, error) {
+		return o, missing.Load(), nil
+	}
+	e.diagnose = func(context.Context, config.Config, setup.Layout, doctor.Role, doctor.Options) (doctor.Report, error) {
+		t.Error("started a probe with a missing model")
+		return doctor.Report{}, nil
+	}
+	h := startSession(t, Options{Role: config.RoleWorker, Config: config.Default(), Network: app.Local}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: prepareModel})
+	h.await(t, func(s sessionSnapshot) bool { return s.modelPrepared })
+	missing.Store(true)
+	h.act(action{kind: testStartup})
+	h.await(t, func(s sessionSnapshot) bool {
+		return s.phase == idle && !s.modelPrepared && !s.startupVerified && strings.Contains(s.notice, "/setup")
+	})
+}
+
+func TestStartupProbeReportsFailureAndJoinsOnCancel(t *testing.T) {
+	e := testEffects()
+	started, stopped := make(chan struct{}), make(chan struct{})
+	attempt := 0
+	e.diagnose = func(ctx context.Context, _ config.Config, _ setup.Layout, _ doctor.Role, _ doctor.Options) (doctor.Report, error) {
+		attempt++
+		if attempt == 1 {
+			return doctor.Report{Checks: []doctor.Check{{State: doctor.Failed, Name: "runtime port", Action: "Choose a free port"}}}, nil
+		}
+		close(started)
+		<-ctx.Done()
+		close(stopped)
+		return doctor.Report{}, ctx.Err()
+	}
+	h := startSession(t, Options{Role: config.RoleWorker, Config: config.Default(), Network: app.Local}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+	h.act(action{kind: prepareModel})
+	h.await(t, func(s sessionSnapshot) bool { return s.modelPrepared })
+	h.act(action{kind: testStartup})
+	h.await(t, func(s sessionSnapshot) bool {
+		return s.phase == idle && !s.startupVerified && strings.Contains(s.notice, "Choose a free port")
+	})
+	h.act(action{kind: testStartup})
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("probe did not start")
+	}
+	h.act(action{kind: cancelOperation})
+	h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy && !s.startupVerified })
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("returned to the workspace before probe cleanup")
+	}
+}
+
 func TestSetupFailureKeepsRecoveryAction(t *testing.T) {
 	e := testEffects()
 	e.check = func(ctx context.Context, o Options) (Options, bool, error) {

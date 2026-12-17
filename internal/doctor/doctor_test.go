@@ -95,7 +95,7 @@ func TestDoctorPreservesPortOwner(t *testing.T) {
 			failed = true
 		}
 	}
-	if err != nil || !failed || created {
+	if err != nil || !failed || created || report.StartupVerified {
 		t.Fatalf("report=%+v created=%v err=%v", report, created, err)
 	}
 	conn, err := net.DialTimeout("tcp4", l.Addr().String(), time.Second)
@@ -206,6 +206,9 @@ func TestDoctorProbeAlwaysReaps(t *testing.T) {
 			}
 			if !cancelStart && err != nil {
 				t.Fatal(err)
+			}
+			if report.StartupVerified == cancelStart {
+				t.Fatalf("startup verified = %v after cancellation = %v", report.StartupVerified, cancelStart)
 			}
 			if cancelStart {
 				if !errors.Is(err, context.Canceled) {

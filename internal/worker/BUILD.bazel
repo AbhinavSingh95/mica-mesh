@@ -12,6 +12,7 @@ go_library(
     importpath = "github.com/AbhinavSingh95/mica-mesh/internal/worker",
     visibility = ["//:__subpackages__"],
     deps = [
+        "//internal/config",
         "//internal/protocol",
         "//internal/runtime",
         "//protocol/mesh/v1:mesh",

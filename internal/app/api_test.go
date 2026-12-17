@@ -126,12 +126,16 @@ func TestLocalControllerListsAndRoutesAgentModels(t *testing.T) {
 	}
 	checkModels()
 	models := config.ReleaseModels()
-	runtimes := [2]*fakeruntime.Runtime{fakeruntime.New(), fakeruntime.New()}
-	for i, index := range []int{1, 0} {
+	runtimes := make([]*fakeruntime.Runtime, len(models))
+	var ids []string
+	// Register the default last. It must not appear before its Agent does.
+	for i := len(models) - 1; i >= 0; i-- {
+		model := models[i]
 		agent := localConfig()
 		agent.ControllerAddress = controller.ControllerAddress()
-		agent.Model, agent.ModelDescriptor = models[index].ID, models[index].Model
-		rt := runtimes[index]
+		agent.Model, agent.ModelDescriptor = model.ID, model.Model
+		rt := fakeruntime.New()
+		runtimes[i] = rt
 		rt.Events = []mesh.Event{{Kind: mesh.EventStarted}, {Kind: mesh.EventCompleted, FinishReason: "stop"}}
 		listener := localListener(t, agent.WorkerListen)
 		p, err := startWithDiscovery(context.Background(), agent, config.RoleWorker, rt, nil, listener, nil, Options{Network: Local}, testDiscovery())
@@ -144,13 +148,14 @@ func TestLocalControllerListsAndRoutesAgentModels(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		waitForReadyAgents(t, controller, i+1)
-		if i == 0 {
-			checkModels(models[1].ID)
+		ids = append(ids, model.ID)
+		waitForReadyAgents(t, controller, len(ids))
+		slices.Sort(ids)
+		checkModels(ids...)
+		if i != 0 {
 			send(models[0].ID, http.StatusNotFound)
 		}
 	}
-	checkModels(models[0].ID, models[1].ID)
 	for i, model := range models {
 		send(model.ID, http.StatusOK)
 		if got := runtimes[i].Received(); len(got) != 1 || got[0].ModelID != model.ID {

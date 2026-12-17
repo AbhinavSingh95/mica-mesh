@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"io"
 	"os"
 	"slices"
 	"time"
 
+	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"golang.org/x/sys/unix"
 )
 
@@ -51,9 +51,30 @@ func receiptName(release Release, model config.ReleaseModel) string {
 	return name + ".json"
 }
 
-// HasModelFile reports whether setup can check a local copy, even if this
-// release has no receipt. Only Prepare verifies the contents before reuse.
-func (l Layout) HasModelFile() (found bool, err error) {
+// ModelFiles returns a read-only snapshot of local copies by release model ID.
+// A missing key means the file could not be checked. False means it is absent.
+func (l Layout) ModelFiles(ctx context.Context) map[string]bool {
+	files := make(map[string]bool)
+	root, err := l.ManagedDataRoot()
+	if err != nil {
+		return files
+	}
+	l.DataRoot = root
+	for _, model := range config.ReleaseModels() {
+		if ctx.Err() != nil {
+			return nil
+		}
+		l.model = model
+		if found, err := l.HasModelFile(ctx); err == nil {
+			files[model.ID] = found
+		}
+	}
+	return files
+}
+
+// HasModelFile checks the path and size even if this release has no receipt.
+// Only Prepare verifies the contents before reuse.
+func (l Layout) HasModelFile(ctx context.Context) (found bool, err error) {
 	root, err := openDataRoot(l.DataRoot, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -62,14 +83,11 @@ func (l Layout) HasModelFile() (found bool, err error) {
 		return false, err
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
-	file, err := openModelFile(root, l.selectedModel())
+	err = checkModelFile(ctx, root, l.selectedModel())
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	return true, file.Close()
+	return err == nil, err
 }
 
 // LoadInstallation resolves prepared paths without network access or writes.
@@ -94,7 +112,7 @@ func LoadInstallation(ctx context.Context, layout Layout, release Release) (resu
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
 	model := layout.selectedModel()
-	file, err := openPrepared(root, "installations/"+receiptName(release, model), "setup receipt")
+	file, err := openPrepared(root, "installations/"+receiptName(release, model), "setup receipt", model.ID)
 	if err != nil {
 		return Installation{}, err
 	}
@@ -117,12 +135,8 @@ func LoadInstallation(ctx context.Context, layout Layout, release Release) (resu
 	if record.Schema != 1 || record.Version != release.Version || record.Architecture != release.Architecture || record.Backend != release.Backend || record.RuntimeVersion != release.RuntimeVersion || record.RuntimeCommit != release.RuntimeCommit || !slices.Equal(record.Files, release.Files) || record.Model != modelRecord(model) || record.VerifiedAt.IsZero() {
 		return Installation{}, fmt.Errorf("%w: it differs from the installed release or pinned model", errReceiptUnusable)
 	}
-	modelFile, err := openModelFile(root, model)
-	if err != nil {
+	if err := checkModelFile(ctx, root, model); err != nil {
 		return Installation{}, err
-	}
-	if err := errors.Join(checkFileSize(ctx, modelFile, model.Size, false), modelFile.Close()); err != nil {
-		return Installation{}, fmt.Errorf("check prepared model: %w; move it aside, then run mica-mesh setup", err)
 	}
 	releaseFD, err := unix.Open(layout.ReleaseRoot, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -145,13 +159,20 @@ func LoadInstallation(ctx context.Context, layout Layout, release Release) (resu
 	return installation(layout, release, model), nil
 }
 
-func openModelFile(root *os.File, model config.ReleaseModel) (*os.File, error) {
-	return openPrepared(root, "models/"+model.SHA256+"/model.gguf", "prepared model")
+func checkModelFile(ctx context.Context, root *os.File, model config.ReleaseModel) error {
+	file, err := openPrepared(root, "models/"+model.SHA256+"/model.gguf", "prepared model", model.ID)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(checkFileSize(ctx, file, model.Size, false), file.Close()); err != nil {
+		return fmt.Errorf("check prepared model: %w; move it aside, then run %s", err, CommandForModel(model.ID))
+	}
+	return nil
 }
 
 // openPrepared opens a managed file. A missing file needs only setup, which
 // ErrNotPrepared names; setup refuses to replace an unsafe entry.
-func openPrepared(root *os.File, name, what string) (*os.File, error) {
+func openPrepared(root *os.File, name, what, modelID string) (*os.File, error) {
 	file, err := openRegular(int(root.Fd()), name)
 	switch {
 	case err == nil:
@@ -159,7 +180,7 @@ func openPrepared(root *os.File, name, what string) (*os.File, error) {
 	case errors.Is(err, os.ErrNotExist):
 		return nil, fmt.Errorf("open %s: %w", what, err)
 	}
-	return nil, fmt.Errorf("open %s: %w; move it aside, then run mica-mesh setup", what, err)
+	return nil, fmt.Errorf("open %s: %w; move it aside, then run %s", what, err, CommandForModel(modelID))
 }
 func checkFileSize(ctx context.Context, file *os.File, size int64, executable bool) error {
 	if err := ctx.Err(); err != nil {

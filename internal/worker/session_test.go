@@ -15,13 +15,30 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 func TestRemoteRefusalSurvivesTransportRetries(t *testing.T) {
-	lost := remoteProblem(codes.Unavailable, "")
-	denied := remoteProblem(codes.PermissionDenied, lost)
-	if !strings.Contains(lost, "Reconnecting") || !strings.Contains(denied, "/enrol") || remoteProblem(codes.Unavailable, denied) != denied {
+	offline := status.Error(codes.Unavailable, "offline")
+	lost := remoteProblem(offline, "", "")
+	denied := remoteProblem(status.Error(codes.PermissionDenied, "revoked"), "", lost)
+	if !strings.Contains(lost, "Reconnecting") || !strings.Contains(denied, "/enrol") || remoteProblem(offline, "", denied) != denied {
 		t.Errorf("misleading reconnect guidance: %q then %q", lost, denied)
+	}
+}
+
+func TestRemoteModelRefusalFromOlderController(t *testing.T) {
+	const id = "qwen2.5-coder-7b-instruct-q4_k_m"
+	legacy := status.Error(codes.FailedPrecondition, "model is outside the release list")
+	problem := remoteProblem(legacy, id, "")
+	for _, want := range []string{"Qwen2.5 Coder 7B", "Update the Controller", "choose another model"} {
+		if !strings.Contains(problem, want) {
+			t.Errorf("missing %q in %q", want, problem)
+		}
+	}
+	other := remoteProblem(status.Error(codes.FailedPrecondition, "private details"), id, problem)
+	if !strings.Contains(other, "compatible versions") || strings.Contains(other, "private details") {
+		t.Errorf("unrelated rejection: %q", other)
 	}
 }
 

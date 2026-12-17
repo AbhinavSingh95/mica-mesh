@@ -36,6 +36,7 @@ type controllerConnection struct {
 type sessionEffects struct {
 	loadProfile func(context.Context, Options) (setup.HardwareProfile, string, error)
 	profile     func(context.Context, Options) (setup.HardwareProfile, string, error)
+	pressure    func() hardware.Pressure
 	check       func(context.Context, Options) (Options, bool, error)
 	prepare     func(context.Context, Options, func(setup.Progress) error) (config.Config, error)
 	start       func(context.Context, config.Config, config.Role, app.Options) (*roleHandle, error)
@@ -49,7 +50,7 @@ type sessionEffects struct {
 func productionEffects() sessionEffects {
 	return sessionEffects{
 		check: checkAgentFiles, prepare: prepareAgentFiles,
-		loadProfile: loadAgentProfile, profile: collectAgentProfile,
+		loadProfile: loadAgentProfile, profile: collectAgentProfile, pressure: hardware.CurrentPressure,
 		start: func(ctx context.Context, cfg config.Config, role config.Role, o app.Options) (*roleHandle, error) {
 			p, err := app.Start(ctx, cfg, role, o)
 			if err != nil {
@@ -72,6 +73,24 @@ func validateRole(o Options) error {
 		return config.ValidateLocal(o.Config, o.Role)
 	}
 	return config.Validate(o.Config, o.Role)
+}
+
+func (e sessionEffects) testStartup(ctx context.Context, o Options) error {
+	report, err := e.diagnose(ctx, o.Config, o.Layout, doctor.Agent, doctor.Options{
+		Mode: doctor.Probe, Local: o.Network == app.Local, OutboundOnly: true,
+	})
+	if err != nil {
+		return err
+	}
+	for _, check := range report.Checks {
+		if check.State == doctor.Failed {
+			return fmt.Errorf("%s: %s. %s", check.Name, check.Detail, check.Action)
+		}
+	}
+	if !report.StartupVerified {
+		return errors.New("startup was skipped. Use /doctor to check the Agent")
+	}
+	return nil
 }
 
 // Resolve roots at the Agent boundary, so a missing bundle cannot block Controller.
@@ -148,6 +167,7 @@ func collectAgentProfile(ctx context.Context, o Options) (setup.HardwareProfile,
 		return setup.HardwareProfile{}, "", err
 	}
 	p := setup.HardwareProfile{Schema: 1, CapturedAt: time.Now().UTC(), OS: runtime.GOOS, Hardware: hardware.Profile(ctx)}
+	p.MetalBudgetBytes = hardware.MetalBudget()
 	if err := ctx.Err(); err != nil {
 		return setup.HardwareProfile{}, "", err
 	}

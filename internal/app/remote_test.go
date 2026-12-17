@@ -497,6 +497,18 @@ func TestRemoteModelChangeRequiresVerifiedRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		unknown := next
+		unknown.ID = "future-model"
+		rejected := m.startAgent(mac, unknown, fakeruntime.New())
+		waitAgent(t, rejected, func(s AgentStatus) bool {
+			return strings.Contains(s.Membership.Problem, "does not support this model")
+		})
+		checkModel(original.ID, 200)
+		checkModel(unknown.ID, 404)
+		if err := rejected.Close(); err != nil {
+			t.Fatal(err)
+		}
+
 		rt := fakeruntime.New()
 		rt.StartError = mesh.ErrInvalidInput
 		failed := m.startAgent(mac, next, rt)
@@ -518,7 +530,9 @@ func TestRemoteModelChangeRequiresVerifiedRuntime(t *testing.T) {
 
 func TestRemoteModelRoutingAndRestart(t *testing.T) {
 	withRemoteMesh(t, func(m *remoteMesh) {
-		models := config.ReleaseModels()
+		// Overlap two requests with different context budgets.
+		release := config.ReleaseModels()
+		models := [2]config.ReleaseModel{release[0], release[2]}
 		var macs [2]string
 		var agents [2]*Process
 		var runtimes [2]*fakeruntime.Runtime
