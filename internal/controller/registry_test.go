@@ -306,12 +306,12 @@ func TestReleaseExactlyOnce(t *testing.T) {
 		t.Fatal("release must succeed exactly once")
 	}
 	_, err := r.Reserve(runtime.Request{ModelID: model().ID, ID: id(102)}, receipt)
-	code(t, err, codes.Unavailable)
+	code(t, err, codes.ResourceExhausted)
 	if err := r.Heartbeat(id(1), report(), receipt); err != nil {
 		t.Fatal(err)
 	}
 	_, err = r.Reserve(runtime.Request{ModelID: model().ID, ID: id(102)}, receipt)
-	code(t, err, codes.Unavailable)
+	code(t, err, codes.ResourceExhausted)
 	probe(t, r, 1, report())
 	reserve(t, r, 102, receipt)
 }
@@ -352,7 +352,7 @@ func TestLateProbeCannotRestoreReady(t *testing.T) {
 		t.Fatal("pre-release probe accepted")
 	}
 	_, err := r.Reserve(runtime.Request{ModelID: model().ID, ID: id(102)}, receipt)
-	code(t, err, codes.Unavailable)
+	code(t, err, codes.ResourceExhausted)
 }
 func TestExpiryUsesReceiptTime(t *testing.T) {
 	r := newRegistry()
@@ -392,7 +392,7 @@ func TestHeartbeatRefreshDoesNotProbeOrLoseReservation(t *testing.T) {
 	if !r.Release(held) {
 		t.Fatal("heartbeat lost reservation")
 	}
-	state(t, r, receipt.Add(18*time.Second), meshv1.WorkerState_WORKER_STATE_STARTING)
+	state(t, r, receipt.Add(18*time.Second), meshv1.WorkerState_WORKER_STATE_BUSY)
 	state(t, r, receipt.Add(19*time.Second), meshv1.WorkerState_WORKER_STATE_UNAVAILABLE)
 }
 
@@ -541,7 +541,7 @@ func TestReportedActivityRequiresIdleProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = r.Reserve(runtime.Request{ModelID: model().ID, ID: id(101)}, receipt)
-	code(t, err, codes.Unavailable)
+	code(t, err, codes.ResourceExhausted)
 	probe(t, r, 1, active)
 	_, err = r.Reserve(runtime.Request{ModelID: model().ID, ID: id(101)}, receipt)
 	code(t, err, codes.ResourceExhausted)
@@ -680,7 +680,7 @@ func TestReleasePreservesConfirmedCleanupOccupancy(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = r.Reserve(runtime.Request{ModelID: model().ID, ID: id(102)}, receipt)
-	code(t, err, codes.Unavailable)
+	code(t, err, codes.ResourceExhausted)
 	probe(t, r, 1, report())
 	reserve(t, r, 102, receipt)
 }

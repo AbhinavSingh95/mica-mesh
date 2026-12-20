@@ -244,19 +244,19 @@ After the first streaming chunk, the same error objects arrive as an SSE event, 
 
 ## Busy Agents and retries
 
-Each Agent runs one request at a time. The mesh has no queue. If every healthy Agent is busy, the Controller rejects the request at once with 429. With two Agents, at most two requests run at the same time.
+Each Agent runs one request at a time. The mesh has no queue. If every eligible Agent is busy, the Controller rejects the request at once with 429. With two Agents, at most two requests run at the same time.
 
 The mesh never retries a request. After the Controller sends a request to an Agent, it never sends the same request to another Agent, even if no text arrived. Your application decides what to do.
 
-After a request ends, the Agent stays busy until its runtime confirms that cleanup is complete. This also applies after you cancel a request. The Controller then checks the Agent before it sends new work to it. In local tests, this check took a fraction of a second. A request that arrives during this interval can receive 429 or 503.
+After a request finishes or you cancel it, the Agent stays busy until the Controller confirms it is idle. If you pin a model with one Agent, a new request gets 429 during cleanup. If that Agent goes offline, the Controller returns 503.
 
-We recommend this policy:
+Use the status code to decide when to retry.
 
-- For 429 and 503, wait a short time and retry. Increase the delay after each attempt, and set a maximum number of attempts. The API does not send a `Retry-After` header.
+- For 429, wait a short time and retry. Increase the delay after each attempt, and set a maximum number of attempts. The API does not send a `Retry-After` header.
 - For 400, 404, 405, and 413, do not retry. Correct the request.
-- For 500 and 504, decide if a new request is safe for your application. The first request may have produced output.
+- For 500, 503, and 504, check that an Agent is ready and decide if a new request is safe. The first request may have run even if you received no text.
 
-The official OpenAI SDKs retry 429 and 5xx responses two times by default. Each retry is a new request. A retried 429 is safe, because the mesh rejected the request before inference. A retried 500 or 504 can run inference again. To use the policy above, turn off SDK retries. See [Compatibility status](#compatibility-status).
+The official OpenAI SDKs retry 429 and 5xx responses two times by default. Each retry is a new request. To use the policy above, turn off SDK retries. See [Compatibility status](#compatibility-status).
 
 ## Cancellation and time limits
 

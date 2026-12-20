@@ -430,7 +430,7 @@ func TestPostRequestNeedsFreshIdleProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = s.registry.Reserve(mesh.Request{ModelID: r.Model.Id, ID: serviceID(102)}, time.Now())
-	wantCode(t, err, codes.Unavailable)
+	wantCode(t, err, codes.ResourceExhausted)
 	busy.Store(true)
 	s.probeWorker(r.WorkerId)
 	_, err = s.registry.Reserve(mesh.Request{ModelID: r.Model.Id, ID: serviceID(102)}, time.Now())
@@ -877,10 +877,8 @@ func TestRunAutomaticallyRequiresFreshIdleProof(t *testing.T) {
 	cleaning := make(chan struct{}, 1)
 	cleaned := make(chan struct{}, 1)
 	cleanup := make(chan struct{})
-	var probes atomic.Int32
 	w := &rpcWorker{
 		health: func(context.Context) (*meshv1.HealthResponse, error) {
-			probes.Add(1)
 			report := idleReport()
 			report.Active = active.Load()
 			return &meshv1.HealthResponse{WorkerId: serviceID(1), Report: report}, nil
@@ -916,28 +914,22 @@ func TestRunAutomaticallyRequiresFreshIdleProof(t *testing.T) {
 	if _, err := c.RegisterWorker(control, r); err != nil {
 		t.Fatal(err)
 	}
-	awaitClusterState(t, c, meshv1.WorkerState_WORKER_STATE_READY)
+	awaitUnreservedProbe(t, c, meshv1.WorkerState_WORKER_STATE_READY)
 	ctx, cancel := context.WithCancel(context.Background())
 	call := callInference(t, c, ctx)
 	if e, err := call.Recv(); err != nil || e.GetStarted() == nil {
 		t.Fatalf("no admission: %v/%v", e, err)
 	}
-	beforeRelease := probes.Load()
 	cancel()
 	await(t, cleaning)
-	// Observing busy alone could be the old reservation. A fresh reverse probe is
-	// required, so wait on the bounded status reader until the reservation is gone.
-	row := awaitUnreservedBusy(t, c)
-	if row.State != meshv1.WorkerState_WORKER_STATE_BUSY || probes.Load() <= beforeRelease {
-		t.Fatalf("release skipped fresh occupied proof: %v", row)
-	}
+	// Only the health probe reports activity in this fixture. The Agent is
+	// already busy while the Controller waits for that probe.
+	awaitUnreservedProbe(t, c, meshv1.WorkerState_WORKER_STATE_BUSY)
 	if _, err := c.Heartbeat(control, &meshv1.HeartbeatRequest{WorkerId: r.WorkerId, Report: idleReport()}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := receive(t, callInference(t, c, control))
-	if status.Code(err) != codes.Unavailable && status.Code(err) != codes.ResourceExhausted {
-		t.Fatalf("cleanup admitted overlap: %v", err)
-	}
+	wantCode(t, err, codes.ResourceExhausted)
 	close(cleanup)
 	// The worker caller owns cleanup; explicit completion is a real gate, and a
 	// heartbeat only queues a reverse proof rather than making the worker ready.
@@ -945,10 +937,12 @@ func TestRunAutomaticallyRequiresFreshIdleProof(t *testing.T) {
 	if _, err := c.Heartbeat(control, &meshv1.HeartbeatRequest{WorkerId: r.WorkerId, Report: idleReport()}); err != nil {
 		t.Fatal(err)
 	}
-	awaitClusterState(t, c, meshv1.WorkerState_WORKER_STATE_READY)
+	awaitUnreservedProbe(t, c, meshv1.WorkerState_WORKER_STATE_READY)
 }
-func awaitClusterState(t *testing.T, c meshv1.ControllerServiceClient, want meshv1.WorkerState) *meshv1.WorkerInfo {
+
+func awaitUnreservedProbe(t *testing.T, c meshv1.ControllerServiceClient, want meshv1.WorkerState) {
 	t.Helper()
+	wantActive := want == meshv1.WorkerState_WORKER_STATE_BUSY
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	tick := time.NewTicker(5 * time.Millisecond)
@@ -958,37 +952,20 @@ func awaitClusterState(t *testing.T, c meshv1.ControllerServiceClient, want mesh
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(statusReply.Workers) == 1 && statusReply.Workers[0].State == want {
-			return statusReply.Workers[0]
+		if len(statusReply.Workers) == 1 {
+			row := statusReply.Workers[0]
+			if row.ReservedRequestId == nil && row.State == want && row.Report.GetActive() == wantActive {
+				return
+			}
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("status did not reach %v: %v", want, statusReply)
+			t.Fatalf("expected probe to confirm %v without a reservation: %v", want, statusReply)
 		case <-tick.C:
 		}
 	}
 }
-func awaitUnreservedBusy(t *testing.T, c meshv1.ControllerServiceClient) *meshv1.WorkerInfo {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		statusReply, err := c.GetClusterStatus(ctx, &meshv1.GetClusterStatusRequest{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(statusReply.Workers) == 1 && statusReply.Workers[0].ReservedRequestId == nil && statusReply.Workers[0].State == meshv1.WorkerState_WORKER_STATE_BUSY {
-			return statusReply.Workers[0]
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("status retained reservation")
-		case <-tick.C:
-		}
-	}
-}
+
 func TestCloseCancelsAssignedRequestAndRejectsAdmission(t *testing.T) {
 	workerDone := make(chan struct{}, 1)
 	w := &rpcWorker{generate: func(r *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {

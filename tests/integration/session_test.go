@@ -47,7 +47,7 @@ func TestSessionOutputFailureKeepsRemoteCleanupOwned(t *testing.T) {
 		t.Fatalf("local display failure erased remote ownership: %v", report)
 	}
 	err = session.Generate(f.ctx, request(), func(*meshv1.InferenceEvent) error { return nil })
-	if code := status.Code(err); code != codes.Unavailable && code != codes.ResourceExhausted {
+	if status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("cleanup admission returned %v", err)
 	}
 	if rt.attempts() != 1 {
