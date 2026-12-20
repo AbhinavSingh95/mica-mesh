@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"slices"
@@ -105,6 +107,49 @@ func checkAPIModels(t *testing.T, base, key string, want ...string) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("models = %v, want %v", got, want)
+	}
+}
+
+func TestControllerExplainsRejectedChatRequests(t *testing.T) {
+	cfg := localConfig()
+	controller, err := Start(t.Context(), cfg, config.RoleController, Options{Network: Local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := controller.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	// No Agent is running. Both HTTP and mesh validation can reject a request
+	// before an Agent has a request ID to show.
+	url := controller.APIBaseURL() + "/chat/completions"
+	prompt := `{"model":"` + cfg.Model + `","messages":[{"role":"user","content":"private-text`
+	for _, tc := range []struct {
+		body, code, detail string
+		status             int
+	}{
+		{prompt + strings.Repeat("x", mesh.BaseInputBytes) + `"}],"stream":true}`, "invalid_request", "16 KiB", 400},
+		{prompt + `"}]}`, "mesh_unavailable", "Agent", 503},
+		{prompt + `"}],"private-field":true}`, "unsupported_parameter", "unsupported field", 400},
+	} {
+		var logs strings.Builder
+		previous := log.Writer()
+		log.SetOutput(&logs)
+		r, err := postAPI(t, url, tc.body)
+		log.SetOutput(previous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		id := r.Header.Get("X-Request-Id")
+		got := logs.String()
+		if r.StatusCode != tc.status || id == "" || strings.Count(got, id) != 1 ||
+			!strings.Contains(got, fmt.Sprintf("http_status=%d", tc.status)) || !strings.Contains(got, tc.code) ||
+			!strings.Contains(got, tc.detail) || strings.Contains(got, "private-") {
+			t.Errorf("HTTP %d, request %q, log %q", r.StatusCode, id, got)
+		}
 	}
 }
 

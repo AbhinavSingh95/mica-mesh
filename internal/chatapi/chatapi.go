@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -176,7 +177,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Request-Id", id)
 	in, req, includeUsage, apiErr := decode(w, r, id)
 	if apiErr != nil {
-		writeError(w, apiErr)
+		writeChatError(w, id, apiErr)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), requestLifetime)
@@ -202,7 +203,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if apiErr := h.classify(ctx, err); apiErr != nil {
-			writeError(w, apiErr)
+			writeChatError(w, id, apiErr)
 		}
 		return
 	}
@@ -300,7 +301,7 @@ func (h *handler) stream(ctx context.Context, w http.ResponseWriter, req *meshv1
 		return
 	}
 	if !started {
-		writeError(w, apiErr)
+		writeChatError(w, req.RequestId, apiErr)
 		return
 	}
 	// Headers are sent: report the failure in the stream and omit [DONE].
@@ -578,6 +579,17 @@ func usageOf(c *meshv1.Completed) *usage {
 		return nil
 	}
 	return &usage{*c.InputTokens, *c.OutputTokens, *c.InputTokens + *c.OutputTokens}
+}
+
+// A chat request can fail before an Agent has a request ID to log.
+func writeChatError(w http.ResponseWriter, id string, e *apiError) {
+	reason := e.Message
+	if e.Code == "unsupported_parameter" {
+		// The response names the field, which can contain arbitrary client text.
+		reason = "Check the response for the unsupported field."
+	}
+	slog.Warn("chat request failed", "http_status", e.status, "code", e.Code, "reason", reason, "request_id", id)
+	writeError(w, e)
 }
 
 func writeError(w http.ResponseWriter, e *apiError) {

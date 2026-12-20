@@ -206,9 +206,11 @@ If the Controller stops during a stream, the error event has the code `controlle
 
 ### Request ID
 
-The Controller creates a UUID for each `POST /v1/chat/completions` request. It returns the UUID in the `X-Request-Id` header, also with errors. The response `id` is `chatcmpl-` followed by the same UUID.
+The Controller assigns a UUID to each `POST /v1/chat/completions` request that passes the access check. It returns the UUID in the `X-Request-Id` header, including on validation errors. The response `id` is `chatcmpl-` followed by the same UUID.
 
-For each admitted request, the Controller and the Agent each write a `request finished` log line with this value as `request_id`. Give the request ID when you report a problem. The logs do not contain prompts or answers.
+Look for the same `request_id` in the logs. If the Controller returns an HTTP error, its `chat request failed` entry gives the status, error code and reason. For an unsupported field, only the response names the field. If the Controller rejected the request before dispatch, the Agent has no entry for it.
+
+For each admitted request, the Controller and the Agent log `request finished`. Give the request ID when you report a problem. The logs do not contain prompts or answers.
 
 ## Errors
 

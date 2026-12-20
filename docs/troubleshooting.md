@@ -209,6 +209,8 @@ See the [discovery rules](api.md#get-v1models) for pinned models and saved remot
 
 ## Requests that fail
 
+If your app hides the error or reports a different status, check the Controller's `/logs` or its plain service log. Find `chat request failed` by time or [request ID](api.md#request-id). For example, a 400 with a message size limit means you need to send less text. Restarting the Agent with the same settings will not help.
+
 - **Input too long.** Check the [context budget](api.md#context-budget) for your model. It includes the formatted prompt and the full output allowance. A request that does not fit fails with `Input plus output limit exceeds the model context on the Agent. Shorten the input or lower the output limit.` Shorten the prompt, or lower `--max-output-tokens`. A CLI prompt has a 16 KiB limit including the system message. For apps, check `context_length` and `max_input_bytes` in `GET /v1/models`. If Coder 7B starts at 8,192 under memory pressure, close unused apps and restart the Agent.
 - **Partial answer.** If a request fails after text arrives, the text stays visible. Send a new prompt to try again.
 - **Time limit.** Each test prompt has a time limit of 300 seconds or less (`--timeout`).
