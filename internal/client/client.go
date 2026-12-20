@@ -22,7 +22,7 @@ import (
 const DefaultSystemMessage = "You are a helpful assistant."
 
 // MaxPromptBytes leaves room for DefaultSystemMessage within the request input limit.
-const MaxPromptBytes = runtime.MaxInputBytes - len(DefaultSystemMessage)
+const MaxPromptBytes = runtime.BaseInputBytes - len(DefaultSystemMessage)
 
 // PromptRequest builds one independent CLI request. Earlier prompts are never included.
 func PromptRequest(id, modelID, prompt string, maxOutputTokens int) *meshv1.InferenceRequest {
@@ -66,7 +66,7 @@ func New(address string) (*Client, error) {
 	conn, err := grpc.NewClient("passthrough:///"+address,
 		grpc.WithNoProxy(), // Mesh peers connect directly; proxy settings are for downloads.
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes)))
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallSendMsgSize(protocol.RequestMessageBytes)))
 	if err != nil {
 		return nil, err
 	}

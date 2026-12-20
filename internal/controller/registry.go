@@ -97,31 +97,45 @@ func NewRemoteRegistry(model runtime.Model, authority *remote.Authority) *Regist
 	return r
 }
 
-// ModelIDs returns the IDs advertised to applications. A busy Agent still
-// serves its model. Registration alone does not prove that the model loaded.
-func (r *Registry) ModelIDs() ([]string, error) {
-	if r.authority != nil {
-		ids, err := r.authority.Models()
-		if err != nil || len(ids) > 0 {
-			return ids, err
-		}
-	} else if r.agentModels {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		now := time.Now()
-		var ids []string
-		for _, w := range r.workers {
-			if w.expired(now) || (w.probeState != probeIdle && w.probeState != probeOccupied) {
-				continue
-			}
-			if id := w.info.Model.Id; !slices.Contains(ids, id) {
-				ids = append(ids, id)
-			}
-		}
-		slices.Sort(ids)
-		return ids, nil
+// Models reports the largest verified context per ID, including busy Agents.
+// A pinned Controller still lists its configured model while offline.
+func (r *Registry) Models() []runtime.Model {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	var models []runtime.Model
+	if !r.agentModels {
+		models = append(models, r.model)
 	}
-	return []string{r.model.ID}, nil
+	for _, w := range r.workers {
+		if !w.advertised(now) {
+			continue
+		}
+		m := w.info.Model
+		i := slices.IndexFunc(models, func(v runtime.Model) bool { return v.ID == m.Id })
+		if i < 0 {
+			models = append(models, runtime.Model{ID: m.Id, SHA256: m.Sha256, ContextTokens: int(m.ContextTokens)})
+		} else {
+			models[i].ContextTokens = max(models[i].ContextTokens, int(m.ContextTokens))
+		}
+	}
+	slices.SortFunc(models, func(a, b runtime.Model) int { return strings.Compare(a.ID, b.ID) })
+	return models
+}
+
+func (w *worker) advertised(now time.Time) bool {
+	return !w.expired(now) && w.info.Report.PauseReason == "" &&
+		w.info.Report.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_READY &&
+		(w.probeState == probeIdle || w.probeState == probeOccupied)
+}
+
+// An app may still request a model after its last Agent disconnects.
+// Saved assignments distinguish offline from unknown without advertising either.
+func (r *Registry) assigned(modelID string) (bool, error) {
+	if r.authority == nil {
+		return slices.ContainsFunc(r.Models(), func(m runtime.Model) bool { return m.ID == modelID }), nil
+	}
+	return r.authority.HasAssignment(modelID, r.model.ID)
 }
 
 // Register creates or refreshes membership but requires a new reverse probe.
@@ -141,7 +155,7 @@ func (r *Registry) registerValidated(info *meshv1.RegisterWorkerRequest, now tim
 	if exists && w.info.Endpoint != info.Endpoint && !remote {
 		return status.Error(codes.FailedPrecondition, "worker endpoint changed; restart the worker to use a new endpoint")
 	}
-	if exists && !remote && w.info.Model.Id != info.Model.Id {
+	if exists && !remote && (w.info.Model.Id != info.Model.Id || w.info.Model.ContextTokens != info.Model.ContextTokens) {
 		return status.Error(codes.FailedPrecondition, "worker model changed; restart the worker to use a new model")
 	}
 	if !exists {
@@ -202,7 +216,8 @@ func (r *Registry) Heartbeat(workerID string, report *meshv1.WorkerReport, now t
 // Reserve immediately selects a ready idle worker in stable round-robin order.
 // Occupied reachable ready workers yield ResourceExhausted; pending health proof
 // alone yields Unavailable. No requests are queued.
-func (r *Registry) Reserve(modelID, requestID string, now time.Time) (Reservation, error) {
+func (r *Registry) Reserve(req runtime.Request, now time.Time) (Reservation, error) {
+	modelID, requestID := req.ModelID, req.ID
 	if err := uuid.Validate(requestID); err != nil {
 		return Reservation{}, status.Error(codes.InvalidArgument, "request_id must be a UUID")
 	}
@@ -211,11 +226,32 @@ func (r *Registry) Reserve(modelID, requestID string, now time.Time) (Reservatio
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Only the Agent has the tokenizer. Route small requests round-robin.
+	// When a smaller window might overflow, use the widest verified pool
+	// (even if busy) rather than risk rejecting a valid request by chance.
+	widest := 0
+	if !r.agentModels {
+		widest = r.model.ContextTokens
+	}
+	for _, w := range r.workers {
+		if w.info.Model.Id == modelID && w.advertised(now) {
+			widest = max(widest, int(w.info.Model.ContextTokens))
+		}
+	}
+	size := runtime.MessageBytes(req.Messages)
+	if widest != 0 {
+		if err := runtime.CheckInputSize(size, runtime.InputByteLimit(widest)); err != nil {
+			return Reservation{}, status.Error(codes.InvalidArgument, err.Error())
+		}
+	}
+	// Byte-level tokenization needs at most one token per byte of text.
+	// Include room for Qwen role markers and its default system message.
+	required := min(widest, size+32*len(req.Messages)+128+req.MaxOutputTokens)
 	busy := false
 	for offset := 0; offset < len(r.order); offset++ {
 		i := (r.next + offset) % len(r.order)
 		w := r.workers[r.order[i]]
-		if w.info.Model.Id != modelID {
+		if w.info.Model.Id != modelID || int(w.info.Model.ContextTokens) < required {
 			continue
 		}
 		switch w.state(now) {
@@ -276,7 +312,7 @@ func (r *Registry) Snapshot(now time.Time) []*meshv1.WorkerInfo {
 			Hardware: info.Hardware, RuntimeVersion: info.RuntimeVersion, Model: info.Model, Capacity: info.Capacity,
 			Report: info.Report, State: w.state(now), HeartbeatAgeMilliseconds: uint64(age / time.Millisecond), LastError: info.Report.LastError}
 		// An active heartbeat alone cannot advertise an unverified model as busy.
-		if r.agentModels && r.authority == nil && w.probeState == probePending && snapshot.State == meshv1.WorkerState_WORKER_STATE_BUSY {
+		if r.agentModels && w.probeState == probePending && snapshot.State == meshv1.WorkerState_WORKER_STATE_BUSY {
 			snapshot.State = meshv1.WorkerState_WORKER_STATE_STARTING
 		}
 		if w.probeError != "" {
@@ -439,6 +475,11 @@ func (r *Registry) validateRegistration(info *meshv1.RegisterWorkerRequest, remo
 			return protocol.ErrUnlistedModel
 		}
 		model = entry.Model
+	}
+	if entry, ok := config.LookupModel(model.ID); ok && model == entry.Model {
+		if size, supported := entry.Context(int(info.Model.ContextTokens)); supported {
+			model.ContextTokens = size.Tokens
+		}
 	}
 	digest, digestErr := hex.DecodeString(info.Model.Sha256)
 	if info.Model.Id != model.ID || digestErr != nil || len(digest) != 32 || !strings.EqualFold(info.Model.Sha256, model.SHA256) || uint64(info.Model.ContextTokens) != uint64(model.ContextTokens) {

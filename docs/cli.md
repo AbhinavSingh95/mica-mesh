@@ -94,15 +94,21 @@ Use `mica-mesh setup --help` to see the models in your installed version. The Co
 | --- | --- | --- | --- | --- |
 | Qwen2.5 0.5B (default) | Quick tests | 491.4 MB | 2,048 tokens | `qwen2.5-0.5b-instruct-q4_k_m` |
 | Qwen2.5 1.5B | General text | 1.12 GB | 2,048 tokens | `qwen2.5-1.5b-instruct-q4_k_m` |
-| [Qwen2.5 Coder 7B](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/tree/13fb94bfda8c8cf22497dc57b78f391a9acb426a) | Coding and review (experimental) | 4.68 GB | 8,192 tokens | `qwen2.5-coder-7b-instruct-q4_k_m` |
+| [Qwen2.5 Coder 7B](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/tree/13fb94bfda8c8cf22497dc57b78f391a9acb426a) | Coding and review (experimental) | 4.68 GB | 8,192, 16,384 or 32,768 tokens | `qwen2.5-coder-7b-instruct-q4_k_m` |
 
 Each model uses Q4_K_M weights. The [context budget](api.md#context-budget) includes the formatted input and the requested output. The input byte limit and output limit still apply.
+
+**Coder 7B context** defaults to **Auto**. At startup, the Agent picks the largest tested window that leaves at least 1 GiB in both the RAM and Metal budgets. It keeps 8,192 tokens if neither upgrade fits, memory pressure is elevated, or a reading is missing. A saved profile gives a preview. The running Agent and `/status` show the actual size.
+
+Highlight Coder 7B and press **←** or **→** to change the window. Press **Enter** to confirm. For a running Agent, use `/stop`, `/model`, then `/start`. The same model file works at all three sizes. Larger prompts take longer to process and use more memory.
+
+For a fixed window, use `mica-mesh agent --model qwen2.5-coder-7b-instruct-q4_k_m --context-tokens 32768`. The Agent uses the requested size even under memory pressure. Update the Controller first. An older Controller can require `--context-tokens 8192`.
 
 **Choose a model** and `/model` show **Downloaded** for a local file of the expected size. The Agent checks its contents before serving. **Download** (↓ in compact views) shows the size of a missing file. If you see **Check file**, select that model and use `/setup` for details.
 
 Press **P** to save or refresh this Mac's hardware profile. This is optional. The Agent estimates each model separately. **All models likely fit** means you can expect to run any one of them at a time. **!** marks a model that may leave too little memory. Highlight it for advice. If an older profile shows **Fit unknown**, press **P** once to refresh it.
 
-The estimates use measurements from the packaged runtime on an M4 Pro. They include the model, the context cache and runtime buffers. The Agent checks total RAM and the recommended Metal budget separately because they share memory. It warns if either estimate leaves less than 1 GiB. Use `/model` for the figures. A warning never changes the model or its context.
+The estimates use measurements from the packaged runtime on an M4 Pro. They include the model, the context cache and runtime buffers. The Agent checks total RAM and the recommended Metal budget separately because they share memory. It warns if either estimate leaves less than 1 GiB. Use `/model` for the figures. A warning leaves your selection unchanged.
 
 The Agent also checks current memory pressure when you save a profile, check or prepare files, or test startup. A warning lasts up to one minute. Close unused apps and press **P** to check again. The saved profile contains no pressure reading.
 
@@ -220,6 +226,7 @@ Write an option as `--name value` or `--name=value`.
 | `--model-path PATH` | `agent`, `start`, `doctor` | Managed model | Absolute path to the pinned GGUF model file |
 | `--runtime-port PORT` | `agent`, `start`, `doctor` | `8080` | Loopback port of the runtime |
 | `--model ID` | `controller`, `agent`, `setup`, `start`, `run`, `doctor` | Local and LAN Controller uses Agent models. Agent and client default to `qwen2.5-0.5b-instruct-q4_k_m`. | Limit the Controller to one model or choose the model to prepare, serve or request |
+| `--context-tokens N` | `agent`, `start --worker`, `doctor --role agent` | Auto | Set one of the model’s listed context sizes for this run. |
 | `--max-output-tokens N` | `controller`, `run` | `128` | Output limit for test prompts, from 1 to 512 |
 | `--timeout DURATION` | `controller`, `run` | `300s` | Time limit for each test prompt, up to `300s` |
 | `--role agent\|controller\|client` | `doctor` | `agent` | Role to check |
@@ -234,7 +241,7 @@ Rules for options:
 - `--local` sets the Controller listener to `127.0.0.1:50051` and the Agent listener to `127.0.0.1:50052`. The Agent then targets `127.0.0.1:50051`. These defaults replace the listener, API, advertise and Controller address values from the configuration file. Explicit flags still apply, but each address must be an IPv4 loopback address.
 - A remote Controller requires a loopback address for its local RPC listener. Use `controller_listen` in the configuration file to select a port. An explicit `--controller-listen` takes precedence.
 - `controller` does not accept `--controller-address`. Use that option with an Agent.
-- Manual paths must be absolute. With only `--model-path`, the Agent uses the installed runtime. The model must match the pinned SHA-256, and the Agent checks it at each start. Builds from source use both manual paths. See [development](development.md).
+- Manual paths must be absolute. With only `--model-path`, the Agent uses the installed runtime. The model must match the pinned SHA-256, and the Agent checks it at each start. [Bazel builds](development.md#run-from-source) can reuse the installed runtime and prepared models.
 - For managed setup, use a release model ID. Use the same `--model` value for `setup` and `agent`.
 
 ## Configuration file
@@ -300,7 +307,7 @@ In guided mode, type `/` to open the command menu. In the Controller, type `/` i
 | Command | Role | Action |
 | --- | --- | --- |
 | `/status` | Both | Show role health, addresses and models. The Agent also shows request activity, identity and its data folder. |
-| `/api` | Controller or remote Agent | Show the base URL, Chat Completions URL and model IDs. Only remote connections need an API key. |
+| `/api` | Controller or remote Agent | Show app URLs, model IDs and limits. Only remote connections need an API key. |
 | `/logs` | Both | Show recent logs from this process |
 | `/doctor` | Both | Check local configuration and files (same as **F2**) |
 | `/help` | Both | Show commands and keys (same as **F1**) |
@@ -343,6 +350,8 @@ The menu shows why a command is unavailable. Use `/stop` before `/setup`, `/star
 | **M** | Stopped Agent workspace | Open `/model`. Use **Up** or **Down** and **Enter** to choose, or **Esc** to keep the current model. |
 | **D** | Agent review, before approval | Show the exact model size, source and storage path. **Esc** closes the details. |
 | **A** | Remote Agent review or workspace | API details (`/api`) |
+| **B** / **C** | API details | Copy the base URL or the full Chat Completions URL. |
+| **1**, **2**, **3** | API details | Copy the model ID beside the number. |
 | **Esc** | Agent network access or workspace download choice | Return to the stopped Agent screen |
 | **Enter** | LAN review, no interface found | Check the LAN again |
 | **Enter** | Stopped remote Agent without a usable credential | Open the invitation file prompt (`/enrol`) |
@@ -376,6 +385,8 @@ The menu shows why a command is unavailable. Use `/stop` before `/setup`, `/star
 | Request cleanup is in progress | Shows that cleanup is in progress. It does not skip cleanup. |
 
 Some keyboards need **Fn** for the function keys.
+
+In `/api`, copy shortcuts use the terminal clipboard (OSC 52). If the terminal blocks the request, select and copy the value manually. The Controller shows its [model list](api.md#get-v1models). A remote Agent shows its own selection, even before it starts. The token count beside each ID covers the input and reserved output together.
 
 ## Screen size and colour
 

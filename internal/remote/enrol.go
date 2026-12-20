@@ -14,7 +14,6 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -216,12 +215,14 @@ func (a *Authority) Assign(cert *x509.Certificate, model string) error {
 	})
 }
 
-func (a *Authority) Models() ([]string, error) {
+// HasAssignment checks a requested model when no Agent can serve it.
+// The bootstrap model is known only when no enrolment has an assignment.
+func (a *Authority) HasAssignment(model, bootstrap string) (bool, error) {
 	entries, err := os.ReadDir(a.dir)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	var ids []string
+	assigned := false
 	for _, entry := range entries {
 		if !strings.HasPrefix(entry.Name(), "agent-") {
 			continue
@@ -231,13 +232,15 @@ func (a *Authority) Models() ([]string, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 		fields := strings.Fields(string(data))
-		if len(fields) == 3 && fields[0] == "issued" && !slices.Contains(ids, fields[2]) {
-			ids = append(ids, fields[2])
+		if len(fields) == 3 && fields[0] == "issued" {
+			if fields[2] == model {
+				return true, nil
+			}
+			assigned = true
 		}
 	}
-	slices.Sort(ids)
-	return ids, nil
+	return !assigned && model == bootstrap, nil
 }

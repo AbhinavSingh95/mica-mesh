@@ -96,6 +96,16 @@ func parse(args []string) (command, error) {
 	f.StringVar(&values.RuntimeBinary, "runtime-binary", values.RuntimeBinary, "absolute llama-server path")
 	f.StringVar(&values.ModelPath, "model-path", values.ModelPath, "absolute GGUF path")
 	f.StringVar(&values.Model, "model", values.Model, "model ID")
+	if c.name == "agent" || c.name == "start" || c.name == "doctor" {
+		f.Func("context-tokens", "Agent context window", func(value string) error {
+			tokens, err := strconv.Atoi(value)
+			if err != nil || tokens <= 0 {
+				return errors.New("use a positive token count or omit the flag for automatic selection")
+			}
+			values.ContextTokens = tokens
+			return nil
+		})
+	}
 	f.IntVar(&values.RuntimePort, "runtime-port", values.RuntimePort, "loopback runtime port")
 	f.IntVar(&values.MaxOutputTokens, "max-output-tokens", values.MaxOutputTokens, "output limit")
 	f.DurationVar(&values.Timeout, "timeout", values.Timeout, "total request budget")
@@ -183,6 +193,9 @@ func parse(args []string) (command, error) {
 		return c, err
 	}
 	cfg := loaded.Config
+	if values.ContextTokens != 0 && !workerRole && c.doctorRole != doctor.Agent {
+		return c, errors.New("--context-tokens requires the Agent role")
+	}
 	if c.local {
 		cfg.LocalDefaults(c.roles)
 	}
@@ -228,6 +241,7 @@ func parse(args []string) (command, error) {
 		case "model":
 			loaded.ModelSet = true
 			cfg.Model = values.Model
+			cfg.ContextTokens = 0
 			if model, ok := config.LookupModel(cfg.Model); ok {
 				cfg.ModelDescriptor = model.Model
 			}
@@ -239,6 +253,9 @@ func parse(args []string) (command, error) {
 			cfg.Timeout = values.Timeout
 		}
 	})
+	if values.ContextTokens != 0 {
+		cfg.ContextTokens = values.ContextTokens
+	}
 	if c.local && c.roles == config.RoleWorker && cfg.ControllerAddress == "" {
 		return c, errors.New("local Agent needs --controller-address 127.0.0.1:PORT")
 	}
@@ -368,6 +385,9 @@ func runInference(ctx context.Context, cfg config.Config, prompt string, stdout,
 			finalDiagnostic(ctx, stderr, "%srequest_id=%s time_to_first_text=%s duration=%s error=%v\n", summaryPrefix(), id, firstText, time.Since(begin), err)
 		}
 	}()
+	if len(prompt) > client.MaxPromptBytes {
+		return fmt.Errorf("prompt exceeds %d bytes. Shorten it or use the application API", client.MaxPromptBytes)
+	}
 	req := client.PromptRequest(id, cfg.Model, prompt, cfg.MaxOutputTokens)
 	if _, err := protocol.ValidateRequest(req, cfg.Model); err != nil {
 		return err
@@ -508,7 +528,7 @@ func clusterStatusWithResolver(ctx context.Context, stdout io.Writer, resolve fu
 		default:
 			state = meshv1.WorkerState_WORKER_STATE_UNAVAILABLE
 		}
-		if _, err := fmt.Fprintf(stdout, "worker_id=%q %s endpoint=%q state=%s runtime_state=%s active=%t active_request_id=%q reserved_request_id=%q capacity=%d model_id=%q runtime_version=%q heartbeat_age_ms=%d pause_reason=%q error=%q\n", row.GetWorkerId(), hardwareStatus(row.GetHardware()), row.GetEndpoint(), state, row.GetReport().GetRuntimeState(), row.GetReport().GetActive(), row.GetReport().GetActiveRequestId(), row.GetReservedRequestId(), row.GetCapacity(), row.GetModel().GetId(), row.GetRuntimeVersion(), row.GetHeartbeatAgeMilliseconds(), row.GetReport().GetPauseReason(), row.GetLastError()); err != nil {
+		if _, err := fmt.Fprintf(stdout, "worker_id=%q %s endpoint=%q state=%s runtime_state=%s active=%t active_request_id=%q reserved_request_id=%q capacity=%d model_id=%q context_tokens=%d runtime_version=%q heartbeat_age_ms=%d pause_reason=%q error=%q\n", row.GetWorkerId(), hardwareStatus(row.GetHardware()), row.GetEndpoint(), state, row.GetReport().GetRuntimeState(), row.GetReport().GetActive(), row.GetReport().GetActiveRequestId(), row.GetReservedRequestId(), row.GetCapacity(), row.GetModel().GetId(), row.GetModel().GetContextTokens(), row.GetRuntimeVersion(), row.GetHeartbeatAgeMilliseconds(), row.GetReport().GetPauseReason(), row.GetLastError()); err != nil {
 			return err
 		}
 	}

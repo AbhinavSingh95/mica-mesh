@@ -87,10 +87,9 @@ On the Controller, `/agents` shows each Agent with a state and a next action:
 | Message or symptom | What to do |
 | --- | --- |
 | `mica-mesh: command not found` | Open a new terminal window. Check that `/usr/local/bin` is in your `PATH` and that `/usr/local/bin/mica-mesh` exists. |
-| `mica-mesh version` shows `development` | You are running a build from outside the package. Use the installed command, or see [development](development.md). |
-| `check installed package: …; reinstall the native package. …` | The installed files failed verification. Reinstall the same package. Then run `mica-mesh setup` if the Agent uses the managed model. |
+| `mica-mesh version` shows `development` | This is expected for a [Bazel build](development.md#run-from-source), even when the Agent uses the installed runtime. Use `doctor --role agent --verbose` to see the package path. |
+| `Missing release.json` | Keep your models. Run the CLI from the complete macOS package or [run it through Bazel](development.md#run-from-source). If the installed manifest is missing, reinstall the package. |
 | A message that ends with `reinstall the native package` | Reinstall the package. Do not edit files in the installed release folder. |
-| `check installed runtime bundle: …; install the native package, …` | `setup` cannot find an installed package. Install the package. |
 | `Agent package is missing; install the native package and retry` | Install the package, then use `/retry`. |
 
 Installer errors start with `Mica Mesh installation failed:`. Do not change the ownership or permissions of system folders to force an installation. Keep the existing file and give the full message to the maintainer.
@@ -200,9 +199,17 @@ The mesh has no request queue. Each Agent serves one request at a time. When all
 
 Wait, then send a new request. Add Agents to serve more requests at the same time. After a cancelled request, an Agent stays busy until its cleanup is confirmed. Your application decides whether and when to retry; the mesh never retries a request. See the [application API](api.md).
 
+## My app cannot find a model
+
+1. In the Controller, check `/agents`. Wait for a ready Agent. A busy model stays listed while it finishes work.
+2. In the app, select OpenAI-compatible Chat Completions. Use the Controller's base URL ending in `/v1`. For a remote connection, use the owner API key. A 401 means the Controller rejected the key.
+3. Refresh the app's model list. If `GET /v1/models` shows the model and the picker is still empty, enter the exact ID from `/api` in the app's model settings. Choose text chat and turn off tools and vision.
+
+See the [discovery rules](api.md#get-v1models) for pinned models and saved remote assignments.
+
 ## Requests that fail
 
-- **Input too long.** Check the [context budget](api.md#context-budget) for your model. It includes the formatted prompt and the full output allowance. A request that does not fit fails with `Input plus output limit exceeds the model context on the Agent. Shorten the input or lower the output limit.` Shorten the prompt, or lower `--max-output-tokens`. A prompt can contain at most 16 KiB of UTF-8 text.
+- **Input too long.** Check the [context budget](api.md#context-budget) for your model. It includes the formatted prompt and the full output allowance. A request that does not fit fails with `Input plus output limit exceeds the model context on the Agent. Shorten the input or lower the output limit.` Shorten the prompt, or lower `--max-output-tokens`. A CLI prompt has a 16 KiB limit including the system message. For apps, check `context_length` and `max_input_bytes` in `GET /v1/models`. If Coder 7B starts at 8,192 under memory pressure, close unused apps and restart the Agent.
 - **Partial answer.** If a request fails after text arrives, the text stays visible. Send a new prompt to try again.
 - **Time limit.** Each test prompt has a time limit of 300 seconds or less (`--timeout`).
 - **Model not supported.** Check `/api` or `GET /v1/models` for the model ID. If the list is empty, use `/agents` to check Agent health. If you set `--model` on the Controller, check that the Agent serves that model.

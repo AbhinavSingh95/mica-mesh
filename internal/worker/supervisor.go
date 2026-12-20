@@ -47,7 +47,7 @@ func (s *Service) runRuntime(ctx context.Context, timing supervisorTiming) (err 
 			failureDetail = failure.Error()
 		}
 		if failure == nil {
-			slog.Info("runtime ready", "worker_id", s.id, "model", s.cfg.Model.ID, "runtime_port", s.cfg.Port, "startup_ms", timing.now().Sub(started).Milliseconds())
+			slog.Info("runtime ready", "worker_id", s.id, "model", s.cfg.Model.ID, "context_tokens", s.cfg.Model.ContextTokens, "runtime_port", s.cfg.Port, "startup_ms", timing.now().Sub(started).Milliseconds())
 			s.mu.Lock()
 			s.lifecycle = lifecycleRunning
 			s.revision++

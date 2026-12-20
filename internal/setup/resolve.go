@@ -6,30 +6,34 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"golang.org/x/sys/unix"
 )
 
 // ErrNotPrepared reports unavailable managed assets and preserves their cause.
-// Its message names each recovery step once: mica-mesh setup when setup repairs
-// the cause, otherwise the step that the cause names. A package cause names the
-// reinstall; setup then follows for the managed model.
+// Package checks supply their own recovery step. Model setup cannot repair them.
 type ErrNotPrepared struct {
 	Cause          error
 	PackageInvalid bool // The installed release failed verification.
 	modelID        string
 }
 
-// CommandForModel keeps recovery instructions on the selected release model.
+// CommandForModel keeps recovery on the same CLI and model catalogue.
 func CommandForModel(id string) string {
+	command := "mica-mesh setup"
+	if root, err := cliReleaseRoot(); err == nil && root == "" {
+		command = "bazel run //cmd/mica-mesh:mica-mesh -- setup"
+	}
 	if id == config.ReleaseModels()[0].ID {
-		return "mica-mesh setup"
+		return command
 	}
 	if _, ok := config.LookupModel(id); !ok {
-		return "mica-mesh setup --help"
+		return command + " --help"
 	}
-	return "mica-mesh setup --model " + id
+	return command + " --model " + id
 }
 
 // NeedsSetup reports whether mica-mesh setup repairs the failure: managed files
@@ -41,7 +45,7 @@ func (e *ErrNotPrepared) NeedsSetup() bool {
 func (e *ErrNotPrepared) Error() string {
 	switch {
 	case e.PackageInvalid:
-		return fmt.Sprintf("check installed package: %v. Then run %s if Agent uses the managed model", e.Cause, CommandForModel(e.modelID))
+		return e.Cause.Error()
 	case e.NeedsSetup():
 		return fmt.Sprintf("managed files are not prepared: %v; run %s", e.Cause, CommandForModel(e.modelID))
 	}
@@ -71,14 +75,14 @@ func ResolveManaged(ctx context.Context, cfg config.Config, fields config.AssetF
 	}
 	layout.model = entry
 	if err := checkReleaseRoot(layout.ReleaseRoot); err != nil {
-		return cfg, nil, &ErrNotPrepared{Cause: fmt.Errorf("%w; reinstall the native package", err), PackageInvalid: true, modelID: entry.ID}
+		return cfg, nil, &ErrNotPrepared{Cause: fmt.Errorf("%w; reinstall the native package", err), PackageInvalid: true}
 	}
 	release, err := LoadRelease(ctx, layout.ReleaseRoot)
 	if interrupted := ctx.Err(); interrupted != nil {
 		return cfg, nil, interrupted
 	}
 	if err != nil {
-		return cfg, nil, &ErrNotPrepared{Cause: err, PackageInvalid: true, modelID: entry.ID}
+		return cfg, nil, &ErrNotPrepared{Cause: err, PackageInvalid: true}
 	}
 	if fields.ModelPath {
 		packaged := installation(layout, release, layout.selectedModel())
@@ -112,18 +116,17 @@ func (installed Installation) Apply(cfg config.Config, fields config.AssetFields
 	return cfg
 }
 
-// Resolve locates the release from the executable. It needs the user's data
-// root only when setup owns the model. It never creates or verifies assets.
+const macOSReleases = "/Library/Application Support/Mica Mesh"
+
+// Resolve selects the package once per layout. A Bazel Agent can use the
+// installed runtime without changing which CLI or model catalogue runs.
 func (l Layout) Resolve(managedModel bool) (Layout, error) {
 	if l.ReleaseRoot == "" {
-		executable, err := os.Executable()
-		if err != nil {
-			return l, fmt.Errorf("find installed CLI: %w; reinstall the native package", err)
-		}
-		l.ReleaseRoot, err = installedReleaseRoot(executable)
+		root, err := agentReleaseRoot()
 		if err != nil {
 			return l, err
 		}
+		l.ReleaseRoot = root
 	}
 	if managedModel {
 		var err error
@@ -133,12 +136,66 @@ func (l Layout) Resolve(managedModel bool) (Layout, error) {
 	return l, nil
 }
 
+func agentReleaseRoot() (string, error) {
+	root, err := cliReleaseRoot()
+	if err != nil || root != "" {
+		return root, err
+	}
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		return "", errors.New("managed Agent files require an Apple silicon Mac")
+	}
+	root, err = activeReleaseRoot("/usr/local/bin/mica-mesh", macOSReleases)
+	if err != nil {
+		return "", &ErrNotPrepared{Cause: err, PackageInvalid: true}
+	}
+	return root, nil
+}
+
+// cliReleaseRoot returns an empty root only for the unpackaged Bazel binary.
+func cliReleaseRoot() (string, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("find CLI: %w", err)
+	}
+	return installedReleaseRoot(executable)
+}
+
 func installedReleaseRoot(executable string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(executable)
 	if err != nil {
 		return "", fmt.Errorf("resolve installed CLI path: %w; reinstall the native package", err)
 	}
+	// Match the build output explicitly. A damaged bin/mica-mesh package
+	// must fail its own checks, even when another release is installed.
+	build, ok := strings.CutSuffix(resolved, "/bin/cmd/mica-mesh/mica-mesh_/mica-mesh")
+	if ok && filepath.Base(filepath.Dir(build)) == "bazel-out" {
+		return "", nil
+	}
 	return filepath.Dir(filepath.Dir(resolved)), nil
+}
+
+// Only the installer link selects a version. Never search PATH, the working
+// directory or setup receipts for an executable. LoadRelease verifies its files.
+func activeReleaseRoot(link, releases string) (string, error) {
+	target, err := os.Readlink(link)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("Install the macOS package or start the Agent with both --runtime-binary and --model-path.")
+	}
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w. Check the macOS installation", link, err)
+	}
+	root := filepath.Dir(filepath.Dir(target))
+	if filepath.Dir(root) != releases || validateVersion(filepath.Base(root)) != nil || target != filepath.Join(root, "bin", "mica-mesh") {
+		return "", fmt.Errorf("%s does not point to a Mica Mesh release. Check the macOS installation", link)
+	}
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve installed release: %w; reinstall the native package", err)
+	}
+	if resolved != root {
+		return "", errors.New("installed release path contains a symlink; reinstall the native package")
+	}
+	return root, nil
 }
 
 // ManagedDataRoot selects per-user storage without inspecting the package.

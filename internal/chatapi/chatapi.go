@@ -20,6 +20,7 @@ import (
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/client"
 	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
+	"github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
@@ -33,7 +34,7 @@ const (
 )
 
 const (
-	maxBodyBytes     = 128 * 1024
+	maxBodyBytes     = 256 * 1024
 	maxAnswerBytes   = 64 * 1024 // Bound on text collected for a JSON response.
 	defaultMaxTokens = 128
 	requestLifetime  = 300 * time.Second
@@ -44,9 +45,9 @@ const (
 // derives from base, so canceling base cancels in-flight generations and
 // reports 503 to clients that are still connected. The caller serves it,
 // shuts it down, and then closes c.
-func NewServer(base context.Context, c *client.Client, modelIDs func() ([]string, error)) *http.Server {
+func NewServer(base context.Context, c *client.Client, modelsForApp func() []runtime.Model) *http.Server {
 	return &http.Server{
-		Handler:           &handler{client: c, modelIDs: modelIDs, created: time.Now().Unix(), base: base},
+		Handler:           &handler{client: c, modelsForApp: modelsForApp, created: time.Now().Unix(), base: base},
 		BaseContext:       func(net.Listener) context.Context { return base },
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -70,10 +71,10 @@ func RequireOwner(next http.Handler, key remote.OwnerKey) http.Handler {
 }
 
 type handler struct {
-	client   *client.Client
-	modelIDs func() ([]string, error)
-	created  int64           // Unix time the server started; reported as the model's creation time.
-	base     context.Context // Canceled when the API shuts down.
+	client       *client.Client
+	modelsForApp func() []runtime.Model
+	created      int64           // Unix time the server started; reported as the model's creation time.
+	base         context.Context // Canceled when the API shuts down.
 }
 
 // chatRequest holds the accepted fields. Any other field is rejected by name,
@@ -92,11 +93,22 @@ type chatRequest struct {
 	User                string                       `json:"user"` // Accepted for compatibility; not used.
 	N                   *int                         `json:"n"`
 	ResponseFormat      map[string]json.RawMessage   `json:"response_format"`
+
+	// Some clients send their defaults explicitly. Only the disabled values
+	// below are equivalent to omission for a text request.
+	FrequencyPenalty  float64           `json:"frequency_penalty"`
+	PresencePenalty   float64           `json:"presence_penalty"`
+	Logprobs          bool              `json:"logprobs"`
+	Store             bool              `json:"store"`
+	Tools             []json.RawMessage `json:"tools"`
+	ToolChoice        *string           `json:"tool_choice"`
+	ParallelToolCalls bool              `json:"parallel_tool_calls"`
 }
 
 var requestFields = fieldSet(
 	"model", "messages", "max_completion_tokens", "max_tokens", "stream", "stream_options",
 	"temperature", "top_p", "stop", "seed", "user", "n", "response_format",
+	"frequency_penalty", "presence_penalty", "logprobs", "store", "tools", "tool_choice", "parallel_tool_calls",
 )
 
 // A message name is accepted and not used.
@@ -132,7 +144,14 @@ func invalid(message string) *apiError {
 }
 
 func unsupported(field string) *apiError {
-	return &apiError{http.StatusBadRequest, "invalid_request_error", "unsupported_parameter", fmt.Sprintf("The field %q is not supported.", field)}
+	message := fmt.Sprintf("Remove the unsupported field %q.", field)
+	switch field {
+	case "tools", "tool_choice", "parallel_tool_calls", "messages[].tool_calls", "messages[].function_call":
+		message = fmt.Sprintf("Disable tools in your app. Text chat does not support %q.", field)
+	case "frequency_penalty", "presence_penalty":
+		message = fmt.Sprintf("Set %q to 0 or omit it.", field)
+	}
+	return &apiError{http.StatusBadRequest, "invalid_request_error", "unsupported_parameter", message}
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -196,20 +215,25 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // models answers GET /v1/models and GET /v1/models/{id} for served models.
 func (h *handler) models(w http.ResponseWriter, rest string) {
 	type model struct {
-		ID      string `json:"id"`
-		Object  string `json:"object"`
-		Created int64  `json:"created"`
-		OwnedBy string `json:"owned_by"`
+		ID              string `json:"id"`
+		Object          string `json:"object"`
+		Created         int64  `json:"created"`
+		OwnedBy         string `json:"owned_by"`
+		ContextLength   int    `json:"context_length"`
+		MaxInputBytes   int    `json:"max_input_bytes"`
+		MaxOutputTokens int    `json:"max_output_tokens"`
 	}
-	ids, err := h.modelIDs()
-	if err != nil {
-		writeError(w, &apiError{503, "server_error", "mesh_unavailable", "Cannot read the assigned models."})
-		return
-	}
-	served := make([]model, 0, len(ids))
-	for _, id := range ids {
-		entry := model{ID: id, Object: "model", Created: h.created, OwnedBy: "mica-mesh"}
-		if rest == "/"+id {
+	// A cached list or 404 can hide a change in Agent membership.
+	w.Header().Set("Cache-Control", "no-store")
+	available := h.modelsForApp()
+	served := make([]model, 0, len(available))
+	for _, m := range available {
+		entry := model{
+			ID: m.ID, Object: "model", Created: h.created, OwnedBy: "mica-mesh",
+			ContextLength: m.ContextTokens, MaxInputBytes: runtime.InputByteLimit(m.ContextTokens),
+			MaxOutputTokens: runtime.MaxOutputTokens,
+		}
+		if rest == "/"+m.ID {
 			writeJSON(w, http.StatusOK, entry)
 			return
 		}
@@ -294,7 +318,7 @@ var errAnswerTooLarge = errors.New("answer exceeds the JSON response bound")
 func decode(w http.ResponseWriter, r *http.Request, id string) (in chatRequest, req *meshv1.InferenceRequest, includeUsage bool, apiErr *apiError) {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
-		return in, nil, false, &apiError{http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "The request body must be at most 128 KiB."}
+		return in, nil, false, &apiError{http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "The request body must be at most 256 KiB."}
 	}
 	if err != nil {
 		return in, nil, false, invalid("Could not read the request body. Send it again.")
@@ -319,6 +343,24 @@ func decode(w http.ResponseWriter, r *http.Request, id string) (in chatRequest, 
 			return in, nil, false, invalid(fmt.Sprintf("The field %q has the wrong type.", typeErr.Field))
 		}
 		return in, nil, false, invalid("The request body is not valid JSON.")
+	}
+	switch {
+	case strings.TrimSpace(in.Model) == "":
+		return in, nil, false, invalid("Set model to an ID from GET /v1/models.")
+	case in.FrequencyPenalty != 0:
+		return in, nil, false, unsupported("frequency_penalty")
+	case in.PresencePenalty != 0:
+		return in, nil, false, unsupported("presence_penalty")
+	case in.Logprobs:
+		return in, nil, false, unsupported("logprobs")
+	case in.Store:
+		return in, nil, false, unsupported("store")
+	case len(in.Tools) > 0:
+		return in, nil, false, unsupported("tools")
+	case in.ToolChoice != nil && *in.ToolChoice != "none":
+		return in, nil, false, unsupported("tool_choice")
+	case in.ParallelToolCalls:
+		return in, nil, false, unsupported("parallel_tool_calls")
 	}
 	limit, apiErr := outputLimit(in)
 	if apiErr != nil {
@@ -395,8 +437,8 @@ func outputLimit(in chatRequest) (int, *apiError) {
 	case in.MaxTokens != nil:
 		name, limit = "max_tokens", *in.MaxTokens
 	}
-	if limit < 1 || limit > 512 {
-		return 0, invalid(name + " must be between 1 and 512.")
+	if limit < 1 || limit > runtime.MaxOutputTokens {
+		return 0, invalid(fmt.Sprintf("%s must be between 1 and %d.", name, runtime.MaxOutputTokens))
 	}
 	return limit, nil
 }
@@ -420,6 +462,13 @@ func stopSequences(raw json.RawMessage) ([]string, *apiError) {
 // chatMessage converts one message. Content is a string or an array of text
 // parts; the parts are joined with newlines.
 func chatMessage(fields map[string]json.RawMessage) (*meshv1.ChatMessage, *apiError) {
+	// The Python SDK serializes unused assistant fields as null. Never
+	// discard an actual tool call, refusal or non-text response.
+	for _, name := range []string{"refusal", "annotations", "audio", "function_call", "tool_calls"} {
+		if string(fields[name]) == "null" {
+			delete(fields, name)
+		}
+	}
 	if apiErr := checkFields(fields, messageFields, "messages[]."); apiErr != nil {
 		return nil, apiErr
 	}

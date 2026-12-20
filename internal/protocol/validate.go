@@ -47,11 +47,11 @@ func ValidateRequest(req *meshv1.InferenceRequest, modelID string) (runtime.Requ
 		}
 		messages[i] = runtime.Message{Role: role, Content: m.GetContent()}
 	}
-	if err := runtime.ValidateMessages(messages); err != nil {
+	if err := runtime.ValidateMessages(messages, runtime.MaxInputBytes); err != nil {
 		return runtime.Request{}, status.Error(codes.InvalidArgument, err.Error())
 	}
-	if req.MaxOutputTokens < 1 || req.MaxOutputTokens > 512 {
-		return runtime.Request{}, status.Error(codes.InvalidArgument, "max_output_tokens must be between 1 and 512")
+	if req.MaxOutputTokens < 1 || req.MaxOutputTokens > runtime.MaxOutputTokens {
+		return runtime.Request{}, status.Errorf(codes.InvalidArgument, "max_output_tokens must be between 1 and %d", runtime.MaxOutputTokens)
 	}
 	sampling := runtime.Sampling{Temperature: req.Temperature, TopP: req.TopP, Seed: req.Seed, Stop: req.Stop}
 	if err := runtime.ValidateSampling(sampling); err != nil {

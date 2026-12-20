@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
+	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
 	"github.com/AbhinavSingh95/mica-mesh/internal/worker"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"google.golang.org/grpc"
@@ -36,6 +37,8 @@ type Options struct {
 // AgentStatus is a copied local snapshot. Runtime and membership are independent.
 type AgentStatus struct {
 	WorkerID, Hostname, Endpoint string
+	ContextTokens                int
+	StartPressure                hardware.Pressure
 	Report                       *meshv1.WorkerReport
 	Requests                     worker.RequestSummary
 	Membership                   worker.MembershipStatus
@@ -54,6 +57,8 @@ type Process struct {
 	apiBaseURL                  string
 	worker                      *worker.Service
 	workerID                    string
+	contextTokens               int
+	startPressure               hardware.Pressure
 	hostname                    string
 	reconnect                   chan struct{} // Holds one request to end the Agent's retry delay.
 	mu                          sync.Mutex
@@ -83,7 +88,10 @@ func (p *Process) AgentStatus() (AgentStatus, bool) {
 		return AgentStatus{}, false
 	}
 	p.mu.Lock()
-	s := AgentStatus{WorkerID: p.workerID, Hostname: p.hostname, Endpoint: p.endpoint, Membership: p.membership}
+	s := AgentStatus{
+		ContextTokens: p.contextTokens, StartPressure: p.startPressure,
+		WorkerID: p.workerID, Hostname: p.hostname, Endpoint: p.endpoint, Membership: p.membership,
+	}
 	p.mu.Unlock()
 	s.Report, s.Requests = p.worker.LocalReport()
 	return s, true

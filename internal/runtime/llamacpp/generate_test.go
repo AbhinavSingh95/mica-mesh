@@ -76,8 +76,8 @@ func TestSamplingReachesCompletion(t *testing.T) {
 		sampling mesh.Sampling
 		want     string
 	}{
-		{mesh.Sampling{}, `{"n_predict":512,"prompt":"formatted conversation","stream":true,"temperature":0.7}`},
-		{mesh.Sampling{Temperature: &temperature, TopP: &topP, Seed: &seed, Stop: []string{"END"}}, `{"n_predict":512,"prompt":"formatted conversation","seed":42,"stop":["END"],"stream":true,"temperature":0.2,"top_p":0.9}`},
+		{mesh.Sampling{}, `{"n_predict":512,"prompt":"formatted conversation","response_fields":["content","stop","stop_type","tokens_evaluated","tokens_predicted","truncated"],"stream":true,"temperature":0.7}`},
+		{mesh.Sampling{Temperature: &temperature, TopP: &topP, Seed: &seed, Stop: []string{"END"}}, `{"n_predict":512,"prompt":"formatted conversation","response_fields":["content","stop","stop_type","tokens_evaluated","tokens_predicted","truncated"],"seed":42,"stop":["END"],"stream":true,"temperature":0.2,"top_p":0.9}`},
 	} {
 		f := setup(t)
 		f.templateHandler = func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"prompt":"formatted conversation"}`) }
@@ -100,7 +100,7 @@ func TestSamplingReachesCompletion(t *testing.T) {
 	}
 }
 func TestContextBudgetIncludesTemplateAndOutput(t *testing.T) {
-	for _, size := range []int{2048, 4096, 8192} {
+	for _, size := range []int{2048, 4096, 8192, 16384, 32768} {
 		req := request()
 		limit := size - req.MaxOutputTokens
 		for _, input := range []int{limit, limit + 1} {
@@ -108,6 +108,11 @@ func TestContextBudgetIncludesTemplateAndOutput(t *testing.T) {
 				f := setup(t)
 				f.cfg.Model.ContextTokens = size
 				f.tokenCount = input
+				if size >= 16384 {
+					f.tokenHandler = func(w http.ResponseWriter, _ *http.Request) {
+						fmt.Fprintf(w, `{"tokens":[%s1]}`, strings.Repeat("123456,", input-1))
+					}
+				}
 				f.generateHandler = func(w http.ResponseWriter, _ *http.Request) {
 					frame(w, fmt.Sprintf(`{"content":"","stop":true,"stop_type":"limit","tokens_evaluated":%d,"tokens_predicted":%d,"truncated":true}`, input, req.MaxOutputTokens))
 				}
@@ -532,7 +537,7 @@ func TestTemplateRejectsInvalidUTF8(t *testing.T) {
 	}
 }
 func TestTokenizationAndTemplateFailures(t *testing.T) {
-	for name, payload := range map[string]string{"missing": "{}", "bad id": "{\"tokens\":[\"x\"]}", "null": `{"tokens":[null]}`, "null after id": `{"tokens":[1,null]}`, "negative": "{\"tokens\":[-1]}", "empty": "{\"tokens\":[]}", "trailing": "{\"tokens\":[1]}{}", "oversized": strings.Repeat(" ", 65537) + `{"tokens":[1]}`} {
+	for name, payload := range map[string]string{"missing": "{}", "bad id": "{\"tokens\":[\"x\"]}", "null": `{"tokens":[null]}`, "null after id": `{"tokens":[1,null]}`, "negative": "{\"tokens\":[-1]}", "empty": "{\"tokens\":[]}", "trailing": "{\"tokens\":[1]}{}", "oversized": strings.Repeat(" ", maxTokenResponseBytes+1) + `{"tokens":[1]}`} {
 		t.Run(name, func(t *testing.T) {
 			f := setup(t)
 			f.tokenHandler = func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, payload) }
@@ -743,7 +748,7 @@ func TestCancellationDuringIdleConfirmation(t *testing.T) {
 func TestTokenizeBoundsTrailingWhitespace(t *testing.T) {
 	f := setup(t)
 	f.tokenHandler = func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, `{"tokens":[1]}`+strings.Repeat(" ", 65537))
+		io.WriteString(w, `{"tokens":[1]}`+strings.Repeat(" ", maxTokenResponseBytes+1))
 	}
 	r := running(t, f)
 	events, err := collect(r, bound(t), request())

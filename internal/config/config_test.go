@@ -15,6 +15,34 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestAgentContextBudgets(t *testing.T) {
+	coder := config.ReleaseModels()[2]
+	cfg := config.Default()
+	if got := cfg.AgentModel(48<<30, 38<<30); got != cfg.ModelDescriptor {
+		t.Fatalf("fixed model changed: %+v", got)
+	}
+	cfg.Model, cfg.ModelDescriptor = coder.ID, coder.Model
+	for _, test := range []struct {
+		ram, metal uint64
+		want       int
+	}{
+		{0, 0, 8192},
+		{8 << 30, 6 << 30, 8192},
+		{8 << 30, 6656 << 20, 16384},
+		{48 << 30, 38 << 30, 32768},
+		{8 << 30, 9 << 30, 8192},
+	} {
+		got := cfg.AgentModel(test.ram, test.metal)
+		if got.ContextTokens != test.want || got.ID != coder.ID || got.SHA256 != coder.SHA256 {
+			t.Fatalf("%+v: got %+v", test, got)
+		}
+	}
+	cfg.ContextTokens = 16384
+	if cfg.AgentModel(48<<30, 38<<30).ContextTokens != 16384 || cfg.ModelDescriptor.ContextTokens != 8192 {
+		t.Fatal("explicit context ignored or setup descriptor changed")
+	}
+}
+
 func TestConfigFileTypeHelper(t *testing.T) {
 	path := os.Getenv("MICA_CONFIG_FILE_TYPE_TEST")
 	if path == "" {

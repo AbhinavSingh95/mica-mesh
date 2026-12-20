@@ -87,11 +87,12 @@ const (
 )
 
 type action struct {
-	kind    actionKind
-	model   string
-	role    config.Role
-	value   string
-	network app.NetworkMode
+	kind          actionKind
+	model         string
+	contextTokens int
+	role          config.Role
+	value         string
+	network       app.NetworkMode
 }
 type controls struct {
 	actions                        chan action
@@ -178,6 +179,7 @@ type screen struct {
 	menu                     bool
 	menuSelection            int
 	modelIndex               int
+	contextTokens            int    // Uncommitted model picker choice. Zero is automatic.
 	testModel                string // Controller prompt target, independent of app requests.
 	connectionIndex          int
 	logsPaused               bool
@@ -300,6 +302,41 @@ func (m *screen) requestBusy() bool {
 }
 
 // A Controller may see several Agents serving the same model.
+func servesModel(w *meshv1.WorkerInfo) bool {
+	return w.GetState() == meshv1.WorkerState_WORKER_STATE_READY || w.GetState() == meshv1.WorkerState_WORKER_STATE_BUSY
+}
+
+func (s *sessionSnapshot) modelContext(id string) int {
+	if s.role == config.RoleWorker {
+		if s.agent.ContextTokens > 0 {
+			return s.agent.ContextTokens
+		}
+		if entry, ok := config.LookupModel(id); ok && entry.Model == s.cfg.ModelDescriptor && len(entry.LargerContexts) > 0 {
+			return s.cfg.ContextTokens
+		}
+		return s.cfg.ModelDescriptor.ContextTokens
+	}
+	tokens := 0
+	if !s.cfg.AgentModels {
+		tokens = s.cfg.ModelDescriptor.ContextTokens
+	}
+	if !s.statusError && capacityFresh(s.statusAt, s.now) {
+		for _, w := range s.status.GetWorkers() {
+			if servesModel(w) && w.GetModel().GetId() == id {
+				tokens = max(tokens, int(w.GetModel().GetContextTokens()))
+			}
+		}
+	}
+	return tokens
+}
+
+func (s *sessionSnapshot) contextLabel() string {
+	if tokens := s.modelContext(s.cfg.Model); tokens > 0 {
+		return fmt.Sprintf("%d tokens", tokens)
+	}
+	return "Auto"
+}
+
 func (s *sessionSnapshot) modelIDs() []string {
 	if s.role != config.RoleController || !s.cfg.AgentModels {
 		return []string{s.cfg.Model}
@@ -309,7 +346,7 @@ func (s *sessionSnapshot) modelIDs() []string {
 	}
 	var ids []string
 	for _, w := range s.status.GetWorkers() {
-		if w.GetState() != meshv1.WorkerState_WORKER_STATE_READY && w.GetState() != meshv1.WorkerState_WORKER_STATE_BUSY {
+		if !servesModel(w) {
 			continue
 		}
 		if id := w.GetModel().GetId(); id != "" && !slices.Contains(ids, id) {
@@ -534,6 +571,16 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.panelKind == modelPanel && m.canSelectModel() {
 			m.modelKey(key)
 			break
+		}
+		if m.panelKind == apiPanel && !v.IsRepeat && m.width >= 40 && m.height >= 12 {
+			for _, field := range m.state.apiFields() {
+				if field.key != "" && strings.EqualFold(key, field.key) {
+					// OSC 52 is write-only here. The terminal may decline it.
+					label, _, _ := strings.Cut(field.label, " · ")
+					m.notice = "Copy requested · " + label
+					return m, tea.SetClipboard(field.value)
+				}
+			}
 		}
 		if m.panelKind != homePanel {
 			break

@@ -10,6 +10,14 @@ type ReleaseModel struct {
 	URL     string
 	Size    int64
 	Memory  ModelMemory
+	// Larger contexts use the same verified weights and setup receipt.
+	LargerContexts []ContextSize
+}
+
+// ContextSize pairs a tested runtime window with its measured memory cost.
+type ContextSize struct {
+	Tokens int
+	Memory ModelMemory
 }
 
 // ModelMemory holds estimates from the packaged Metal runtime on an M4 Pro.
@@ -61,8 +69,55 @@ func ReleaseModels() []ReleaseModel {
 			URL:    "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/13fb94bfda8c8cf22497dc57b78f391a9acb426a/qwen2.5-coder-7b-instruct-q4_k_m.gguf",
 			Size:   4683073536,
 			Memory: ModelMemory{WorkingSetMiB: 5131, MetalMiB: 4750, KVCacheMiB: 448},
+			LargerContexts: []ContextSize{
+				{Tokens: 16384, Memory: ModelMemory{WorkingSetMiB: 5593, MetalMiB: 5206, KVCacheMiB: 896}},
+				{Tokens: 32768, Memory: ModelMemory{WorkingSetMiB: 6515, MetalMiB: 6118, KVCacheMiB: 1792}},
+			},
 		},
 	}
+}
+
+// Context returns only measured sizes. The base descriptor stays stable for setup.
+func (m ReleaseModel) Context(tokens int) (ContextSize, bool) {
+	if tokens == m.ContextTokens {
+		return ContextSize{Tokens: tokens, Memory: m.Memory}, true
+	}
+	for _, size := range m.LargerContexts {
+		if size.Tokens == tokens {
+			return size, true
+		}
+	}
+	return ContextSize{}, false
+}
+
+// Fits leaves the packaged runtime's 1 GiB headroom in both shared budgets.
+func (m ModelMemory) Fits(ramBytes, metalBytes uint64) bool {
+	const marginMiB = 1024
+	return metalBytes <= ramBytes && ramBytes>>20 >= m.WorkingSetMiB+marginMiB &&
+		metalBytes>>20 >= m.MetalMiB+marginMiB
+}
+
+// RecommendedContext keeps the base size when either budget is unavailable.
+func (m ReleaseModel) RecommendedContext(ramBytes, metalBytes uint64) ContextSize {
+	best := ContextSize{Tokens: m.ContextTokens, Memory: m.Memory}
+	for _, size := range m.LargerContexts {
+		if size.Tokens > best.Tokens && size.Memory.Fits(ramBytes, metalBytes) {
+			best = size
+		}
+	}
+	return best
+}
+
+// AgentModel selects the runtime window once at launch, after asset verification.
+// Manual descriptors keep the operator's exact context.
+func (c Config) AgentModel(ramBytes, metalBytes uint64) mesh.Model {
+	model := c.ModelDescriptor
+	if c.ContextTokens != 0 {
+		model.ContextTokens = c.ContextTokens
+	} else if entry, ok := LookupModel(c.Model); ok && entry.Model == model {
+		model.ContextTokens = entry.RecommendedContext(ramBytes, metalBytes).Tokens
+	}
+	return model
 }
 
 func LookupModel(id string) (ReleaseModel, bool) {

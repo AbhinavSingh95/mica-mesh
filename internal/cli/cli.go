@@ -227,6 +227,7 @@ var options = []option{
 	{"--advertise-address IPv4", "LAN IPv4 address to announce", "controller agent start doctor"},
 	{"--runtime-binary PATH", "llama-server path (default: installed)", "agent start doctor"},
 	{"--model-path PATH", "GGUF model path (default: managed)", "agent start doctor"},
+	{"--context-tokens N", "Agent context in tokens (default automatic)", "agent start doctor"},
 	{"--runtime-port PORT", "Loopback runtime port (default 8080)", "agent start doctor"},
 	{"--model ID", "Limit local or LAN Agents to this model", "controller"},
 	{"--model ID", "Model ID to serve or request", "agent start run doctor setup"},
@@ -330,7 +331,11 @@ func commandHelp(name string) string {
 	if name == "setup" || name == "agent" {
 		text += "\nRelease models (first is the default):\n"
 		for _, model := range config.ReleaseModels() {
-			text += fmt.Sprintf("  %-32s  %s · %s · %d tokens\n", model.ID, model.Purpose, setup.FormatModelSize(model.Size), model.ContextTokens)
+			text += fmt.Sprintf("  %-32s  %s · %s · %d", model.ID, model.Purpose, setup.FormatModelSize(model.Size), model.ContextTokens)
+			for _, size := range model.LargerContexts {
+				text += fmt.Sprintf("/%d", size.Tokens)
+			}
+			text += " tokens\n"
 		}
 	}
 	text += "\nExamples:\n"

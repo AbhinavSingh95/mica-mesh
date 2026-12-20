@@ -416,12 +416,18 @@ func (r *Runtime) requestJSON(ctx context.Context, method, path string, body []b
 		return err
 	}
 	defer response.Body.Close()
-	payload, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
+	limit := maxResponseBytes
+	if path == "/apply-template" {
+		// One escaped control byte can take six JSON bytes. Allow room
+		// for the fixed template and role markers of all 64 messages.
+		limit = 6*mesh.MaxInputBytes + 16*1024
+	}
+	payload, err := io.ReadAll(io.LimitReader(response.Body, int64(limit)+1))
 	if err != nil {
 		return fmt.Errorf("read runtime %s: %w", path, err)
 	}
-	if len(payload) > maxResponseBytes {
-		return fmt.Errorf("runtime %s response exceeds 64 KiB: %w", path, mesh.ErrMalformedResponse)
+	if len(payload) > limit {
+		return fmt.Errorf("runtime %s response exceeds %d KiB: %w", path, limit/1024, mesh.ErrMalformedResponse)
 	}
 	if !utf8.Valid(payload) {
 		return fmt.Errorf("invalid runtime %s UTF-8: %w", path, mesh.ErrMalformedResponse)

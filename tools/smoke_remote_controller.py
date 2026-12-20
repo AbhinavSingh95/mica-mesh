@@ -58,10 +58,10 @@ def check(cli, state):
                 if process.poll() is not None or time.monotonic() >= deadline:
                     raise
                 time.sleep(0.05)
-        assert status == 200
-        model = models["data"][0]["id"]
+        assert status == 200 and models == {"object": "list", "data": []}
+        model = "qwen2.5-0.5b-instruct-q4_k_m"
         status, detail = request("GET", "/v1/models/" + model, owner)
-        assert status == 200 and detail["id"] == model
+        assert status == 404 and detail["error"]["code"] == "model_not_found"
         for method, path in [("GET", "/v1/models"), ("GET", "/v1/models/" + model),
                              ("POST", "/v1/chat/completions")]:
             for key in (None, "wrong"):

@@ -744,6 +744,8 @@ func (m *screen) workspaceSettings() string {
 		hint = m.shortcut("R", "Use a remote Controller")
 	}
 	model := cleanText(modelName(m.state.cfg.Model))
+	entry, _ := config.LookupModel(m.state.cfg.Model)
+	adjustable := !m.state.manualModel && len(entry.LargerContexts) > 0
 	if !m.roomy() {
 		var lines []string
 		if hint != "" {
@@ -752,12 +754,21 @@ func (m *screen) workspaceSettings() string {
 		if m.state.enrolment.info.Address != "" && lipgloss.Width(controller) <= m.contentWidth() {
 			lines = append(lines, m.styles.muted.Render(controller))
 		}
+		if adjustable {
+			window := "Auto"
+			if n := m.state.cfg.ContextTokens; n > 0 {
+				window = fmt.Sprintf("%dK", n/1024)
+			}
+			model += " · " + window
+		}
 		return strings.Join(append(lines, m.shortcut("M", "Model")+m.styles.muted.Render(" · "+model)), "\n")
 	}
 
 	modelAction := "Change model"
 	if m.state.manualModel {
 		modelAction = "Model details"
+	} else if adjustable {
+		modelAction = "Model & context"
 	}
 	files := "Not checked"
 	if m.state.modelPrepared {
@@ -787,6 +798,7 @@ func (m *screen) workspaceSettings() string {
 	return strings.Join([]string{
 		row("Controller", controller, hint),
 		row("Model", model, m.shortcut("M", modelAction)),
+		row("Context", m.state.contextLabel(), ""),
 		row("Files", files, ""),
 		row("Profile", profile, ""),
 	}, "\n")
@@ -800,6 +812,7 @@ func (m *screen) reviewSettings() string {
 		mode = "Remote"
 	}
 	out := m.styles.muted.Render("Model       ") + cleanText(modelName(m.state.cfg.Model))
+	out += "\n" + m.styles.muted.Render("Context     ") + m.state.contextLabel()
 	out += "\n" + m.styles.muted.Render("Connection  ") + mode
 	if address := m.agentController(); address != "" && m.state.network != app.Local {
 		out += "\n" + m.styles.muted.Render("Agent link  ") + cleanText(address)
@@ -897,12 +910,15 @@ func (m *screen) liveAgentView(budget int) string {
 	if m.roomy() {
 		inner -= 4 // Card border and padding.
 	}
-	out := spread(name, m.agentChip(), inner) + "\n" + m.agentStatusView() + "\n" + m.styles.muted.Render("Model    "+cleanText(modelName(m.state.cfg.Model)))
+	out := spread(name, m.agentChip(), inner) + "\n" + m.agentStatusView() + "\n" + m.styles.muted.Render("Model    "+cleanText(modelName(m.state.cfg.Model))+" · "+m.state.contextLabel())
 	if m.state.phase == running && m.state.agent.Membership.Registered {
 		out += "\n" + m.requestActivity(false)
 	}
 	if m.roomy() {
 		out = m.styles.border.Width(width).Padding(0, 1).Render(out)
+	}
+	if note := m.state.contextNote(); note != "" {
+		out += "\n" + m.styles.muted.Render(note)
 	}
 	if m.state.agent.Report != nil && m.state.agent.Report.LastError != "" {
 		out += "\n" + m.styles.failure.Render(cleanText(m.state.agent.Report.LastError)) + "\n/stop, then /port to change the runtime port. /doctor shows details."
@@ -1100,7 +1116,7 @@ func (m *screen) agentDetails() string {
 	}
 	connections = append(connections, [2]string{"Runtime address", fmt.Sprintf("127.0.0.1:%d", m.state.cfg.RuntimePort)})
 	out := m.detailGroup("Connections", connections) + "\n\n" +
-		m.detailGroup("Model", [][2]string{{"Model ID", m.state.cfg.Model}})
+		m.detailGroup("Model", [][2]string{{"Model ID", m.state.cfg.Model}, {"Context", m.state.contextLabel()}})
 	var identity [][2]string
 	if m.state.agent.WorkerID != "" || m.state.agent.Hostname != "" {
 		identity = [][2]string{{"Name", agentName(m.state.agent.WorkerID)}, {"Host", m.state.agent.Hostname}, {"Agent ID", m.state.agent.WorkerID}}

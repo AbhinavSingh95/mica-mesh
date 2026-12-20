@@ -192,7 +192,8 @@ func TestNotPreparedNamesOneRecoveryStep(t *testing.T) {
 		{"stale receipt", "; run mica-mesh setup", true},
 		{"model size", "; move it aside, then run mica-mesh setup", false},
 		{"model link", "; move it aside, then run mica-mesh setup", false},
-		{"damaged package", "; reinstall the native package. Then run mica-mesh setup if Agent uses the managed model", false},
+		{"missing manifest", "Use the CLI from the macOS package.", false},
+		{"damaged package", "; reinstall the native package", false},
 		{"descriptor", "; use manual paths for another descriptor", false},
 	} {
 		t.Run(tc.failure, func(t *testing.T) {
@@ -215,8 +216,10 @@ func TestNotPreparedNamesOneRecoveryStep(t *testing.T) {
 				if err = os.Rename(activeModel(m), outside); err == nil {
 					err = os.Symlink(outside, activeModel(m))
 				}
-			case "damaged package":
+			case "missing manifest":
 				err = os.Remove(filepath.Join(m.layout.ReleaseRoot, "release.json"))
+			case "damaged package":
+				err = os.WriteFile(filepath.Join(m.layout.ReleaseRoot, "release.json"), []byte("{"), 0600)
 			case "descriptor":
 				cfg.ModelDescriptor.ContextTokens++
 			}
@@ -268,5 +271,75 @@ func TestInstalledReleaseRootFollowsExecutableLink(t *testing.T) {
 	}
 	if _, err := installedReleaseRoot(filepath.Join(root, "missing")); err == nil {
 		t.Fatal("accepted missing executable")
+	}
+}
+
+func TestBazelCLIHasNoPackageVersion(t *testing.T) {
+	root := canonicalTempDir(t)
+	exe := filepath.Join(root, "bazel-out/darwin_arm64-fastbuild/bin/cmd/mica-mesh/mica-mesh_/mica-mesh")
+	if err := os.MkdirAll(filepath.Dir(exe), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte("development"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := installedReleaseRoot(exe)
+	if err != nil || got != "" {
+		t.Fatalf("development CLI claimed a package at %q: %v", got, err)
+	}
+}
+
+func TestActiveReleaseUsesVerifiedRuntimeAndPreparedModel(t *testing.T) {
+	m, _ := writePinnedInstallation(t)
+	releases := canonicalTempDir(t)
+	root := filepath.Join(releases, m.release.Version)
+	if err := os.Rename(m.layout.ReleaseRoot, root); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "mica-mesh")
+	if err := os.Symlink(filepath.Join(root, "bin", "mica-mesh"), link); err != nil {
+		t.Fatal(err)
+	}
+	selected, err := activeReleaseRoot(link, releases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout := Layout{ReleaseRoot: selected, DataRoot: m.layout.DataRoot}
+	cfg, _, err := ResolveManaged(t.Context(), config.Default(), config.AssetFields{}, layout)
+	wantRuntime := filepath.Join(root, "runtime", m.release.Architecture, "llama-server")
+	if err != nil || cfg.RuntimeBinary != wantRuntime || cfg.ModelPath != activeModel(m) {
+		t.Fatalf("runtime %q, model %q, error %v", cfg.RuntimeBinary, cfg.ModelPath, err)
+	}
+	if err := os.WriteFile(wantRuntime, []byte("damaged"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = ResolveManaged(t.Context(), config.Default(), config.AssetFields{}, layout)
+	var unavailable *ErrNotPrepared
+	if !errors.As(err, &unavailable) || !unavailable.PackageInvalid || unavailable.NeedsSetup() {
+		t.Fatalf("damaged runtime did not fail package verification: %v", err)
+	}
+}
+
+func TestActiveReleaseRejectsUntrustedTargets(t *testing.T) {
+	releases := canonicalTempDir(t)
+	outside := canonicalTempDir(t)
+	if err := os.Symlink(outside, filepath.Join(releases, "redirect")); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{
+		"", "relative/bin/mica-mesh", filepath.Join(outside, "bin/mica-mesh"),
+		filepath.Join(releases, "redirect/bin/mica-mesh"),
+		filepath.Join(releases, "missing/bin/mica-mesh"),
+		filepath.Join(releases, "0.1.0/bin/unrelated"),
+	} {
+		link := filepath.Join(t.TempDir(), "mica-mesh")
+		if target != "" {
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if root, err := activeReleaseRoot(link, releases); err == nil || root != "" {
+			t.Errorf("accepted target %q as %q", target, root)
+		}
 	}
 }

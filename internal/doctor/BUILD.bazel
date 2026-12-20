@@ -7,6 +7,7 @@ go_library(
     visibility = ["//:__subpackages__"],
     deps = [
         "//internal/config",
+        "//internal/hardware",
         "//internal/runtime",
         "//internal/runtime/llamacpp",
         "//internal/setup",

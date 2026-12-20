@@ -21,11 +21,8 @@ const (
 	fitUnsupported
 )
 
-// Compare each estimate to its own budget. The packaged runtime's default
-// --fit-target is 1024 MiB. Use that margin for advice only. Startup keeps
-// --fit off so neither context nor offload can silently change.
+// The saved profile is for preview only. Startup samples live budgets.
 func estimateFit(p setup.HardwareProfile, memory config.ModelMemory) modelFit {
-	const marginMiB = 1024
 	h := p.Hardware
 	if h == nil {
 		return fitUnknown
@@ -43,7 +40,7 @@ func estimateFit(p setup.HardwareProfile, memory config.ModelMemory) modelFit {
 		return fitUnknown
 	case memory.MetalMiB > metal:
 		return fitUnlikely
-	case ram-memory.WorkingSetMiB < marginMiB || metal-memory.MetalMiB < marginMiB:
+	case !memory.Fits(h.GetRamBytes(), p.MetalBudgetBytes):
 		return fitTight
 	default:
 		return fitLikely
@@ -57,6 +54,26 @@ func (s sessionSnapshot) recentPressure() hardware.Pressure {
 		return hardware.PressureUnknown
 	}
 	return s.pressure
+}
+
+// Explain the window at launch even if memory pressure has since changed.
+func (s *sessionSnapshot) contextNote() string {
+	if s.agent.ContextTokens == 0 || s.cfg.ContextTokens != 0 {
+		return ""
+	}
+	entry, ok := config.LookupModel(s.cfg.Model)
+	if !ok || entry.Model != s.cfg.ModelDescriptor || len(entry.LargerContexts) == 0 ||
+		s.agent.ContextTokens >= entry.LargerContexts[len(entry.LargerContexts)-1].Tokens {
+		return ""
+	}
+	switch s.agent.StartPressure {
+	case hardware.PressureCritical, hardware.PressureWarning:
+		return "Auto used a smaller context due to memory pressure at startup."
+	case hardware.PressureUnknown:
+		return "Auto used the base context. Memory pressure was unavailable."
+	default:
+		return "Auto used a smaller context based on the available memory budget."
+	}
 }
 
 func (m *screen) pressureWarning() string {

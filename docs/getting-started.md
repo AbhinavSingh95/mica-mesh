@@ -112,7 +112,16 @@ You can also start with the Agent:
 
 ### Try the application API
 
-The Controller serves an OpenAI-compatible Chat Completions API. Use a model ID from `/api`. This example uses the Agent's default model.
+Open `/api` in the Controller. In your app, choose **OpenAI-compatible Chat Completions**.
+
+1. Press **B** to copy the base URL ending in `/v1`. If the app asks for a full endpoint, press **C** to copy the URL ending in `/v1/chat/completions`.
+2. For local use, leave the API key blank. If the app requires a value, enter `local`. For a remote Controller, use the HTTPS URL and the owner key.
+3. Refresh the app's model list. If it is empty, check `/agents` and wait for a ready Agent. If the app needs a model ID, press the number beside it in `/api` and paste the ID.
+4. Select text chat. Leave tools and vision off. Set the output limit to 512 tokens or less. Send a short prompt.
+
+The [copy shortcuts](cli.md#keyboard-controls) need a build with this feature and a compatible terminal. You can also select and copy the displayed values.
+
+To test the local endpoint separately, use the model ID from `/api`. This example uses the default model.
 
 ```sh
 curl http://127.0.0.1:8081/v1/chat/completions \

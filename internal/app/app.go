@@ -203,7 +203,7 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 	launch := func(fn func() error) { owners++; go func() { results <- fn() }() }
 	var servers []*grpc.Server
 	server := func(extra ...grpc.ServerOption) *grpc.Server {
-		options := []grpc.ServerOption{protocol.GenerationServerOption(), grpc.MaxRecvMsgSize(protocol.GenerationMessageBytes), grpc.MaxSendMsgSize(protocol.StatusMessageBytes)}
+		options := []grpc.ServerOption{protocol.GenerationServerOption(), grpc.MaxRecvMsgSize(protocol.RequestMessageBytes), grpc.MaxSendMsgSize(protocol.StatusMessageBytes)}
 		g := grpc.NewServer(append(options, extra...)...)
 		servers = append(servers, g)
 		return g
@@ -238,7 +238,7 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 			launch(func() error { return serve(ctx, sessionServer, sl) })
 		}
 		if apiClient != nil {
-			api := chatapi.NewServer(ctx, apiClient, registry.ModelIDs)
+			api := chatapi.NewServer(ctx, apiClient, registry.Models)
 			if options.Network == Remote {
 				routes := http.NewServeMux()
 				routes.Handle(remote.EnrolPath, authority.EnrolHandler(sl.Addr().(*net.TCPAddr).Port))
@@ -263,7 +263,10 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 		}
 	}
 	if roles&config.RoleWorker != 0 {
-		rc := runtime.Config{BinaryPath: cfg.RuntimeBinary, ModelPath: cfg.ModelPath, Port: cfg.RuntimePort, Model: cfg.ModelDescriptor}
+		p.startPressure = hardware.CurrentPressure()
+		model := cfg.AgentModel(hardware.ContextBudget(p.startPressure))
+		rc := runtime.Config{BinaryPath: cfg.RuntimeBinary, ModelPath: cfg.ModelPath, Port: cfg.RuntimePort, Model: model}
+		p.contextTokens = rc.Model.ContextTokens
 		id := uuid.NewString()
 		profile := hardware.Profile(ctx)
 		svc := worker.New(id, rc, profile, rt)

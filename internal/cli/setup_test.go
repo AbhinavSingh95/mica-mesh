@@ -132,12 +132,15 @@ type brokenSetupWriter struct{}
 
 func (brokenSetupWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
-func TestStartMissingAssetsGivesSetupCommand(t *testing.T) {
+func TestMissingPackageExplainsHowToLaunchAgent(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	var out, diag bytes.Buffer
-	code := Main(context.Background(), []string{"start", "--worker"}, nil, &out, &diag)
-	if code == 0 || !strings.Contains(diag.String(), "mica-mesh setup") {
-		t.Fatalf("code=%d diagnostic=%q", code, diag.String())
+	for _, args := range [][]string{{"start", "--worker"}, {"setup", "--yes"}} {
+		var out, diag bytes.Buffer
+		code := Main(context.Background(), args, nil, &out, &diag)
+		msg := diag.String()
+		if code == 0 || !strings.Contains(msg, "release.json") || !strings.Contains(msg, "macOS package") || strings.Contains(msg, "mica-mesh setup") {
+			t.Fatalf("%v: code=%d diagnostic=%q", args, code, msg)
+		}
 	}
 }
 func TestDoctorCommandScopeAndProbe(t *testing.T) {

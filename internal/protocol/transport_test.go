@@ -133,7 +133,7 @@ func TestGenerationAndClusterStatusHaveSeparateMessageLimits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			server := grpc.NewServer(protocol.GenerationServerOption(), grpc.MaxRecvMsgSize(protocol.GenerationMessageBytes), grpc.MaxSendMsgSize(protocol.StatusMessageBytes))
+			server := grpc.NewServer(protocol.GenerationServerOption(), grpc.MaxRecvMsgSize(protocol.RequestMessageBytes), grpc.MaxSendMsgSize(protocol.StatusMessageBytes))
 			svc := &limitServer{rows: rows}
 			meshv1.RegisterControllerServiceServer(server, svc)
 			meshv1.RegisterWorkerServiceServer(server, svc)
@@ -156,7 +156,7 @@ func TestGenerationAndClusterStatusHaveSeparateMessageLimits(t *testing.T) {
 				t.Fatalf("unbounded cluster status accepted: %v", err)
 			}
 			worker := meshv1.NewWorkerServiceClient(conn)
-			call, err := worker.Dispatch(ctx, &meshv1.DispatchRequest{Request: &meshv1.InferenceRequest{Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: strings.Repeat("x", 16*1024)}}}}, grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes))
+			call, err := worker.Dispatch(ctx, &meshv1.DispatchRequest{Request: &meshv1.InferenceRequest{Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: strings.Repeat("x", 128*1024)}}}}, grpc.MaxCallSendMsgSize(protocol.RequestMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -166,7 +166,7 @@ func TestGenerationAndClusterStatusHaveSeparateMessageLimits(t *testing.T) {
 			if _, err := call.Recv(); err != io.EOF {
 				t.Fatal(err)
 			}
-			call, err = worker.Dispatch(ctx, &meshv1.DispatchRequest{Request: &meshv1.InferenceRequest{Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "oversized response"}}}}, grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes))
+			call, err = worker.Dispatch(ctx, &meshv1.DispatchRequest{Request: &meshv1.InferenceRequest{Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: "oversized response"}}}}, grpc.MaxCallSendMsgSize(protocol.RequestMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +177,7 @@ func TestGenerationAndClusterStatusHaveSeparateMessageLimits(t *testing.T) {
 			if status.Code(err) != codes.ResourceExhausted {
 				t.Fatalf("ordinary control response cap ineffective: %v", err)
 			}
-			call, err = worker.Dispatch(ctx, &meshv1.DispatchRequest{Request: &meshv1.InferenceRequest{Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: strings.Repeat("x", 70*1024)}}}}, grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes))
+			call, err = worker.Dispatch(ctx, &meshv1.DispatchRequest{Request: &meshv1.InferenceRequest{Messages: []*meshv1.ChatMessage{{Role: meshv1.ChatRole_CHAT_ROLE_USER, Content: strings.Repeat("x", protocol.RequestMessageBytes+1)}}}}, grpc.MaxCallSendMsgSize(protocol.RequestMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes))
 			if err == nil {
 				_, err = call.Recv()
 			}

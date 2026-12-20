@@ -25,8 +25,8 @@ func TestValidateRequest(t *testing.T) {
 		{"valid", "hello", "d47ebc8b-a613-47bb-a891-4135f9e8ac35", "demo", 128, codes.OK},
 		{"empty prompt", "", "d47ebc8b-a613-47bb-a891-4135f9e8ac35", "demo", 128, codes.InvalidArgument},
 		{"invalid UTF8", string([]byte{0xff}), "d47ebc8b-a613-47bb-a891-4135f9e8ac35", "demo", 128, codes.InvalidArgument},
-		{"oversized prompt", strings.Repeat("a", 16385), "d47ebc8b-a613-47bb-a891-4135f9e8ac35", "demo", 128, codes.InvalidArgument},
-		{"exact UTF8 boundary", strings.Repeat("é", 8192), "d47ebc8b-a613-47bb-a891-4135f9e8ac35", "demo", 512, codes.OK},
+		{"oversized prompt", strings.Repeat("a", 128*1024+1), "d47ebc8b-a613-47bb-a891-4135f9e8ac35", "demo", 128, codes.InvalidArgument},
+		{"exact UTF8 boundary", strings.Repeat("é", 64*1024), "d47ebc8b-a613-47bb-a891-4135f9e8ac35", "demo", 512, codes.OK},
 		{"invalid UUID", "hello", "not-a-uuid", "demo", 128, codes.InvalidArgument},
 		{"invalid UUID hex", "hello", "z47ebc8b-a613-47bb-a891-4135f9e8ac35", "demo", 128, codes.InvalidArgument},
 		{"unknown model", "hello", "d47ebc8b-a613-47bb-a891-4135f9e8ac35", "other", 128, codes.NotFound},
@@ -66,7 +66,7 @@ func TestValidateRequestMessages(t *testing.T) {
 		{"last assistant", []*meshv1.ChatMessage{msg(user, "u"), msg(assistant, "a")}, codes.InvalidArgument},
 		{"unspecified role", []*meshv1.ChatMessage{msg(meshv1.ChatRole_CHAT_ROLE_UNSPECIFIED, "x"), msg(user, "u")}, codes.InvalidArgument},
 		{"unknown role", []*meshv1.ChatMessage{msg(meshv1.ChatRole(99), "x"), msg(user, "u")}, codes.InvalidArgument},
-		{"total size", []*meshv1.ChatMessage{msg(system, strings.Repeat("s", 8192)), msg(user, strings.Repeat("u", 8193))}, codes.InvalidArgument},
+		{"total size", []*meshv1.ChatMessage{msg(system, strings.Repeat("s", 64*1024)), msg(user, strings.Repeat("u", 64*1024+1))}, codes.InvalidArgument},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := &meshv1.InferenceRequest{RequestId: "d47ebc8b-a613-47bb-a891-4135f9e8ac35", ModelId: "demo", Messages: tc.messages, MaxOutputTokens: 16}

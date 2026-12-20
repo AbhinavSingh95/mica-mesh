@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -69,6 +70,9 @@ func LoadRelease(ctx context.Context, root string) (release Release, err error) 
 	directory := os.NewFile(uintptr(fd), root)
 	defer func() { err = errors.Join(err, directory.Close()) }()
 	manifest, err := openRegular(fd, "release.json")
+	if errors.Is(err, os.ErrNotExist) {
+		return Release{}, errors.New("Missing release.json. Use the CLI from the macOS package.")
+	}
 	if err != nil {
 		return Release{}, fmt.Errorf("open release manifest: %w; reinstall the native package", err)
 	}
@@ -89,6 +93,9 @@ func LoadRelease(ctx context.Context, root string) (release Release, err error) 
 	}
 	if err := validateRelease(release); err != nil {
 		return Release{}, fmt.Errorf("invalid release: %w; reinstall the native package", err)
+	}
+	if filepath.Dir(root) == macOSReleases && filepath.Base(root) != release.Version {
+		return Release{}, errors.New("installed directory and release versions differ; reinstall the native package")
 	}
 	listed := make(map[string]ReleaseFile, len(release.Files))
 	for _, entry := range release.Files {
@@ -126,11 +133,11 @@ func validateVersion(v string) error {
 // reads only the bounded manifest and does not verify payload files; LoadRelease
 // verifies them before any file is used. It returns "" outside an installed package.
 func InstalledVersion() string {
-	layout, err := (Layout{}).Resolve(false)
-	if err != nil {
+	root, err := cliReleaseRoot()
+	if err != nil || root == "" {
 		return ""
 	}
-	fd, err := unix.Open(layout.ReleaseRoot, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return ""
 	}
