@@ -198,7 +198,9 @@ The API sends the finish chunk and `[DONE]` only after the mesh confirms that th
 data: {"error":{"type":"server_error","code":"upstream_error","message":"The Agent stream failed."}}
 ```
 
-If the Controller stops during a stream, the error event has the code `controller_stopping`. A stream can also end with no error event, for example when the connection breaks. **Treat any stream that ends without `[DONE]` as failed.** The text that you received is then incomplete.
+**Treat any stream that ends without `[DONE]` as failed.** The text you received is incomplete. If the serving Agent becomes unavailable, the Controller sends `mesh_unavailable`. If the Controller shuts down, it sends `controller_stopping`. A broken client connection can prevent either error from reaching you.
+
+The mesh never replays the request. If another Agent has the same model ready and enough context, you can send a new request immediately. The new reply starts from the beginning.
 
 ### Usage
 
@@ -232,7 +234,7 @@ Use `code` to classify an error in your application. The `message` text can chan
 | 405 | `invalid_request_error` | `method_not_allowed` | The method is wrong for the path. | Use `POST` for completions and `GET` for models. |
 | 413 | `invalid_request_error` | `request_too_large` | The body is larger than 256 KiB. | Send less data. |
 | 429 | `rate_limit_error` | `mesh_busy` | All eligible Agents are busy. | Wait, then retry. See [Busy Agents](#busy-agents-and-retries). |
-| 503 | `server_error` | `mesh_unavailable` | No Agent is ready. No Agent is connected, or each Agent is starting, unhealthy, or not reachable. | Start or repair an Agent. Check the Controller `/status` view or `mica-mesh status`. Then retry. |
+| 503 | `server_error` | `mesh_unavailable` | No Agent was ready for the model or the selected Agent became unavailable. | Check `/agents` or `mica-mesh status`. Send a new request when an Agent is ready for the model. |
 | 503 | `server_error` | `controller_stopping` | The Controller stopped while it handled the request. | Retry when the Controller runs again. The first request can already have run. |
 | 504 | `server_error` | `timeout` | The request reached the 300-second limit. | Lower `max_completion_tokens` or shorten the input. A retry is a new request. |
 | 500 | `server_error` | `response_too_large` | A JSON answer was larger than 64 KiB. | Use `stream: true`. |

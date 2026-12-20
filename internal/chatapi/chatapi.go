@@ -189,8 +189,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var answer strings.Builder
 	var completed *meshv1.Completed
+	started := false
 	err := h.client.Generate(ctx, req, func(e *meshv1.InferenceEvent) error {
 		switch p := e.Payload.(type) {
+		case *meshv1.InferenceEvent_Started:
+			started = true
 		case *meshv1.InferenceEvent_TextDelta:
 			if answer.Len()+len(p.TextDelta.Text) > maxAnswerBytes {
 				return errAnswerTooLarge
@@ -202,7 +205,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		if apiErr := h.classify(ctx, err); apiErr != nil {
+		if apiErr := h.classify(ctx, err, started); apiErr != nil {
 			writeChatError(w, id, apiErr)
 		}
 		return
@@ -296,7 +299,7 @@ func (h *handler) stream(ctx context.Context, w http.ResponseWriter, req *meshv1
 		}
 		return
 	}
-	apiErr := h.classify(ctx, err)
+	apiErr := h.classify(ctx, err, started)
 	if apiErr == nil {
 		return
 	}
@@ -513,7 +516,7 @@ func chatMessage(fields map[string]json.RawMessage) (*meshv1.ChatMessage, *apiEr
 // classify maps a failed generation to its HTTP error. It returns nil when
 // the client has gone, because no response can reach it. API shutdown also
 // cancels the request, but its client can still be connected.
-func (h *handler) classify(ctx context.Context, err error) *apiError {
+func (h *handler) classify(ctx context.Context, err error, started bool) *apiError {
 	switch {
 	case errors.Is(err, errAnswerTooLarge):
 		return &apiError{http.StatusInternalServerError, "server_error", "response_too_large", "The answer exceeded 64 KiB. Use stream: true."}
@@ -532,7 +535,12 @@ func (h *handler) classify(ctx context.Context, err error) *apiError {
 	case codes.ResourceExhausted:
 		return &apiError{http.StatusTooManyRequests, "rate_limit_error", "mesh_busy", "All eligible Agents are busy. Retry later."}
 	case codes.Unavailable:
-		return &apiError{http.StatusServiceUnavailable, "server_error", "mesh_unavailable", "No ready Agent is available. Start an Agent, then retry."}
+		// A dispatch can lose its Agent before Started, even with another ready.
+		message := "Check that an Agent is ready for this model before sending a new request."
+		if started {
+			message = "The Agent became unavailable. The reply is incomplete. Send a new request when an Agent is ready."
+		}
+		return &apiError{http.StatusServiceUnavailable, "server_error", "mesh_unavailable", message}
 	case codes.DeadlineExceeded:
 		return &apiError{http.StatusGatewayTimeout, "server_error", "timeout", "The request exceeded the 300-second limit."}
 	default:

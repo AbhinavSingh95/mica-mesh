@@ -193,7 +193,7 @@ The mesh has no request queue. Each Agent serves one request at a time. When all
 | Where | What you see |
 | --- | --- |
 | Application API | HTTP 429 with code `mesh_busy`: `All eligible Agents are busy. Retry later.` |
-| Application API, no ready Agent | HTTP 503 with code `mesh_unavailable`: `No ready Agent is available. Start an Agent, then retry.` |
+| Application API, no ready Agent or a lost Agent connection | The Controller returns HTTP 503 with `mesh_unavailable`. If streaming has started, the status stays 200 and the stream carries the error. |
 | `run` | An error that contains `all compatible healthy workers are occupied` or `no reachable ready worker is available` |
 | Guided Controller | **Enter** does not send. The screen says why, for example `Wait for a ready Agent, then press Enter.` |
 
@@ -212,7 +212,7 @@ See the [discovery rules](api.md#get-v1models) for pinned models and saved remot
 If your app hides the error or reports a different status, check the Controller's `/logs` or its plain service log. Find `chat request failed` by time or [request ID](api.md#request-id). For example, a 400 with a message size limit means you need to send less text. Restarting the Agent with the same settings will not help.
 
 - **Input too long.** Check the [context budget](api.md#context-budget) for your model. It includes the formatted prompt and the full output allowance. A request that does not fit fails with `Input plus output limit exceeds the model context on the Agent. Shorten the input or lower the output limit.` Shorten the prompt, or lower `--max-output-tokens`. A CLI prompt has a 16 KiB limit including the system message. For apps, check `context_length` and `max_input_bytes` in `GET /v1/models`. If Coder 7B starts at 8,192 under memory pressure, close unused apps and restart the Agent.
-- **Partial answer.** If a request fails after text arrives, the text stays visible. Send a new prompt to try again.
+- **Partial answer.** If the Agent disconnects, check `/agents` on the Controller. You can send a new request as soon as another Agent has the same model ready and enough context. Leave the original Agent running so it can reconnect.
 - **Time limit.** Each test prompt has a time limit of 300 seconds or less (`--timeout`).
 - **Model not supported.** Check `/api` or `GET /v1/models` for the model ID. If the list is empty, use `/agents` to check Agent health. If you set `--model` on the Controller, check that the Agent serves that model.
 - **`Canceled · cleanup unconfirmed`.** After a cancel, the Controller waits up to 10 seconds for proof that the same Agent is idle again. Without that proof, it shows this warning, and the header shows `Cleanup unconfirmed`. The warning stays visible. Check `/agents`. A different ready Agent does not prove the cleanup. The cancelled request is never sent again.

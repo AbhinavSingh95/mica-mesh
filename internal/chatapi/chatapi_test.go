@@ -211,6 +211,25 @@ func TestStreamFrames(t *testing.T) {
 	}
 }
 
+func TestAgentLossDiscardsPartialJSONAnswer(t *testing.T) {
+	url, _ := serve(t, &controller{generate: func(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
+		if err := send(out, started(req), text("partial answer")); err != nil {
+			return err
+		}
+		return status.Error(codes.Unavailable, "private detail")
+	}})
+	r := post(t, url, conversation+`}`)
+	var body struct {
+		Error   struct{ Code, Message string }
+		Choices json.RawMessage
+	}
+	decodeBody(t, r, &body)
+	if r.StatusCode != 503 || body.Choices != nil || body.Error.Code != "mesh_unavailable" ||
+		!strings.Contains(body.Error.Message, "incomplete") || strings.Contains(body.Error.Message, "private detail") {
+		t.Fatalf("status=%d body=%+v", r.StatusCode, body)
+	}
+}
+
 func TestStreamFailureAfterDeltaHasNoDone(t *testing.T) {
 	url, _ := serve(t, &controller{generate: func(req *meshv1.InferenceRequest, out grpc.ServerStreamingServer[meshv1.InferenceEvent]) error {
 		if err := send(out, started(req), text("R")); err != nil {
@@ -425,7 +444,7 @@ func TestClientDisconnectIsNotReported(t *testing.T) {
 	h := &handler{base: context.Background()}
 	ctx, disconnect := context.WithCancel(context.Background())
 	disconnect()
-	if got := h.classify(ctx, status.Error(codes.Canceled, "context canceled")); got != nil {
+	if got := h.classify(ctx, status.Error(codes.Canceled, "context canceled"), false); got != nil {
 		t.Fatalf("classify = %+v, want nil", got)
 	}
 }
