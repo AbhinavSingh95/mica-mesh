@@ -231,6 +231,22 @@ func TestAgentCancelFailureKeepsWorkspaceAndSavedProfile(t *testing.T) {
 	h.await(t, func(s sessionSnapshot) bool { return s.cfg.RuntimePort == 8098 })
 }
 
+func TestMissingPackageDoesNotSuggestModelSetup(t *testing.T) {
+	e := testEffects()
+	e.check = checkAgentFiles
+	o := Options{Role: config.RoleWorker, Config: config.Default(), Network: app.Local,
+		Layout: setup.Layout{ReleaseRoot: t.TempDir(), DataRoot: t.TempDir()}}
+	for _, request := range []action{{kind: prepareModel}, {kind: startAgent}} {
+		h := startSession(t, o, e)
+		h.await(t, func(s sessionSnapshot) bool { return s.phase == idle && !s.operationBusy })
+		h.act(request)
+		s := h.await(t, func(s sessionSnapshot) bool { return s.phase == failed && !s.operationBusy })
+		if !strings.Contains(s.notice, "macOS package") || strings.Contains(s.notice, "setup") || s.modelPrepared {
+			t.Fatalf("wrong recovery for a missing package: %s", s.notice)
+		}
+	}
+}
+
 func TestAgentFileCheckPreservesExplicitDataRoot(t *testing.T) {
 	root := t.TempDir()
 	o := Options{Role: config.RoleWorker, Config: config.Default(), Layout: setup.Layout{DataRoot: root}}

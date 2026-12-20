@@ -591,9 +591,6 @@ func (s *session) completeOperation(r operationResult) {
 		s.options = r.options
 		s.state.cfg = r.options.Config
 		s.state.interfaces = r.interfaces
-		if s.options.Release != nil {
-			s.state.version = s.options.Release.Version
-		}
 		switch {
 		case r.needsConsent && s.operationAction == prepareModel:
 			s.state.download = setup.ModelDownload(s.options.Layout)
@@ -837,6 +834,12 @@ func (s *session) prepare() {
 func (s *session) fail(err error) {
 	s.state.phase = failed
 	s.state.status = nil
+	var unavailable *setup.ErrNotPrepared
+	if errors.As(err, &unavailable) && unavailable.PackageInvalid {
+		s.state.notice = "Agent package unavailable\n" + cleanText(err.Error())
+		s.publish()
+		return
+	}
 	operation := "Operation"
 	switch s.operationAction {
 	case profileMachine:
@@ -929,6 +932,10 @@ func (s *session) handle(ctx context.Context, a action) error {
 			s.state.notice = "Restart without --model-path to select a managed model."
 			s.publish()
 			return nil
+		}
+		if s.options.Config.ContextTokens != a.contextTokens {
+			s.options.Config.ContextTokens = a.contextTokens
+			s.state.startupVerified = false
 		}
 		if model.ID != s.options.Config.Model {
 			s.options.Config.Model, s.options.Config.ModelDescriptor = model.ID, model.Model

@@ -29,7 +29,7 @@ func (s *Service) RunRemote(ctx context.Context, address string, identity *tls.C
 		conn, err := grpc.NewClient("passthrough:///"+address,
 			grpc.WithNoProxy(),
 			grpc.WithTransportCredentials(credentials.NewTLS(identity)),
-			grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes)))
+			grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallRecvMsgSize(protocol.RequestMessageBytes)))
 		if err != nil {
 			return err
 		}

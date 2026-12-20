@@ -44,16 +44,21 @@ The [selected model](cli.md#release-models) determines the context budget. This 
 
 ### `GET /v1/models`
 
-By default, local and LAN Controllers list the models of live Agents after a successful health check. Each ID appears once. A busy Agent keeps its model listed through cleanup. A paused, unhealthy or expired Agent contributes no model. If no models qualify, the response is `{"object":"list","data":[]}`.
+Local, LAN and remote Controllers automatically list each model once after a live Agent passes its health check. A busy Agent keeps its model listed through cleanup. A paused, unhealthy or expired Agent contributes no model. With no eligible Agents, the response is `{"object":"list","data":[]}`.
 
-Set `--model ID` or supply a model in the Controller configuration to restrict registration to one model. The Controller then lists that ID even before an Agent connects.
+Use `context_length` for the total token budget, `max_input_bytes` for message text and `max_output_tokens` for the output cap. These Mica fields describe the largest verified window for each model. A pinned Controller lists the configured window when no Agent is available.
 
-In remote mode, the Controller keeps each enrolled Agent's last verified model across disconnections and restarts. A new assignment takes effect after a successful health check. A Controller with no assignments lists its configured bootstrap model.
+Both model endpoints send `Cache-Control: no-store`. Refresh the model list in your app after an Agent connects or changes models. Some apps keep manually saved IDs.
+
+The following rules apply when an Agent is offline.
+
+- A local or LAN Controller pinned with `--model ID` or a configured model always lists that ID. Only Agents with that model can register.
+- A remote Controller keeps the last verified assignment for each enrolment across restarts. A saved assignment alone stays out of discovery. A chat request for that offline model returns 503. An unknown ID returns 404. With no assignments, a chat request for the configured bootstrap model still returns 503.
 
 Example response with one model
 
 ```json
-{"object":"list","data":[{"id":"qwen2.5-0.5b-instruct-q4_k_m","object":"model","created":1765200000,"owned_by":"mica-mesh"}]}
+{"object":"list","data":[{"id":"qwen2.5-0.5b-instruct-q4_k_m","object":"model","created":1765200000,"owned_by":"mica-mesh","context_length":2048,"max_input_bytes":16384,"max_output_tokens":512}]}
 ```
 
 `created` is the time when the Controller started, in Unix seconds. `GET /v1/models/{id}` returns the same model object for the served ID. Any other ID returns 404 with code `model_not_found`.
@@ -64,7 +69,7 @@ This endpoint runs one inference request on one Agent. The sections below descri
 
 ## Request body
 
-The body must be one JSON object in UTF-8, at most 128 KiB (131,072 bytes). The API does not check the `Content-Type` header. A JSON `null` value means that the field is absent. If a key occurs two times, the last value applies.
+The body must be one JSON object in UTF-8, at most 256 KiB (262,144 bytes). The API does not check the `Content-Type` header. A JSON `null` value means that the field is absent. If a key occurs two times, the last value applies.
 
 Any field that is not in the table below returns 400 with code `unsupported_parameter`. The error message names the field. This rule also applies to fields inside messages, content parts, `stream_options`, and `response_format`. The API rejects unknown fields so that your application never assumes that an option had an effect.
 
@@ -83,6 +88,10 @@ Any field that is not in the table below returns 400 with code `unsupported_para
 | `n` | integer | Must be 1. Send one request for each answer. | 1 |
 | `response_format` | object | Only `{"type": "text"}`. | Text |
 | `user` | string | Accepted for compatibility. Not used. | None |
+| `frequency_penalty`, `presence_penalty` | number | Only `0`. | Off |
+| `logprobs`, `store`, `parallel_tool_calls` | boolean | Only `false`. | Off |
+| `tools` | array | Only `[]`. | Off |
+| `tool_choice` | string | Only `"none"`. | Off |
 
 When a stop string matches, generation ends and `finish_reason` is `stop`.
 
@@ -95,19 +104,31 @@ Each message is an object with these fields:
 | `role` | `system`, `developer`, `user`, or `assistant`. The mesh sends `developer` to the model as `system`. Other roles, such as `tool`, return 400. |
 | `content` | A string, or an array of text parts `{"type": "text", "text": "..."}`. The API joins text parts with a newline. Other part types, such as images, return 400. |
 | `name` | Accepted for compatibility. Not used. |
+| `refusal`, `annotations`, `audio`, `function_call`, `tool_calls` | Some clients include these when they send back an assistant message. Omit them or send `null`. |
 
 The mesh applies these rules to the list:
 
 - The list has 1–64 messages.
 - The last message has the `user` role.
 - Each message has non-empty content.
-- All content together is at most 16 KiB (16,384 bytes), after text parts are joined.
+- The total UTF-8 size of the joined content must fit the model’s `max_input_bytes`.
 
 Any other order of roles is accepted. If you send no system message, the model's chat template can add its own default system text.
 
 ### Context budget
 
-The Agent applies the chat template to your messages and counts the tokens before it starts generation. Input tokens plus `max_completion_tokens` must fit in 2,048 tokens for Qwen2.5 0.5B and 1.5B or 8,192 for Qwen2.5 Coder 7B. All models accept up to 16 KiB of message content and an output limit of up to 512 tokens. The full output limit is reserved, even if the answer is shorter.
+The Agent applies the chat template and counts the tokens before generation. The formatted input and the full requested output must fit in `context_length`. All models allow up to 512 output tokens.
+
+| Model | Total tokens | Message text |
+| --- | ---: | ---: |
+| Qwen2.5 0.5B or 1.5B | 2,048 | 16 KiB |
+| Qwen2.5 Coder 7B | 8,192 | 16 KiB |
+| Qwen2.5 Coder 7B | 16,384 | 64 KiB |
+| Qwen2.5 Coder 7B | 32,768 | 128 KiB |
+
+For example, a 32,768-token window with 512 output tokens leaves 32,256 tokens for **all** input. Leave room for the template, system instructions and any files your app adds. Increasing a limit in your app cannot enlarge the Agent's window. See [Agent context selection](cli.md#release-models).
+
+When Agents serve the same model with different windows, the Controller uses the message size and requested output to select a compatible window. It can return 429 if the larger Agents are busy, even when a smaller Agent is idle.
 
 If the request does not fit, the API returns 400 with code `invalid_request`. The mesh never truncates input. To fix the request, send fewer or shorter messages, or lower `max_completion_tokens`.
 
@@ -207,8 +228,8 @@ Use `code` to classify an error in your application. The `message` text can chan
 | 404 | `invalid_request_error` | `model_not_found` | The Controller does not list the requested model. | Use an ID from `GET /v1/models`. |
 | 404 | `invalid_request_error` | `not_found` | The path is not an API path. | Use `/v1/chat/completions` or `/v1/models`. |
 | 405 | `invalid_request_error` | `method_not_allowed` | The method is wrong for the path. | Use `POST` for completions and `GET` for models. |
-| 413 | `invalid_request_error` | `request_too_large` | The body is larger than 128 KiB. | Send less data. |
-| 429 | `rate_limit_error` | `mesh_busy` | Healthy Agents are connected, but all of them are busy. | Wait, then retry. See [Busy Agents](#busy-agents-and-retries). |
+| 413 | `invalid_request_error` | `request_too_large` | The body is larger than 256 KiB. | Send less data. |
+| 429 | `rate_limit_error` | `mesh_busy` | All eligible Agents are busy. | Wait, then retry. See [Busy Agents](#busy-agents-and-retries). |
 | 503 | `server_error` | `mesh_unavailable` | No Agent is ready. No Agent is connected, or each Agent is starting, unhealthy, or not reachable. | Start or repair an Agent. Check the Controller `/status` view or `mica-mesh status`. Then retry. |
 | 503 | `server_error` | `controller_stopping` | The Controller stopped while it handled the request. | Retry when the Controller runs again. The first request can already have run. |
 | 504 | `server_error` | `timeout` | The request reached the 300-second limit. | Lower `max_completion_tokens` or shorten the input. A retry is a new request. |
@@ -346,20 +367,38 @@ The API does not support these features. A request that uses one of them returns
 - Images, audio, and other non-text content parts.
 - More than one choice (`n` other than 1).
 - JSON mode and structured output (`response_format` other than text).
-- Other sampling options, such as `logprobs`, `presence_penalty`, or `frequency_penalty`.
+- Token log probabilities, nonzero presence or frequency penalties, and response storage.
 
 Other endpoints, such as `/v1/completions` or `/v1/embeddings`, return 404.
 
 ## Compatibility status
 
-The API follows the OpenAI Chat Completions format for the fields above. It is tested with `curl`, with automated tests, and with the official OpenAI SDKs on 9 December 2026:
+On 17 December 2026, the following clients ran on one Apple silicon Mac. Each used both a local HTTP Controller and a remote-mode HTTPS Controller on loopback. The HTTPS test used a temporary certificate and an enrolled Agent.
 
-| SDK | Version | Result |
+| Client | Version | Verified |
 | --- | --- | --- |
-| Python `openai` | 3.66.0 | All checks passed: models, JSON and streaming completions, usage, stream helpers, the async client, errors, busy Agents, and cancellation |
-| Node `openai` | 7.71.0 | All checks passed: models, JSON and streaming completions, usage, the stream helper, errors, busy Agents, and cancellation |
+| [LLM](https://llm.datasette.io/en/stable/other-models.html#openai-compatible-models) | 0.38 | Live model list, saved endpoint, JSON, streaming, cancellation and a fresh prompt with Coder 7B |
+| [Aider](https://aider.chat/docs/llms/openai-compat.html) | 0.86.2 | Ask mode with an explicit Coder 7B ID and the repository map off. Also tested stream cancellation and a fresh prompt over HTTPS. |
+| Python `openai` | 3.72.0 | 20 checks with Qwen2.5 0.5B, including async requests, streaming, usage, errors and cancellation |
+| Node `openai` | 7.77.0 | 12 checks with Qwen2.5 0.5B, including streaming, usage, errors and cancellation |
 
-The SDKs ran on the same Mac as the Controller. Other SDKs and frameworks are not tested. If you use one, test it against your Controller before you rely on it.
+These checks cover text chat. An app may require a manual model ID or its own refresh step. Check the model picker in your app.
+
+### Try a local client
+
+With LLM installed, list models and send a prompt. Replace the example ID with one from the first command.
+
+```sh
+llm openai endpoint http://127.0.0.1:8081/v1 --models
+llm openai endpoint http://127.0.0.1:8081/v1 -m qwen2.5-coder-7b-instruct-q4_k_m 'Name a fruit.'
+```
+
+For Aider Ask, start in an empty directory with the same model. The `openai/` prefix selects the provider in Aider.
+
+```sh
+OPENAI_API_KEY=local aider --openai-api-base http://127.0.0.1:8081/v1 \
+  --model openai/qwen2.5-coder-7b-instruct-q4_k_m --chat-mode ask --map-tokens 0 --no-git
+```
 
 ### Use an OpenAI SDK
 

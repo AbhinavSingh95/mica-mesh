@@ -325,7 +325,7 @@ func TestRequestValidationBeforeDispatch(t *testing.T) {
 			case "empty-prompt":
 				req.Messages[0].Content = ""
 			case "oversized-prompt":
-				req.Messages[0].Content = strings.Repeat("x", 16385)
+				req.Messages[0].Content = strings.Repeat("x", 128*1024+1)
 			case "invalid-utf8":
 				req.Messages[0].Content = string([]byte{255})
 			case "zero-output":

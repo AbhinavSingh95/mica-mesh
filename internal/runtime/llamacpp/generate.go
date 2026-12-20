@@ -72,13 +72,13 @@ func (r *Runtime) Generate(ctx context.Context, req mesh.Request, emit func(mesh
 		}
 		r.mu.Unlock()
 	}()
-	if err = mesh.ValidateMessages(req.Messages); err != nil {
+	if err = mesh.ValidateMessages(req.Messages, mesh.InputByteLimit(model.ContextTokens)); err != nil {
 		return fmt.Errorf("invalid messages: %w: %w", err, mesh.ErrInvalidInput)
 	}
 	if err = mesh.ValidateSampling(req.Sampling); err != nil {
 		return fmt.Errorf("invalid sampling: %w: %w", err, mesh.ErrInvalidInput)
 	}
-	if req.MaxOutputTokens < 1 || req.MaxOutputTokens > 512 || req.ModelID != model.ID {
+	if req.MaxOutputTokens < 1 || req.MaxOutputTokens > mesh.MaxOutputTokens || req.ModelID != model.ID {
 		return fmt.Errorf("invalid output limit or model: %w", mesh.ErrInvalidInput)
 	}
 	type message struct {
@@ -126,14 +126,21 @@ func (r *Runtime) Generate(ctx context.Context, req mesh.Request, emit func(mesh
 	}
 	// Absent controls stay absent, so llama.cpp applies its own defaults.
 	body, _ = json.Marshal(struct {
-		Prompt      string   `json:"prompt"`
-		NPredict    int      `json:"n_predict"`
-		Temperature float64  `json:"temperature"`
-		TopP        *float64 `json:"top_p,omitempty"`
-		Seed        *uint32  `json:"seed,omitempty"`
-		Stop        []string `json:"stop,omitempty"`
-		Stream      bool     `json:"stream"`
-	}{*template.Prompt, req.MaxOutputTokens, temperature, req.Sampling.TopP, req.Sampling.Seed, req.Sampling.Stop, true})
+		Prompt         string   `json:"prompt"`
+		NPredict       int      `json:"n_predict"`
+		Temperature    float64  `json:"temperature"`
+		TopP           *float64 `json:"top_p,omitempty"`
+		Seed           *uint32  `json:"seed,omitempty"`
+		Stop           []string `json:"stop,omitempty"`
+		Stream         bool     `json:"stream"`
+		ResponseFields []string `json:"response_fields"`
+	}{
+		Prompt: *template.Prompt, NPredict: req.MaxOutputTokens, Stream: true,
+		Temperature: temperature, TopP: req.Sampling.TopP, Seed: req.Sampling.Seed, Stop: req.Sampling.Stop,
+		// Otherwise llama.cpp echoes the entire prompt in its final SSE
+		// event, which can exceed the 64 KiB frame limit.
+		ResponseFields: []string{"content", "stop", "stop_type", "tokens_evaluated", "tokens_predicted", "truncated"},
+	})
 	// Any attempt to dispatch is ambiguous on error. Cancel and close the HTTP
 	// operation before polling with a separate cleanup lifetime.
 	streamCtx, cancelStream := context.WithCancel(ctx)
@@ -171,8 +178,10 @@ func (r *Runtime) Generate(ctx context.Context, req mesh.Request, emit func(mesh
 	return emit(completed)
 }
 
-// Token IDs are counted as they arrive; overflow can reject a large valid prompt
-// without allocating an unbounded token slice or waiting for the entire response.
+// Allow six decimal digits per token ID, separators and the JSON envelope.
+const maxTokenResponseBytes = 8*32768 + 1024
+
+// Count token IDs as they arrive so an overlong prompt can fail early.
 func (r *Runtime) checkTokenBudget(ctx context.Context, prompt string, limit int) (int, error) {
 	if limit < 0 {
 		return 0, fmt.Errorf("output exceeds context: %w", mesh.ErrInvalidInput)
@@ -189,7 +198,7 @@ func (r *Runtime) checkTokenBudget(ctx context.Context, prompt string, limit int
 		return 0, err
 	}
 	defer response.Body.Close()
-	limited := &io.LimitedReader{R: response.Body, N: maxResponseBytes + 1}
+	limited := &io.LimitedReader{R: response.Body, N: maxTokenResponseBytes + 1}
 	decoder := json.NewDecoder(limited)
 	malformed := func() (int, error) {
 		if ctx.Err() != nil {
@@ -239,7 +248,7 @@ func (r *Runtime) checkTokenBudget(ctx context.Context, prompt string, limit int
 		}
 	}
 	token, err = decoder.Token()
-	if err != nil || token != json.Delim('}') || !found || count == 0 || decoder.InputOffset() > maxResponseBytes {
+	if err != nil || token != json.Delim('}') || !found || count == 0 || decoder.InputOffset() > maxTokenResponseBytes {
 		return malformed()
 	}
 	var trailing json.RawMessage

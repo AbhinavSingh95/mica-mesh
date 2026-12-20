@@ -81,6 +81,33 @@ func waitForReadyAgents(t *testing.T, controller *Process, count int) {
 	}
 }
 
+func checkAPIModels(t *testing.T, base, key string, want ...string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var list struct{ Data []struct{ ID string } }
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil || resp.StatusCode != 200 || list.Data == nil {
+		t.Fatalf("models = %+v, status %d, error %v", list, resp.StatusCode, err)
+	}
+	var got []string
+	for _, entry := range list.Data {
+		got = append(got, entry.ID)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("models = %v, want %v", got, want)
+	}
+}
+
 func TestLocalControllerListsAndRoutesAgentModels(t *testing.T) {
 	cfg := localConfig()
 	cfg.AgentModels = true
@@ -94,25 +121,6 @@ func TestLocalControllerListsAndRoutesAgentModels(t *testing.T) {
 		}
 	})
 	base := controller.APIBaseURL()
-	checkModels := func(want ...string) {
-		t.Helper()
-		resp, err := (&http.Client{Timeout: 5 * time.Second}).Get(base + "/models")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		var list struct{ Data []struct{ ID string } }
-		if err := json.NewDecoder(resp.Body).Decode(&list); err != nil || resp.StatusCode != 200 || list.Data == nil {
-			t.Fatalf("models = %+v, status %d, error %v", list, resp.StatusCode, err)
-		}
-		var got []string
-		for _, entry := range list.Data {
-			got = append(got, entry.ID)
-		}
-		if !slices.Equal(got, want) {
-			t.Fatalf("models = %v, want %v", got, want)
-		}
-	}
 	send := func(id string, want int) {
 		t.Helper()
 		resp, err := postAPI(t, base+"/chat/completions", `{"model":"`+id+`","messages":[{"role":"user","content":"Test"}]}`)
@@ -124,7 +132,7 @@ func TestLocalControllerListsAndRoutesAgentModels(t *testing.T) {
 			t.Fatalf("%s returned %d, want %d", id, resp.StatusCode, want)
 		}
 	}
-	checkModels()
+	checkAPIModels(t, base, "")
 	models := config.ReleaseModels()
 	runtimes := make([]*fakeruntime.Runtime, len(models))
 	var ids []string
@@ -151,7 +159,7 @@ func TestLocalControllerListsAndRoutesAgentModels(t *testing.T) {
 		ids = append(ids, model.ID)
 		waitForReadyAgents(t, controller, len(ids))
 		slices.Sort(ids)
-		checkModels(ids...)
+		checkAPIModels(t, base, "", ids...)
 		if i != 0 {
 			send(models[0].ID, http.StatusNotFound)
 		}

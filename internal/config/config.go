@@ -36,6 +36,7 @@ type Config struct {
 	RuntimePort       int           `json:"runtime_port"`
 	MaxOutputTokens   int           `json:"max_output_tokens"`
 	Timeout           time.Duration `json:"-"`
+	ContextTokens     int           `json:"-"` // Agent override. Zero selects automatically.
 	ModelDescriptor   runtime.Model `json:"model_descriptor"`
 }
 
@@ -136,9 +137,12 @@ func Load(path string, required bool) (Loaded, error) {
 		}
 		return Loaded{}, fmt.Errorf("decode configuration %q: %w", path, err)
 	}
-	if !hasDescriptor {
-		if entry, ok := LookupModel(cfg.Model); ok {
+	if entry, ok := LookupModel(cfg.Model); ok {
+		if !hasDescriptor {
 			cfg.ModelDescriptor = entry.Model
+		} else if cfg.ModelDescriptor == entry.Model && len(entry.LargerContexts) > 0 {
+			// A supplied descriptor pins its window even when it matches the base size.
+			cfg.ContextTokens = entry.ContextTokens
 		}
 	}
 	cfg.Timeout, err = time.ParseDuration(decoded.Timeout)
@@ -271,8 +275,8 @@ func validate(cfg Config, roles Role, local bool) error {
 	if cfg.Model == "" {
 		return errors.New("model must not be empty")
 	}
-	if cfg.MaxOutputTokens < 1 || cfg.MaxOutputTokens > 512 {
-		return errors.New("max_output_tokens must be between 1 and 512")
+	if cfg.MaxOutputTokens < 1 || cfg.MaxOutputTokens > runtime.MaxOutputTokens {
+		return fmt.Errorf("max_output_tokens must be between 1 and %d", runtime.MaxOutputTokens)
 	}
 	if cfg.Timeout <= 0 || cfg.Timeout > 300*time.Second {
 		return errors.New("timeout must be positive and at most 300s")
@@ -287,6 +291,15 @@ func validate(cfg Config, roles Role, local bool) error {
 	// The wire descriptor uses uint32: reject narrowing instead of truncating.
 	if cfg.ModelDescriptor.ContextTokens < 1 || uint64(cfg.ModelDescriptor.ContextTokens) > 1<<32-1 {
 		return errors.New("model_descriptor.context_tokens must be between 1 and 4294967295")
+	}
+	if cfg.ContextTokens != 0 {
+		entry, ok := LookupModel(cfg.Model)
+		if !ok || entry.Model != cfg.ModelDescriptor {
+			return errors.New("--context-tokens requires a release model. Set the context in the manual descriptor instead")
+		}
+		if _, ok := entry.Context(cfg.ContextTokens); !ok {
+			return fmt.Errorf("%s does not support %d context tokens. Omit --context-tokens for automatic selection", entry.Name, cfg.ContextTokens)
+		}
 	}
 	if roles&RoleController != 0 && cfg.ControllerAddress != "" {
 		return errors.New("controller role cannot use controller_address")

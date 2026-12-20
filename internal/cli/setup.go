@@ -47,7 +47,7 @@ func runSetup(ctx context.Context, model string, yes bool, stdin io.Reader, stde
 	}
 	release, err := setup.LoadRelease(ctx, layout.ReleaseRoot)
 	if err != nil {
-		return fmt.Errorf("check installed runtime bundle: %w; install the native package, or follow the maintainer release instructions to build a package", err)
+		return err
 	}
 	manager := setup.New(layout, release, nil)
 	return prepareSetup(ctx, yes, stdin, stderr, layout, manager.Prepare)

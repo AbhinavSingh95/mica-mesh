@@ -183,7 +183,7 @@ func TestRegisterVisibleUntilReverseProbePasses(t *testing.T) {
 	if len(statusReply.Workers) != 1 || statusReply.Workers[0].State != meshv1.WorkerState_WORKER_STATE_STARTING {
 		t.Fatalf("unverified worker=%v", statusReply)
 	}
-	_, err = s.registry.Reserve(r.Model.Id, serviceID(102), time.Now())
+	_, err = s.registry.Reserve(mesh.Request{ModelID: r.Model.Id, ID: serviceID(102)}, time.Now())
 	wantCode(t, err, codes.Unavailable)
 	close(gate)
 	await(t, probeDone)
@@ -429,16 +429,16 @@ func TestPostRequestNeedsFreshIdleProbe(t *testing.T) {
 	if _, err = s.Heartbeat(ctx, &meshv1.HeartbeatRequest{WorkerId: r.WorkerId, Report: idleReport()}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.registry.Reserve(r.Model.Id, serviceID(102), time.Now())
+	_, err = s.registry.Reserve(mesh.Request{ModelID: r.Model.Id, ID: serviceID(102)}, time.Now())
 	wantCode(t, err, codes.Unavailable)
 	busy.Store(true)
 	s.probeWorker(r.WorkerId)
-	_, err = s.registry.Reserve(r.Model.Id, serviceID(102), time.Now())
+	_, err = s.registry.Reserve(mesh.Request{ModelID: r.Model.Id, ID: serviceID(102)}, time.Now())
 	wantCode(t, err, codes.ResourceExhausted)
 	busy.Store(false)
 	s.Heartbeat(ctx, &meshv1.HeartbeatRequest{WorkerId: r.WorkerId, Report: idleReport()})
 	s.probeWorker(r.WorkerId)
-	res, err := s.registry.Reserve(r.Model.Id, serviceID(102), time.Now())
+	res, err := s.registry.Reserve(mesh.Request{ModelID: r.Model.Id, ID: serviceID(102)}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1187,7 +1187,7 @@ func TestReverseProbeRecoversFromStalledHandshake(t *testing.T) {
 				t.Fatalf("recovery changed worker membership: %v", rows)
 			}
 			if rows[0].State == meshv1.WorkerState_WORKER_STATE_READY {
-				reservation, err := s.registry.Reserve(model.ID, inference().RequestId, time.Now())
+				reservation, err := s.registry.Reserve(mesh.Request{ModelID: model.ID, ID: inference().RequestId}, time.Now())
 				if err != nil {
 					t.Fatalf("recovered worker was not eligible: %v", err)
 				}

@@ -35,14 +35,31 @@ The Intel build writes to its own `darwin_amd64` output folder, so it does not r
 
 ## Run from source
 
-The guided screens are the main way to run the roles. On one Mac, use two terminals:
+On an Apple silicon Mac, install the macOS package once. Run the CLI through Bazel or directly from `bazel-bin`. Each build uses the current source and model catalogue. The Agent checks the runtime from the installation selected by `/usr/local/bin/mica-mesh`. The CLI version stays `development`.
+
+To run both roles locally, start a Controller in one terminal.
 
 ```sh
-bazel run //cmd/mica-mesh:mica-mesh -- controller --local   # terminal 1
-bazel run //cmd/mica-mesh:mica-mesh -- agent --local        # terminal 2
+bazel run //cmd/mica-mesh:mica-mesh -- controller --local
 ```
 
-A source-built Agent needs the native runtime and the model. The managed setup flow finds them in an installed package. For a source build, set absolute `runtime_binary` and `model_path` values in the configuration file, or pass `--runtime-binary` and `--model-path`. The [release guide](releasing.md) explains how to prepare the runtime.
+Start the Agent in a second terminal. For an enrolled remote Agent, skip the local Controller and replace `--local` with `--remote`.
+
+```sh
+bazel run //cmd/mica-mesh:mica-mesh -- agent --local \
+  --model qwen2.5-coder-7b-instruct-q4_k_m
+```
+
+Press **S** to start with prepared files. For a new model or package, use `/setup` first. Setup verifies an existing download and saves a receipt for the package and model. Rebuilding the CLI keeps that receipt.
+
+Use `doctor` to check the selected package and test startup without joining a Controller.
+
+```sh
+bazel run //cmd/mica-mesh:mica-mesh -- doctor --role agent --probe --verbose \
+  --model qwen2.5-coder-7b-instruct-q4_k_m
+```
+
+Keep the Bazel binary in its output directory. A packaged CLI always checks its own release. To run without a package, supply absolute paths for both `--runtime-binary` and `--model-path`. The [release guide](releasing.md) explains how to prepare the runtime.
 
 The Controller needs no runtime or model:
 

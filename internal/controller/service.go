@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"slices"
 	"sync"
 	"time"
 
@@ -153,7 +152,8 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 	if s.registry.agentModels {
 		modelID = req.GetModelId()
 	}
-	if _, err := protocol.ValidateRequest(req, modelID); err != nil {
+	validated, err := protocol.ValidateRequest(req, modelID)
+	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -164,15 +164,15 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 		s.mu.Unlock()
 		return status.Error(codes.Unavailable, "controller is stopping")
 	}
-	reservation, err := s.registry.Reserve(req.ModelId, req.RequestId, time.Now())
+	reservation, err := s.registry.Reserve(validated, time.Now())
 	if err != nil {
 		s.mu.Unlock()
 		if s.registry.agentModels && status.Code(err) == codes.Unavailable {
-			ids, loadErr := s.registry.ModelIDs()
+			assigned, loadErr := s.registry.assigned(req.ModelId)
 			if loadErr != nil {
 				return status.Error(codes.Internal, "cannot read assigned models")
 			}
-			if !slices.Contains(ids, req.ModelId) {
+			if !assigned {
 				return status.Error(codes.NotFound, "model is not assigned")
 			}
 		}
@@ -235,7 +235,7 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 	}
 	defer s.releaseConnection(connection)
 	upstream, err := meshv1.NewWorkerServiceClient(connection.conn).Dispatch(ctx, dispatch,
-		grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallSendMsgSize(protocol.GenerationMessageBytes))
+		grpc.MaxCallRecvMsgSize(protocol.GenerationMessageBytes), grpc.MaxCallSendMsgSize(protocol.RequestMessageBytes))
 	if err != nil {
 		return proxyError(ctx, err)
 	}

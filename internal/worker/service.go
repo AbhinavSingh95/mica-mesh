@@ -113,6 +113,9 @@ func (s *Service) generate(ctx context.Context, cancel context.CancelFunc, dispa
 	if err != nil {
 		return err
 	}
+	if err := mesh.CheckInputSize(mesh.MessageBytes(validated.Messages), mesh.InputByteLimit(s.cfg.Model.ContextTokens)); err != nil {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
 	if err := ctx.Err(); err != nil {
 		return status.FromContextError(err).Err()
 	}

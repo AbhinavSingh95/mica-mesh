@@ -14,6 +14,7 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
+	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/charmbracelet/x/ansi"
@@ -158,7 +159,9 @@ func TestModelPickerShowsFileState(t *testing.T) {
 }
 
 func TestModelPreviewUsesOnlySavedInventory(t *testing.T) {
-	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker, GuidedSetup: true})
+	cfg := config.Default()
+	cfg.ContextTokens = 2048 // The fixed size must not carry over to Coder.
+	m := newScreen(Options{Config: cfg, Role: config.RoleWorker, GuidedSetup: true})
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
@@ -166,7 +169,7 @@ func TestModelPreviewUsesOnlySavedInventory(t *testing.T) {
 	check := func(want string) {
 		t.Helper()
 		text := ansi.Strip(m.View().Content)
-		for _, part := range []string{"› Qwen2.5 Coder 7B", "8192 tokens", want, "Enter Continue"} {
+		for _, part := range []string{"› Qwen2.5 Coder 7B", "←/→ Context", "Auto", want, "Enter Continue"} {
 			if !strings.Contains(text, part) {
 				t.Fatalf("missing %q:\n%s", part, text)
 			}
@@ -198,9 +201,24 @@ func TestModelPreviewUsesOnlySavedInventory(t *testing.T) {
 	typeKeys(m, "m")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "All models likely fit") || !strings.Contains(text, "8192 tokens") {
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "All models likely fit") || !strings.Contains(text, "~32768 tokens") {
 		t.Fatalf("model panel hides preview:\n%s", text)
 	}
+}
+
+func TestContextSelectionAppliesOnlyOnEnter(t *testing.T) {
+	cfg := config.Default()
+	coder := config.ReleaseModels()[2]
+	cfg.Model, cfg.ModelDescriptor = coder.ID, coder.Model
+	m := newScreen(Options{Config: cfg, Role: config.RoleWorker, GuidedSetup: true})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "32768 tokens") || m.state.cfg.ContextTokens != 0 || len(m.controls.actions) != 0 {
+		t.Fatalf("context preview changed settings or is missing:\n%s", text)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireAction(t, m, action{kind: selectModel, value: coder.ID, contextTokens: 16384})
 }
 
 func TestAppSetupShowsOnlyApplicationEndpoint(t *testing.T) {
@@ -237,6 +255,63 @@ func TestAppSetupShowsOnlyApplicationEndpoint(t *testing.T) {
 	}
 }
 
+func TestAPIShortcutsFollowLiveModels(t *testing.T) {
+	m := readyScreen()
+	m.state.cfg.AgentModels = true
+	base := "http://127.0.0.1:8081/v1"
+	m.state.apiBaseURL = base
+	coder := idleWorker()
+	coder.Model.Id = config.ReleaseModels()[2].ID
+	coder.Model.ContextTokens = 32768
+	m.state.status.Workers[0].Model.ContextTokens = 2048
+	coder.State = meshv1.WorkerState_WORKER_STATE_BUSY
+	m.state.status.Workers = append(m.state.status.Workers, coder)
+	m.activateCommand("api")
+	text := ansi.Strip(m.View().Content)
+	for _, want := range []string{"[B] Copy", "[C] Copy", "2048 tokens", "32768 tokens", "128 KiB input", "[2] Copy", "16 KiB input", "512 output tokens"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q:\n%s", want, text)
+		}
+	}
+	for key, want := range map[rune]string{'b': base, 'C': base + "/chat/completions", '1': m.state.cfg.Model, '2': coder.Model.Id} {
+		_, cmd := m.Update(tea.KeyPressMsg{Code: key, Text: string(key)})
+		if cmd == nil || fmt.Sprint(cmd()) != want {
+			t.Errorf("copy %c did not target %q", key, want)
+		}
+	}
+	m.state.status.Workers = nil
+	if _, cmd := m.Update(tea.KeyPressMsg{Code: '1', Text: "1"}); cmd != nil {
+		t.Fatal("inactive model was still copyable")
+	}
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "Waiting for Agents") || strings.Contains(text, "[1] Copy") {
+		t.Fatal(text)
+	}
+	if len(m.controls.actions) != 0 {
+		t.Fatal("copying settings changed serving state")
+	}
+}
+
+func TestCompactAPISettings(t *testing.T) {
+	m := readyScreen()
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	m.state.apiBaseURL = "http://127.0.0.1:8081/v1"
+	m.activateCommand("api")
+	text := ansi.Strip(m.View().Content)
+	for _, want := range []string{"[B] Copy", "[1] Copy", "PgUp/PgDn", "Esc Back"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q:\n%s", want, text)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "[C] Copy") {
+		t.Fatal(text)
+	}
+	typeKeys(m, "c")
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "Copy requested") || !strings.Contains(text, "Esc Back") {
+		t.Fatal(text)
+	}
+}
+
 func TestReviewPanelsReturnWithoutApprovingSetup(t *testing.T) {
 	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Remote})
 	m.state.step, m.state.phase = reviewStep, awaitingConsent
@@ -263,6 +338,42 @@ func TestReviewPanelsReturnWithoutApprovingSetup(t *testing.T) {
 	}
 	typeKeys(m, "y")
 	requireAction(t, m, action{kind: consent})
+}
+
+func TestStoppedAgentShowsContextOverride(t *testing.T) {
+	cfg := config.Default()
+	coder := config.ReleaseModels()[2]
+	cfg.Model, cfg.ModelDescriptor, cfg.ContextTokens = coder.ID, coder.Model, 32768
+	m := newScreen(Options{Config: cfg, Role: config.RoleWorker, Network: app.Remote})
+	for _, test := range []struct {
+		width, height int
+		want          string
+	}{{80, 24, "32768 tokens"}, {40, 12, "32K"}} {
+		m.Update(tea.WindowSizeMsg{Width: test.width, Height: test.height})
+		text := ansi.Strip(m.View().Content)
+		if !strings.Contains(text, test.want) || !strings.Contains(text, "[M] Model") || !strings.Contains(text, "[S] Start") {
+			t.Fatalf("stopped Agent hides selection or action:\n%s", text)
+		}
+	}
+}
+
+func TestLiveAgentExplainsAutomaticContext(t *testing.T) {
+	cfg := config.Default()
+	coder := config.ReleaseModels()[2]
+	cfg.Model, cfg.ModelDescriptor = coder.ID, coder.Model
+	m := newScreen(Options{Config: cfg, Role: config.RoleWorker, Network: app.Remote})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.state.phase = running
+	m.state.agent.Membership.Registered = true
+	m.state.agent.ContextTokens = 8192
+	m.state.agent.StartPressure = hardware.PressureWarning
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "8192 tokens") || !strings.Contains(text, "memory pressure at startup") {
+		t.Fatalf("unexpected automatic context:\n%s", text)
+	}
+	m.state.cfg.ContextTokens = 8192
+	if text := ansi.Strip(m.View().Content); strings.Contains(text, "Auto used") {
+		t.Fatalf("explicit context shown as automatic:\n%s", text)
+	}
 }
 
 func TestRemoteWorkspaceAndRequestDetails(t *testing.T) {

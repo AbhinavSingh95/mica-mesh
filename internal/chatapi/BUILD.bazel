@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//internal/client",
         "//internal/remote",
+        "//internal/runtime",
         "//protocol/mesh/v1:mesh",
         "@com_github_google_uuid//:uuid",
         "@org_golang_google_grpc//codes",
@@ -29,6 +30,7 @@ go_test(
     deps = [
         "//internal/client",
         "//internal/protocol",
+        "//internal/runtime",
         "//protocol/mesh/v1:mesh",
         "@com_github_google_uuid//:uuid",
         "@org_golang_google_grpc//:grpc",

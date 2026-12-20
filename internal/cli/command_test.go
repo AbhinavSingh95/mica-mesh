@@ -42,6 +42,25 @@ func TestFlagOverridesConfig(t *testing.T) {
 		t.Fatalf("config=%+v", c.cfg)
 	}
 }
+func TestAgentContextFlag(t *testing.T) {
+	model := config.ReleaseModels()[2].ID
+	path := fileConfig(t, "{}")
+	c, err := parse([]string{"agent", "--config", path, "--model", model, "--context-tokens", "16384"})
+	if err != nil || c.cfg.ContextTokens != 16384 || c.cfg.ModelDescriptor.ContextTokens != 8192 {
+		t.Fatalf("explicit context: %+v, %v", c.cfg, err)
+	}
+	for _, args := range [][]string{
+		{"agent", "--model", model, "--context-tokens", "0"},
+		{"agent", "--model", model, "--context-tokens", "12345"},
+		{"agent", "--context-tokens", "32768"},
+		{"start", "--controller", "--context-tokens", "2048"},
+	} {
+		if _, err := parse(append(args, "--config", path)); err == nil {
+			t.Errorf("accepted %v", args)
+		}
+	}
+}
+
 func TestExplicitZeroIsRejected(t *testing.T) {
 	_, err := parse([]string{"run", "--config", fileConfig(t, `{}`), "--max-output-tokens", "0", "hello"})
 	if err == nil {
@@ -624,7 +643,7 @@ func TestPlainRolesNeverPromptOrDownload(t *testing.T) {
 		if role == "controller" && code != 0 {
 			t.Fatalf("Controller requires assets: %s", diag.String())
 		}
-		if role == "agent" && (code == 0 || !strings.Contains(diag.String(), "setup")) {
+		if role == "agent" && (code == 0 || !strings.Contains(diag.String(), "macOS package")) {
 			t.Fatalf("unprepared Agent result=%d diagnostics=%s", code, diag.String())
 		}
 		if out.Len() != 0 || strings.Contains(diag.String(), "[y/N]") || strings.Contains(diag.String(), "Downloading") {

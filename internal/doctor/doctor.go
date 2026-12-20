@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
 	meshruntime "github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	"github.com/AbhinavSingh95/mica-mesh/internal/runtime/llamacpp"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
@@ -162,7 +163,7 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		if errors.As(err, &unavailable) {
 			err = unavailable.Cause
 			if unavailable.PackageInvalid {
-				action = "Install the native package, then run doctor again."
+				action = "Install the native package or start the Agent with both --runtime-binary and --model-path."
 			}
 		}
 		if err != nil {
@@ -197,7 +198,8 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 	} else if mode == Probe && ready {
 		rt := newRuntime()
 		startup, cancel := context.WithTimeout(ctx, 120*time.Second)
-		startErr := rt.Start(startup, meshruntime.Config{BinaryPath: cfg.RuntimeBinary, ModelPath: cfg.ModelPath, Port: cfg.RuntimePort, Model: cfg.ModelDescriptor})
+		model := cfg.AgentModel(hardware.ContextBudget(hardware.CurrentPressure()))
+		startErr := rt.Start(startup, meshruntime.Config{BinaryPath: cfg.RuntimeBinary, ModelPath: cfg.ModelPath, Port: cfg.RuntimePort, Model: model})
 		cancel()
 		// Cleanup outlives caller cancellation, within the runtime's existing bounded
 		// termination/reap policy. Stop is required even after a partial Start.
@@ -207,7 +209,7 @@ func run(ctx context.Context, cfg config.Config, layout setup.Layout, role Role,
 		if err := ctx.Err(); err != nil {
 			return report, errors.Join(err, stopErr)
 		}
-		report.StartupVerified = record("runtime probe", "Runtime became ready and stopped.", "Check the runtime and model paths and --runtime-port; then run doctor --probe again.", errors.Join(startErr, stopErr))
+		report.StartupVerified = record("runtime probe", fmt.Sprintf("Runtime became ready and stopped. Context: %d tokens.", model.ContextTokens), "Check the runtime and model paths and --runtime-port; then run doctor --probe again.", errors.Join(startErr, stopErr))
 	} else {
 		report.Checks = append(report.Checks, Check{Name: "runtime probe", State: NotChecked, Detail: "Use doctor --probe after the required local checks pass."})
 	}

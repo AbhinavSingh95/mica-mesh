@@ -120,7 +120,11 @@ func (m *remoteMesh) enrol() (string, string) {
 }
 
 func (m *remoteMesh) post(ctx context.Context, model string, stream bool) (*http.Response, error) {
-	body := fmt.Sprintf(`{"model":%q,"stream":%t,"messages":[{"role":"user","content":"test"}]}`, model, stream)
+	return m.postText(ctx, model, stream, "test")
+}
+
+func (m *remoteMesh) postText(ctx context.Context, model string, stream bool, text string) (*http.Response, error) {
+	body := fmt.Sprintf(`{"model":%q,"stream":%t,"messages":[{"role":"user","content":%q}]}`, model, stream, text)
 	req, err := http.NewRequestWithContext(ctx, "POST", m.controller.APIBaseURL()+"/chat/completions", strings.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -184,6 +188,18 @@ func (m *remoteMesh) waitReady(agent *Process, previousEndpoint string) string {
 	return endpoint
 }
 
+func (m *remoteMesh) waitOffline(agent *Process) {
+	m.t.Helper()
+	m.waitState(func(rows []*meshv1.WorkerInfo) bool {
+		for _, row := range rows {
+			if row.WorkerId == agent.workerID {
+				return row.State == meshv1.WorkerState_WORKER_STATE_UNAVAILABLE
+			}
+		}
+		return true
+	})
+}
+
 func TestRemoteSession(t *testing.T) {
 	withRemoteMesh(t, func(m *remoteMesh) {
 		ctx := m.ctx
@@ -228,6 +244,7 @@ func TestRemoteSession(t *testing.T) {
 		if resp.StatusCode != 429 {
 			t.Errorf("while cleanup held, status %d", resp.StatusCode)
 		}
+		checkAPIModels(t, m.controller.APIBaseURL(), m.key, m.cfg.Model)
 		close(gate)
 		waitForReadyAgent(t, m.controller)
 		resp, err = post(ctx, true)
@@ -278,6 +295,7 @@ func TestRemoteSession(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 		m.waitReady(other, "")
+		checkAPIModels(t, m.controller.APIBaseURL(), m.key, m.cfg.Model)
 		originalLink.Close()
 		if err := <-failed; err != nil {
 			t.Fatal(err)
@@ -331,14 +349,7 @@ func TestRemoteSession(t *testing.T) {
 		if err := other.Close(); err != nil {
 			t.Fatal(err)
 		}
-		m.waitState(func(rows []*meshv1.WorkerInfo) bool {
-			for _, row := range rows {
-				if row.WorkerId == other.workerID && row.State != meshv1.WorkerState_WORKER_STATE_UNAVAILABLE {
-					return false
-				}
-			}
-			return true
-		})
+		m.waitOffline(other)
 		resp, err = post(ctx, false)
 		if err != nil {
 			t.Fatal(err)
@@ -351,6 +362,8 @@ func TestRemoteSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitAgent(t, agent, func(a AgentStatus) bool { return !a.Membership.Registered })
+		m.waitOffline(agent)
+		checkAPIModels(t, m.controller.APIBaseURL(), m.key)
 		if len(runtime.Received())+len(otherRuntime.Received()) != 5 || runtime.Counters().Peak != 1 {
 			t.Fatalf("received %d, counters %+v", len(runtime.Received()), runtime.Counters())
 		}
@@ -378,6 +391,7 @@ func TestRemoteReconnectAfterSilentLinkLoss(t *testing.T) {
 			t.Fatal("Agent did not open a new connection after session expiry")
 		}
 		m.waitReady(agent, original)
+		checkAPIModels(t, m.controller.APIBaseURL(), m.key, m.cfg.Model)
 		resp, err := m.post(m.ctx, m.cfg.Model, false)
 		if err != nil {
 			t.Fatal(err)
@@ -490,12 +504,16 @@ func TestRemoteModelChangeRequiresVerifiedRuntime(t *testing.T) {
 				t.Errorf("model %s returned HTTP %d, want %d", id, resp.StatusCode, want)
 			}
 		}
+		checkAPIModels(t, m.controller.APIBaseURL(), m.key)
+		checkModel(m.cfg.Model, 404)
 		first := m.startAgent(mac, original, fakeruntime.New())
 		waitForReadyAgent(t, m.controller)
 		checkModel(original.ID, 200)
 		if err := first.Close(); err != nil {
 			t.Fatal(err)
 		}
+		m.waitOffline(first)
+		checkAPIModels(t, m.controller.APIBaseURL(), m.key)
 
 		unknown := next
 		unknown.ID = "future-model"
@@ -503,7 +521,7 @@ func TestRemoteModelChangeRequiresVerifiedRuntime(t *testing.T) {
 		waitAgent(t, rejected, func(s AgentStatus) bool {
 			return strings.Contains(s.Membership.Problem, "does not support this model")
 		})
-		checkModel(original.ID, 200)
+		checkModel(original.ID, 404)
 		checkModel(unknown.ID, 404)
 		if err := rejected.Close(); err != nil {
 			t.Fatal(err)
@@ -515,7 +533,7 @@ func TestRemoteModelChangeRequiresVerifiedRuntime(t *testing.T) {
 		waitAgent(t, failed, func(s AgentStatus) bool {
 			return s.Membership.Registered && s.Report.GetRuntimeState() == meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY
 		})
-		checkModel(original.ID, 200)
+		checkModel(original.ID, 404)
 		checkModel(next.ID, 404)
 		if err := failed.Close(); err != nil {
 			t.Fatal(err)
@@ -525,6 +543,40 @@ func TestRemoteModelChangeRequiresVerifiedRuntime(t *testing.T) {
 		m.waitReady(replacement, "")
 		checkModel(next.ID, 200)
 		checkModel(original.ID, 404)
+	})
+}
+
+func TestRemoteLargeContext(t *testing.T) {
+	withRemoteMesh(t, func(m *remoteMesh) {
+		mac, _ := m.enrol()
+		rt := fakeruntime.New()
+		coder := config.ReleaseModels()[2]
+		m.cfg.ContextTokens = 32768
+		agent := m.startAgent(mac, coder.Model, rt)
+		m.waitState(func(rows []*meshv1.WorkerInfo) bool {
+			return len(rows) == 1 && rows[0].State == meshv1.WorkerState_WORKER_STATE_READY
+		})
+		if s, ok := agent.AgentStatus(); !ok || s.ContextTokens != 32768 {
+			t.Fatalf("Agent context = %d", s.ContextTokens)
+		}
+		text := strings.Repeat("é", mesh.MaxInputBytes/2)
+		for _, extra := range []string{"x", ""} {
+			resp, err := m.postText(m.ctx, coder.ID, false, text+extra)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			want := http.StatusOK
+			if extra != "" {
+				want = http.StatusBadRequest
+			}
+			if resp.StatusCode != want {
+				t.Fatalf("%d bytes: HTTP %d, want %d", len(text+extra), resp.StatusCode, want)
+			}
+		}
+		if got := rt.Received(); len(got) != 1 || len(got[0].Messages) != 1 || got[0].Messages[0].Content != text {
+			t.Fatal("remote dispatch lost, truncated or duplicated message content")
+		}
 	})
 }
 
@@ -563,6 +615,7 @@ func TestRemoteModelRoutingAndRestart(t *testing.T) {
 		defer cancel()
 		first := post(firstCtx, models[0].ID, true, 200)
 		second := post(m.ctx, models[1].ID, true, 200)
+		checkAPIModels(t, m.controller.APIBaseURL(), m.key, models[0].ID, models[1].ID)
 		post(m.ctx, models[0].ID, false, 429).Body.Close()
 		post(m.ctx, "unassigned", false, 404).Body.Close()
 		cancel()
@@ -593,6 +646,7 @@ func TestRemoteModelRoutingAndRestart(t *testing.T) {
 		}
 		m.startController(info.Address)
 		waitForReadyAgent(t, m.controller)
+		checkAPIModels(t, m.controller.APIBaseURL(), m.key, models[1].ID)
 		post(m.ctx, models[0].ID, false, 503).Body.Close()
 		data, err := remote.UsageReport(m.dir)
 		if err != nil {

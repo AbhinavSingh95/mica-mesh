@@ -15,6 +15,7 @@ import (
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/client"
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
+	"github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
@@ -56,7 +57,7 @@ func serve(t *testing.T, c *controller) (string, context.CancelFunc) {
 		t.Fatal(err)
 	}
 	base, cancel := context.WithCancel(context.Background())
-	api := NewServer(base, mesh, func() ([]string, error) { return []string{model}, nil })
+	api := NewServer(base, mesh, func() []runtime.Model { return []runtime.Model{{ID: model, ContextTokens: 32768}} })
 	served := make(chan struct{})
 	go func() { defer close(served); _ = api.Serve(httpListener) }()
 	t.Cleanup(func() {
@@ -272,7 +273,10 @@ func TestInputErrors(t *testing.T) {
 	}{
 		"method":         {http.MethodGet, Path, "", 405},
 		"path":           {http.MethodPost, "/v1/completions", "{}", 404},
-		"unknown field":  {http.MethodPost, Path, `{"model":"test-model",` + message + `,"tools":[]}`, 400},
+		"unknown field":  {http.MethodPost, Path, `{"model":"test-model",` + message + `,"unknown":false}`, 400},
+		"missing model":  {http.MethodPost, Path, `{` + message + `}`, 400},
+		"blank model":    {http.MethodPost, Path, `{"model":"  ",` + message + `}`, 400},
+		"penalty type":   {http.MethodPost, Path, `{"model":"test-model",` + message + `,"frequency_penalty":"0"}`, 400},
 		"extra value":    {http.MethodPost, Path, `{"model":"test-model",` + message + `} {}`, 400},
 		"not an object":  {http.MethodPost, Path, `[]`, 400},
 		"invalid UTF-8":  {http.MethodPost, Path, "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"\xff\"}]}", 400},
@@ -282,7 +286,7 @@ func TestInputErrors(t *testing.T) {
 		"last assistant": {http.MethodPost, Path, `{"model":"test-model","messages":[{"role":"assistant","content":"Hi"}]}`, 400},
 		"tokens":         {http.MethodPost, Path, `{"model":"test-model",` + message + `,"max_completion_tokens":4294967297}`, 400},
 		"image part":     {http.MethodPost, Path, `{"model":"test-model","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]}`, 400},
-		"message field":  {http.MethodPost, Path, `{"model":"test-model","messages":[{"role":"user","content":"Hi","tool_calls":[]}]}`, 400},
+		"message field":  {http.MethodPost, Path, `{"model":"test-model","messages":[{"role":"user","content":"Hi","tool_calls":[{}]}]}`, 400},
 		"n":              {http.MethodPost, Path, `{"model":"test-model",` + message + `,"n":2}`, 400},
 		"json format":    {http.MethodPost, Path, `{"model":"test-model",` + message + `,"response_format":{"type":"json_object"}}`, 400},
 		"usage no steam": {http.MethodPost, Path, `{"model":"test-model",` + message + `,"stream_options":{"include_usage":true}}`, 400},
@@ -452,16 +456,35 @@ func TestCommonOpenAIRequestShape(t *testing.T) {
 	}
 }
 
-// Rejections name the field rather than exposing the JSON decoder.
-func TestUnsupportedFieldIsNamed(t *testing.T) {
-	url, _ := serve(t, &controller{generate: answer})
-	r := post(t, url, `{"model":"test-model","messages":[{"role":"user","content":"Hi"}],"tools":[],"logprobs":true}`)
-	var body struct {
-		Error struct{ Code, Message string }
+func TestTextClientDefaults(t *testing.T) {
+	c := &controller{generate: answer}
+	url, _ := serve(t, c)
+	// Clients can return a serialized assistant message with unused optional fields.
+	r := post(t, url, `{"model":"test-model","messages":[
+		{"role":"user","content":"Hi"},
+		{"role":"assistant","content":"Hello","refusal":null,"annotations":null,"audio":null,"function_call":null,"tool_calls":null},
+		{"role":"user","content":"Again"}],
+		"frequency_penalty":0.0,"presence_penalty":0,"store":false,"logprobs":false,
+		"tools":[],"tool_choice":"none","parallel_tool_calls":false}`)
+	r.Body.Close()
+	if r.StatusCode != 200 {
+		t.Fatalf("text conversation returned %d", r.StatusCode)
 	}
-	decodeBody(t, r, &body)
-	if r.StatusCode != 400 || body.Error.Code != "unsupported_parameter" || body.Error.Message != `The field "logprobs" is not supported.` {
-		t.Fatalf("status=%d error=%+v", r.StatusCode, body.Error)
+	for field, value := range map[string]string{
+		"tools": `[{"type":"function"}]`, "tool_choice": `"auto"`, "parallel_tool_calls": "true",
+		"logprobs": "true", "store": "true", "presence_penalty": "-0.5", "frequency_penalty": "0.3",
+	} {
+		r := post(t, url, conversation+fmt.Sprintf(`,%q:%s}`, field, value))
+		var body struct {
+			Error struct{ Code, Message string }
+		}
+		decodeBody(t, r, &body)
+		if r.StatusCode != 400 || body.Error.Code != "unsupported_parameter" || !strings.Contains(body.Error.Message, field) {
+			t.Errorf("field %s: status=%d error=%+v", field, r.StatusCode, body.Error)
+		}
+	}
+	if c.calls.Load() != 1 {
+		t.Fatal("unsupported option reached the Controller")
 	}
 }
 
@@ -508,6 +531,9 @@ func TestModels(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if r.Header.Get("Cache-Control") != "no-store" {
+			t.Errorf("cacheable model response for %s", path)
+		}
 		return r, string(data)
 	}
 	r, body := get(ModelsPath)
@@ -517,10 +543,16 @@ func TestModels(t *testing.T) {
 			ID, Object string
 			Created    int64
 			OwnedBy    string `json:"owned_by"`
+			Context    int    `json:"context_length"`
+			InputBytes int    `json:"max_input_bytes"`
+			Output     int    `json:"max_output_tokens"`
 		}
 	}
 	if err := json.Unmarshal([]byte(body), &list); err != nil || r.StatusCode != 200 || list.Object != "list" || len(list.Data) != 1 || list.Data[0].ID != model || list.Data[0].Object != "model" || list.Data[0].Created == 0 {
 		t.Fatalf("status=%d body=%s", r.StatusCode, body)
+	}
+	if m := list.Data[0]; m.Context != 32768 || m.InputBytes != 128*1024 || m.Output != 512 {
+		t.Fatalf("model limits = %+v", m)
 	}
 	if r, body := get(ModelsPath + "/" + model); r.StatusCode != 200 || !strings.Contains(body, `"id":"test-model"`) {
 		t.Fatalf("model: status=%d body=%s", r.StatusCode, body)

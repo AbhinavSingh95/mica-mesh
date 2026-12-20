@@ -37,12 +37,27 @@ type Message struct {
 	Content string
 }
 
-// Request input limits. They bound the untemplated text; the runtime checks the
-// templated token count against the model context separately.
+// Request limits. The runtime also checks the rendered messages and reserved
+// output against the selected model's context.
 const (
-	MaxMessages   = 64
-	MaxInputBytes = 16 * 1024
+	MaxMessages     = 64
+	BaseInputBytes  = 16 * 1024
+	MaxInputBytes   = 128 * 1024
+	MaxOutputTokens = 512
 )
+
+// InputByteLimit bounds raw text separately from the tokenized context.
+// Keep the original limit for base windows, including older Agents.
+func InputByteLimit(contextTokens int) int {
+	switch {
+	case contextTokens >= 32768:
+		return MaxInputBytes
+	case contextTokens >= 16384:
+		return 64 * 1024
+	default:
+		return BaseInputBytes
+	}
+}
 
 // Request is one validated inference. Template/context validation remains runtime-owned.
 type Request struct {
@@ -87,29 +102,41 @@ func ValidateSampling(s Sampling) error {
 	return nil
 }
 
+// MessageBytes counts UTF-8 content, including separators added by the client.
+func MessageBytes(messages []Message) int {
+	size := 0
+	for _, m := range messages {
+		size += len(m.Content)
+	}
+	return size
+}
+
+// CheckInputSize reports the actual request size without exposing its text.
+func CheckInputSize(size, limit int) error {
+	if size > limit {
+		return fmt.Errorf("messages contain %d bytes. The limit is %d KiB. Shorten the conversation or remove attachments", size, limit/1024)
+	}
+	return nil
+}
+
 // ValidateMessages checks the application-supplied conversation. The pinned
 // chat template accepts any role order; the last message must come from the
 // user so the reply answers it. Content is non-empty UTF-8 within
 // MaxInputBytes. The error text is safe to show to the caller; callers add
 // classification.
-func ValidateMessages(messages []Message) error {
+func ValidateMessages(messages []Message, limit int) error {
 	if len(messages) == 0 || len(messages) > MaxMessages {
 		return fmt.Errorf("messages must contain 1 to %d items", MaxMessages)
 	}
 	if messages[len(messages)-1].Role != RoleUser {
 		return errors.New("the last message must have the user role")
 	}
-	size := 0
 	for _, m := range messages {
-		size += len(m.Content)
 		if m.Content == "" || !utf8.ValidString(m.Content) {
 			return errors.New("message content must be non-empty UTF-8 text")
 		}
 	}
-	if size > MaxInputBytes {
-		return errors.New("message content must total at most 16 KiB")
-	}
-	return nil
+	return CheckInputSize(MessageBytes(messages), limit)
 }
 
 // State describes runtime readiness independently of mesh membership and capacity.

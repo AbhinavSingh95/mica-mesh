@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -49,7 +50,7 @@ func (m *screen) commands() []menuCommand {
 			commands = append(commands, menuCommand{"remote", "Use a remote Controller", ""})
 		}
 		commands = append(commands,
-			menuCommand{"model", "View or choose a model", ""},
+			menuCommand{"model", "View or change the model and context", ""},
 			menuCommand{"setup", "Check and prepare model files", ""},
 			menuCommand{"start", "Start serving requests", ""},
 			menuCommand{"stop", "Stop serving and keep this workspace", ""},
@@ -229,9 +230,14 @@ func (m *screen) activateCommand(name string) {
 
 func (m *screen) focusModel() {
 	m.modelIndex = 0
+	m.contextTokens = 0
 	for i, model := range config.ReleaseModels() {
 		if model.ID == m.state.cfg.Model {
 			m.modelIndex = i
+			if len(model.LargerContexts) > 0 {
+				m.contextTokens = m.state.cfg.ContextTokens
+			}
+			return
 		}
 	}
 }
@@ -252,12 +258,32 @@ func (m *screen) modelKey(key string) {
 		m.modelIndex = min(len(models)-1, m.modelIndex+1)
 	case "tab":
 		m.modelIndex = (m.modelIndex + 1) % len(models)
+	case "left", "right":
+		model := models[m.modelIndex]
+		if len(model.LargerContexts) == 0 {
+			return
+		}
+		sizes := []int{0, model.ContextTokens}
+		for _, size := range model.LargerContexts {
+			sizes = append(sizes, size.Tokens)
+		}
+		i := slices.Index(sizes, m.contextTokens)
+		if key == "left" {
+			i += len(sizes) - 1
+		} else {
+			i++
+		}
+		m.contextTokens = sizes[i%len(sizes)]
 	case "p", "P":
 		m.send(action{kind: profileMachine})
 	case "enter":
 		id := models[m.modelIndex].ID
-		unchanged := m.state.step != modelStep && id == m.state.cfg.Model
-		if unchanged || m.send(action{kind: selectModel, value: id}) {
+		tokens := 0
+		if len(models[m.modelIndex].LargerContexts) > 0 {
+			tokens = m.contextTokens
+		}
+		unchanged := m.state.step != modelStep && id == m.state.cfg.Model && tokens == m.state.cfg.ContextTokens
+		if unchanged || m.send(action{kind: selectModel, value: id, contextTokens: tokens}) {
 			m.openPanel(homePanel)
 		}
 	default:

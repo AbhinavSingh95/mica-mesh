@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 )
@@ -146,18 +147,63 @@ func (m *screen) statusView() string {
 	return out
 }
 
-// Show only the Controller's application endpoint. The Agent session and
-// loopback runtime ports cannot accept application requests.
+type apiField struct {
+	label, key, value string
+}
+
+// Display and copy the same values. Only the application endpoint belongs
+// here. The Agent session address and credentials must stay out of the list.
+func (s *sessionSnapshot) apiFields() []apiField {
+	base := s.apiBaseURL
+	if s.network == app.Remote {
+		if s.enrolment.info.Address == "" {
+			return nil
+		}
+		base = s.enrolment.info.APIBaseURL
+	} else if base == "" {
+		return nil
+	}
+	var fields []apiField
+	if base == "" {
+		fields = append(fields, apiField{"Base URL", "", "Ask the owner for the HTTPS base URL ending in /v1."})
+	} else {
+		fields = append(fields, apiField{"Base URL", "B", base})
+	}
+	ids := s.modelIDs()
+	if len(ids) == 0 {
+		message := "Waiting for Agents · /agents"
+		if s.statusError {
+			message = "Status unavailable · /doctor"
+		}
+		fields = append(fields, apiField{"Models", "", message})
+	}
+	for i, id := range ids {
+		title := "Model ID"
+		if tokens := s.modelContext(id); tokens > 0 {
+			title += fmt.Sprintf(" · %d tokens · %d KiB input", tokens, runtime.InputByteLimit(tokens)/1024)
+		}
+		// A manually configured ID can contain terminal control characters.
+		// Never put hidden content or line breaks on the clipboard.
+		key := fmt.Sprint(i + 1)
+		if id != cleanText(id) || strings.ContainsAny(id, "\n\t") {
+			key = ""
+		}
+		fields = append(fields, apiField{title, key, id})
+	}
+	if base != "" {
+		fields = append(fields, apiField{"Chat completions", "C", base + "/chat/completions"})
+	}
+	return fields
+}
+
 func (m *screen) apiView() string {
 	out := m.heading("API details", "OpenAI-compatible")
-	base := m.state.apiBaseURL
+	fields := m.state.apiFields()
 	remote := m.state.network == app.Remote
-	if remote {
-		base = m.state.enrolment.info.APIBaseURL
-		if m.state.enrolment.info.Address == "" {
+	if len(fields) == 0 {
+		if remote {
 			return out + "\n\nUse /enrol with an invitation from the Controller owner."
 		}
-	} else if base == "" {
 		return out + "\n\nStart the Controller to see its URL."
 	}
 	gap := "\n"
@@ -165,33 +211,27 @@ func (m *screen) apiView() string {
 		gap = "\n\n"
 	}
 	label := m.styles.accent.Bold(true)
-	out += gap + label.Render("Base URL") + "\n"
-	if base == "" {
-		out += "Ask the owner for the HTTPS base URL ending in /v1."
-	} else {
-		out += cleanText(base)
-	}
-	if ids := m.state.modelIDs(); len(ids) > 0 {
-		title := "Model ID"
-		if len(ids) > 1 {
-			title = "Model IDs"
+	for _, field := range fields {
+		out += gap + label.Render(field.label)
+		if field.key != "" {
+			out += "  " + m.styles.muted.Render("["+field.key+"] Copy")
 		}
-		out += gap + label.Render(title) + "\n" + cleanText(strings.Join(ids, "\n"))
+		out += "\n" + cleanText(field.value)
 	}
-	if base != "" {
-		out += gap + label.Render("Chat completions") + "\n" + cleanText(base+"/chat/completions")
+	if remote {
+		out += gap + label.Render("API key") + "  Ask the Controller owner."
 	}
+	out += gap + m.styles.muted.Render(fmt.Sprintf("Text only · %d output tokens", runtime.MaxOutputTokens))
 	if !remote {
 		return out
 	}
-	out += gap + label.Render("API key") + "\nAsk the Controller owner."
 	switch {
 	case m.state.phase == idle && m.state.modelPrepared:
 		out += gap + "Press Esc, then S to start this Agent."
 	case m.agentStopped():
 		out += gap + "Finish Agent setup before testing."
 	case m.state.agent.Requests.LastID != "":
-		out += gap + label.Render("Last request") + "\n" + cleanText(m.state.agent.Requests.LastID)
+		out += gap + label.Render("Last request") + "  " + cleanText(m.state.agent.Requests.LastID)
 	}
 	return out
 }
@@ -410,6 +450,15 @@ func (m *screen) profileView() string {
 	return out
 }
 
+// A saved profile can preview an automatic choice. Only startup samples the Mac.
+func (m *screen) previewContext(model config.ReleaseModel) config.ContextSize {
+	if size, ok := model.Context(m.contextTokens); ok {
+		return size
+	}
+	p := m.state.profile
+	return model.RecommendedContext(p.Hardware.GetRamBytes(), p.MetalBudgetBytes)
+}
+
 func (m *screen) modelChoices() string {
 	models := config.ReleaseModels()
 	width := 0
@@ -423,13 +472,18 @@ func (m *screen) modelChoices() string {
 	allLikely := true
 	var selected modelFit
 	for i, entry := range models {
+		size := m.previewContext(entry)
+		entry.Memory = size.Memory
 		fit := estimateFit(m.state.profile, entry.Memory)
 		if i == m.modelIndex {
 			selected = fit
 		}
 		allLikely = allLikely && fit == fitLikely
 		label := entry.Name
-		detail := fmt.Sprintf("%s · %d tokens", entry.Purpose, entry.ContextTokens)
+		detail := fmt.Sprintf("%s · %d tokens", entry.Purpose, size.Tokens)
+		if len(entry.LargerContexts) > 0 && m.contextTokens == 0 {
+			detail = entry.Purpose + " · Auto"
+		}
 		if m.state.profile.Hardware != nil && entry.Memory.WorkingSetMiB > 0 {
 			detail += fmt.Sprintf(" · ~%.1f GiB RAM", float64(entry.Memory.WorkingSetMiB)/1024)
 		}
@@ -452,7 +506,18 @@ func (m *screen) modelChoices() string {
 		out += m.choice(label, detail, "", i == m.modelIndex)
 	}
 	model := models[m.modelIndex]
-	if !m.roomy() || m.panelKind == modelPanel {
+	if len(model.LargerContexts) > 0 {
+		label := fmt.Sprintf("%d tokens", m.contextTokens)
+		if m.contextTokens == 0 {
+			label = "Auto"
+			if m.state.profile.Hardware != nil {
+				label += fmt.Sprintf(" · ~%d tokens", m.previewContext(model).Tokens)
+			} else {
+				label += fmt.Sprintf(" · up to %d", model.LargerContexts[len(model.LargerContexts)-1].Tokens)
+			}
+		}
+		out += "\n" + m.styles.accent.Render("←/→ Context  ") + label
+	} else if !m.roomy() || m.panelKind == modelPanel {
 		out += fmt.Sprintf("\n%s · %d tokens", model.Purpose, model.ContextTokens)
 	} else {
 		out += "\n"
@@ -493,8 +558,9 @@ func (m *screen) modelView() string {
 		if m.state.phase == failed {
 			out += "\n" + m.styles.failure.Render(cleanText(m.state.notice))
 		}
-		out += "\n" + m.styles.muted.Render("✓ Current model · Choose one, then use /setup.")
+		out += "\n" + m.styles.muted.Render("✓ Current model · Enter to apply")
 		preview := config.ReleaseModels()[m.modelIndex]
+		preview.Memory = m.previewContext(preview).Memory
 		details := [][2]string{
 			{"Model", preview.Name},
 			{"File size", setup.FormatModelSize(preview.Size)},
@@ -506,7 +572,7 @@ func (m *screen) modelView() string {
 		}
 		out += "\n\n" + m.detailGroup("Highlighted model", details)
 	}
-	out += "\n\n" + m.detailGroup("Current model", [][2]string{{"Model ID", m.state.cfg.Model}, {"Files", state}, {"Context tokens", fmt.Sprint(m.state.cfg.ModelDescriptor.ContextTokens)}})
+	out += "\n\n" + m.detailGroup("Current model", [][2]string{{"Model ID", m.state.cfg.Model}, {"Files", state}, {"Context", m.state.contextLabel()}})
 	if m.state.startupVerified {
 		out += "\n" + m.styles.ready.Render("✓ Startup verified this session")
 	}

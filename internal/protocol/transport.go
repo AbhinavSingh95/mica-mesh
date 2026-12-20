@@ -9,12 +9,15 @@ import (
 	"google.golang.org/grpc/tap"
 )
 
-// GenerationMessageBytes bounds each generation message and ordinary control
-// RPCs (registration, heartbeat and Health). It leaves room for a 16KiB prompt.
+// RequestMessageBytes leaves 8 KiB for IDs, roles, options and framing
+// around the largest 128 KiB conversation.
+const RequestMessageBytes = 136 * 1024
+
+// GenerationMessageBytes bounds events and ordinary control responses.
 const GenerationMessageBytes = 64 * 1024
 
 // StatusMessageBytes bounds GetClusterStatus responses, which contain many rows.
-// Servers use this send limit and GenerationMessageBytes as their receive limit;
+// Servers use this send limit and RequestMessageBytes as their receive limit;
 // clients set per-call generation/control receive limits to GenerationMessageBytes
 // and only GetClusterStatus uses StatusMessageBytes. Generation handlers still
 // enforce their strict 4KiB text and small identity/completion event contracts.

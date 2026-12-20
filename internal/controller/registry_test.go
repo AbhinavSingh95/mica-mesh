@@ -57,7 +57,7 @@ func ready(t *testing.T, r *controller.Registry, n int) {
 }
 func reserve(t *testing.T, r *controller.Registry, request int, now time.Time) controller.Reservation {
 	t.Helper()
-	got, err := r.Reserve(model().ID, id(request), now)
+	got, err := r.Reserve(runtime.Request{ModelID: model().ID, ID: id(request)}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,8 +94,12 @@ func TestAgentModelsRequireLiveVerifiedMembership(t *testing.T) {
 	info.Model.ContextTokens = uint32(models[1].ContextTokens)
 	check := func(want ...string) {
 		t.Helper()
-		if got, err := r.ModelIDs(); err != nil || !slices.Equal(got, want) {
-			t.Fatalf("models = %v, %v, want %v", got, err, want)
+		var got []string
+		for _, model := range r.Models() {
+			got = append(got, model.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("models = %v, want %v", got, want)
 		}
 	}
 	info.Report.Active = true
@@ -104,14 +108,14 @@ func TestAgentModelsRequireLiveVerifiedMembership(t *testing.T) {
 	state(t, r, now, meshv1.WorkerState_WORKER_STATE_STARTING)
 	info.Report.Active = false
 	probe(t, r, 1, report())
-	held, err := r.Reserve(models[1].ID, id(100), now)
+	held, err := r.Reserve(runtime.Request{ModelID: models[1].ID, ID: id(100)}, now)
 	code(t, err, codes.OK)
 	check(models[1].ID)
 	if !r.Release(held) {
 		t.Fatal("reservation lost")
 	}
 	check(models[1].ID)
-	_, err = r.Reserve(models[1].ID, id(101), now)
+	_, err = r.Reserve(runtime.Request{ModelID: models[1].ID, ID: id(101)}, now)
 	code(t, err, codes.ResourceExhausted)
 	probe(t, r, 1, report())
 	info.Model.Id, info.Model.Sha256 = models[0].ID, models[0].SHA256
@@ -133,6 +137,49 @@ func TestAgentModelsRequireLiveVerifiedMembership(t *testing.T) {
 	check()
 }
 
+func TestRouteToVerifiedContext(t *testing.T) {
+	r := controller.NewAgentRegistry()
+	now := time.Now()
+	coder := config.ReleaseModels()[2]
+	for i, tokens := range []uint32{8192, 32768, 65536} {
+		info := registration(i + 1)
+		info.Model = &meshv1.ModelDescriptor{Id: coder.ID, Sha256: coder.SHA256, ContextTokens: tokens}
+		if tokens == 65536 {
+			code(t, r.Register(info, now), codes.FailedPrecondition)
+			continue
+		}
+		code(t, r.Register(info, now), codes.OK)
+		probe(t, r, i+1, report())
+	}
+	if models := r.Models(); len(models) != 1 || models[0].ContextTokens != 32768 {
+		t.Fatalf("advertised %+v", models)
+	}
+	reserve := func(n, size int, want codes.Code) controller.Reservation {
+		t.Helper()
+		req := runtime.Request{ID: id(n), ModelID: coder.ID, MaxOutputTokens: 512,
+			Messages: []runtime.Message{{Role: runtime.RoleUser, Content: strings.Repeat("x", size)}}}
+		got, err := r.Reserve(req, now)
+		code(t, err, want)
+		return got
+	}
+	long := reserve(101, 45455, codes.OK)
+	if long.WorkerID != id(2) {
+		t.Fatal("long request sent to small window")
+	}
+	reserve(102, 45455, codes.ResourceExhausted)
+	if short := reserve(103, 100, codes.OK); short.WorkerID != id(1) {
+		t.Fatal("small window left unused")
+	}
+	r.Release(long)
+	paused := report()
+	paused.PauseReason = "On battery"
+	code(t, r.Heartbeat(id(2), paused, now), codes.OK)
+	if models := r.Models(); len(models) != 1 || models[0].ContextTokens != 8192 {
+		t.Fatalf("paused Agent inflated context: %+v", models)
+	}
+	reserve(104, 16385, codes.InvalidArgument)
+}
+
 func TestRegisterIdempotentPreservesReservation(t *testing.T) {
 	r := newRegistry()
 	ready(t, r, 1)
@@ -147,7 +194,7 @@ func TestRegisterIdempotentPreservesReservation(t *testing.T) {
 	if s.GetReservedRequestId() != held.RequestID || s.Hardware.Hostname != "updated" {
 		t.Fatalf("registration lost reservation or metadata: %v", s)
 	}
-	_, err := r.Reserve(model().ID, id(102), receipt.Add(time.Second))
+	_, err := r.Reserve(runtime.Request{ModelID: model().ID, ID: id(102)}, receipt.Add(time.Second))
 	code(t, err, codes.ResourceExhausted)
 	if !r.Release(held) {
 		t.Fatal("reservation did not survive registration")
@@ -196,7 +243,7 @@ func TestConcurrentReserveCapacityOne(t *testing.T) {
 	for i := 0; i < 32; i++ {
 		go func(n int) {
 			<-start
-			res, err := r.Reserve(model().ID, id(101+n), receipt)
+			res, err := r.Reserve(runtime.Request{ModelID: model().ID, ID: id(101 + n)}, receipt)
 			if err == nil {
 				held <- res
 			}
@@ -228,17 +275,17 @@ func TestConcurrentReserveCapacityOne(t *testing.T) {
 }
 func TestEmptyVersusBusy(t *testing.T) {
 	r := newRegistry()
-	_, err := r.Reserve("unknown", id(101), receipt)
+	_, err := r.Reserve(runtime.Request{ModelID: "unknown", ID: id(101)}, receipt)
 	code(t, err, codes.NotFound)
-	_, err = r.Reserve(model().ID, id(101), receipt)
+	_, err = r.Reserve(runtime.Request{ModelID: model().ID, ID: id(101)}, receipt)
 	code(t, err, codes.Unavailable)
 	register(t, r, 1)
-	_, err = r.Reserve(model().ID, id(101), receipt)
+	_, err = r.Reserve(runtime.Request{ModelID: model().ID, ID: id(101)}, receipt)
 	code(t, err, codes.Unavailable)
 	state(t, r, receipt, meshv1.WorkerState_WORKER_STATE_STARTING)
 	probe(t, r, 1, report())
 	reserve(t, r, 101, receipt)
-	_, err = r.Reserve(model().ID, id(102), receipt)
+	_, err = r.Reserve(runtime.Request{ModelID: model().ID, ID: id(102)}, receipt)
 	code(t, err, codes.ResourceExhausted)
 }
 func TestReleaseExactlyOnce(t *testing.T) {
@@ -258,12 +305,12 @@ func TestReleaseExactlyOnce(t *testing.T) {
 	if !r.Release(held) || r.Release(held) {
 		t.Fatal("release must succeed exactly once")
 	}
-	_, err := r.Reserve(model().ID, id(102), receipt)
+	_, err := r.Reserve(runtime.Request{ModelID: model().ID, ID: id(102)}, receipt)
 	code(t, err, codes.Unavailable)
 	if err := r.Heartbeat(id(1), report(), receipt); err != nil {
 		t.Fatal(err)
 	}
-	_, err = r.Reserve(model().ID, id(102), receipt)
+	_, err = r.Reserve(runtime.Request{ModelID: model().ID, ID: id(102)}, receipt)
 	code(t, err, codes.Unavailable)
 	probe(t, r, 1, report())
 	reserve(t, r, 102, receipt)
@@ -304,7 +351,7 @@ func TestLateProbeCannotRestoreReady(t *testing.T) {
 	if r.ApplyProbe(heldProbe, &meshv1.HealthResponse{WorkerId: id(1), Report: report()}, nil) {
 		t.Fatal("pre-release probe accepted")
 	}
-	_, err := r.Reserve(model().ID, id(102), receipt)
+	_, err := r.Reserve(runtime.Request{ModelID: model().ID, ID: id(102)}, receipt)
 	code(t, err, codes.Unavailable)
 }
 func TestExpiryUsesReceiptTime(t *testing.T) {
@@ -316,7 +363,7 @@ func TestExpiryUsesReceiptTime(t *testing.T) {
 	if s.HeartbeatAgeMilliseconds != 10000 {
 		t.Fatalf("age = %d, want 10000", s.HeartbeatAgeMilliseconds)
 	}
-	_, err := r.Reserve(model().ID, id(102), receipt.Add(10*time.Second))
+	_, err := r.Reserve(runtime.Request{ModelID: model().ID, ID: id(102)}, receipt.Add(10*time.Second))
 	code(t, err, codes.Unavailable)
 	code(t, r.Heartbeat(id(1), report(), receipt.Add(10*time.Second)), codes.NotFound)
 	cancelled := r.Expire(receipt.Add(11 * time.Second))
@@ -374,7 +421,7 @@ func TestResumeRequiresFreshIdleProbe(t *testing.T) {
 	if err := r.Heartbeat(id(1), report(), receipt); err != nil {
 		t.Fatal(err)
 	}
-	_, err := r.Reserve(model().ID, id(101), receipt)
+	_, err := r.Reserve(runtime.Request{ModelID: model().ID, ID: id(101)}, receipt)
 	code(t, err, codes.Unavailable)
 	probe(t, r, 1, report())
 	reserve(t, r, 102, receipt)
@@ -488,15 +535,15 @@ func TestReportedActivityRequiresIdleProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	state(t, r, receipt, meshv1.WorkerState_WORKER_STATE_BUSY)
-	_, err := r.Reserve(model().ID, id(101), receipt)
+	_, err := r.Reserve(runtime.Request{ModelID: model().ID, ID: id(101)}, receipt)
 	code(t, err, codes.ResourceExhausted)
 	if err := r.Heartbeat(id(1), report(), receipt); err != nil {
 		t.Fatal(err)
 	}
-	_, err = r.Reserve(model().ID, id(101), receipt)
+	_, err = r.Reserve(runtime.Request{ModelID: model().ID, ID: id(101)}, receipt)
 	code(t, err, codes.Unavailable)
 	probe(t, r, 1, active)
-	_, err = r.Reserve(model().ID, id(101), receipt)
+	_, err = r.Reserve(runtime.Request{ModelID: model().ID, ID: id(101)}, receipt)
 	code(t, err, codes.ResourceExhausted)
 	probe(t, r, 1, report())
 	reserve(t, r, 101, receipt)
@@ -611,7 +658,7 @@ func TestReportValidationDoesNotMutate(t *testing.T) {
 		t.Fatalf("cleanup activity rejected: %v", err)
 	}
 	state(t, r, receipt, meshv1.WorkerState_WORKER_STATE_UNHEALTHY)
-	_, err := r.Reserve(model().ID, "bad", receipt)
+	_, err := r.Reserve(runtime.Request{ModelID: model().ID, ID: "bad"}, receipt)
 	code(t, err, codes.InvalidArgument)
 	code(t, r.Heartbeat("bad", report(), receipt), codes.InvalidArgument)
 }
@@ -627,12 +674,12 @@ func TestReleasePreservesConfirmedCleanupOccupancy(t *testing.T) {
 		t.Fatal("release failed")
 	}
 	state(t, r, receipt, meshv1.WorkerState_WORKER_STATE_BUSY)
-	_, err := r.Reserve(model().ID, id(102), receipt)
+	_, err := r.Reserve(runtime.Request{ModelID: model().ID, ID: id(102)}, receipt)
 	code(t, err, codes.ResourceExhausted)
 	if err := r.Heartbeat(id(1), report(), receipt); err != nil {
 		t.Fatal(err)
 	}
-	_, err = r.Reserve(model().ID, id(102), receipt)
+	_, err = r.Reserve(runtime.Request{ModelID: model().ID, ID: id(102)}, receipt)
 	code(t, err, codes.Unavailable)
 	probe(t, r, 1, report())
 	reserve(t, r, 102, receipt)
