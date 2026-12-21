@@ -1321,7 +1321,13 @@ func (s *session) observeCleanup() {
 	s.request.mu.Lock()
 	defer s.request.mu.Unlock()
 	r := &s.request.view
-	if r.cleanup == cleanupChecking && !s.effects.now().Before(r.canceled.Add(10*time.Second)) {
+	if r.cleanup != cleanupChecking {
+		return
+	}
+	// Once the stream ends without Started, no Agent can prove cleanup.
+	// Refresh capacity before offering another prompt.
+	unknownAgent := r.joined && r.workerID == "" && s.state.statusAt.After(r.ended)
+	if unknownAgent || !s.effects.now().Before(r.canceled.Add(10*time.Second)) {
 		r.cleanup = cleanupUnconfirmed
 	}
 }

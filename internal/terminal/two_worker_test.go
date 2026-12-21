@@ -22,6 +22,11 @@ import (
 )
 
 func TestTwoWorkerSessionNeverUsesIdlePeerAsCleanupProof(t *testing.T) {
+	t.Run("before Started", func(t *testing.T) { testTwoWorkerCancellation(t, true) })
+	t.Run("after Started", func(t *testing.T) { testTwoWorkerCancellation(t, false) })
+}
+
+func testTwoWorkerCancellation(t *testing.T, beforeStarted bool) {
 	cfg := config.Default()
 	reg := controller.NewRegistry(cfg.ModelDescriptor)
 	type agent struct {
@@ -31,11 +36,15 @@ func TestTwoWorkerSessionNeverUsesIdlePeerAsCleanupProof(t *testing.T) {
 		delta, cleanup         chan struct{}
 		deltaOnce, cleanupOnce sync.Once
 	}
-	agents := make(map[string]*agent)
-	for range 2 {
+	firstEvent := make(chan struct{})
+	var agents [2]*agent
+	for i := range agents {
 		a := &agent{id: uuid.NewString(), delta: make(chan struct{}), cleanup: make(chan struct{})}
 		a.rt = &observedRuntime{Runtime: fakeruntime.New(), ready: make(chan struct{}), deltaGate: a.delta}
 		a.rt.CleanupGate = a.cleanup
+		if beforeStarted {
+			a.rt.FirstEventGate = firstEvent
+		}
 		a.rt.Events = []meshruntime.Event{{Kind: meshruntime.EventStarted}, {Kind: meshruntime.EventTextDelta, Text: "partial"}, {Kind: meshruntime.EventCompleted, FinishReason: "stop"}}
 		a.svc = worker.New(a.id, meshruntime.Config{Model: cfg.ModelDescriptor}, &meshv1.HardwareInfo{Hostname: a.id}, a.rt)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -65,7 +74,7 @@ func TestTwoWorkerSessionNeverUsesIdlePeerAsCleanupProof(t *testing.T) {
 		if err != nil || !reg.ApplyProbe(probe, health, err) {
 			t.Fatal("Agent readiness not established")
 		}
-		agents[a.id] = a
+		agents[i] = a
 	}
 	service := controller.New(uuid.NewString(), reg)
 	streamDone := make(chan struct{}, 1)
@@ -105,38 +114,53 @@ func TestTwoWorkerSessionNeverUsesIdlePeerAsCleanupProof(t *testing.T) {
 	}
 	h.await(t, func(s sessionSnapshot) bool { return s.status != nil && len(s.status.Workers) == 2 })
 	h.act(action{kind: submit, value: "request A"})
-	first := h.await(t, func(s sessionSnapshot) bool { return s.request.workerID != "" })
-	a := agents[first.request.workerID]
-	var b *agent
-	for id, candidate := range agents {
-		if id != a.id {
-			b = candidate
-		}
+	a, b := agents[0], agents[1]
+	select {
+	case <-a.rt.Admitted:
+	case <-b.rt.Admitted:
+		a, b = b, a
+	case <-time.After(3 * time.Second):
+		t.Fatal("neither Agent admitted the request")
+	}
+	if !beforeStarted {
+		h.await(t, func(s sessionSnapshot) bool { return s.request.workerID == a.id })
 	}
 	notifyModel(h.controls.cancelRequest)
-	h.await(t, func(s sessionSnapshot) bool { return s.request.joined })
+	first := h.await(t, func(s sessionSnapshot) bool { return s.request.joined })
 	awaitSignal(t, a.rt.Cleaning)
 	awaitSignal(t, streamDone)
+	close(firstEvent)
+	if beforeStarted && first.request.workerID != "" {
+		t.Fatal("received Started before cancellation")
+	}
+	if first.request.cleanup != cleanupChecking {
+		t.Fatal("cancellation did not wait for fresh status")
+	}
 	clock.Store(int64(time.Second))
 	tick()
 	observed := h.await(t, func(s sessionSnapshot) bool { return s.statusAt.Equal(e.now()) })
-	if observed.request.cleanup != cleanupChecking || b.rt.Counters().Active != 0 || a.rt.Counters().Active != 1 {
-		t.Fatal("idle peer confirmed selected Agent cleanup")
+	if b.rt.Counters().Active != 0 || a.rt.Counters().Active != 1 {
+		t.Fatal("expected one idle peer during cleanup")
 	}
-	// The observation budget is UI policy only. Expiry permits a new user
-	// request through normal admission; it does not assert remote cleanup.
-	clock.Store(int64(10 * time.Second))
-	tick()
-	observed = h.await(t, func(s sessionSnapshot) bool {
-		return s.request.cleanup == cleanupUnconfirmed && s.statusAt.Equal(e.now())
-	})
+	if !beforeStarted {
+		if observed.request.cleanup != cleanupChecking {
+			t.Fatal("idle peer confirmed selected Agent cleanup")
+		}
+		// Only the known Agent can confirm cleanup before the observation deadline.
+		clock.Store(int64(10 * time.Second))
+		tick()
+		observed = h.await(t, func(s sessionSnapshot) bool { return s.statusAt.Equal(e.now()) })
+	}
 	m := newScreen(Options{Role: config.RoleController})
 	m.state = observed
 	m.consume()
+	if observed.request.cleanup != cleanupUnconfirmed || !m.canSubmit() {
+		t.Fatal("expected to accept a new prompt with cleanup unconfirmed")
+	}
 	h.act(action{kind: submit, value: "request B"})
 	second := h.await(t, func(s sessionSnapshot) bool { return s.request.prompt == "request B" && s.request.workerID != "" })
-	if second.request.workerID != b.id {
-		t.Fatal("new request entered selected Agent's outstanding cleanup")
+	if second.request.workerID != b.id || second.request.id == first.request.id {
+		t.Fatal("expected a new request on the idle Agent")
 	}
 	other, err := productionEffects().connect(address)
 	if err != nil {
@@ -166,6 +190,9 @@ func TestTwoWorkerSessionNeverUsesIdlePeerAsCleanupProof(t *testing.T) {
 		counts := a.rt.Counters()
 		if counts.Peak != 1 || counts.Active != 0 || counts.Stops != 0 {
 			t.Fatalf("bad runtime ownership: %+v", counts)
+		}
+		if len(a.rt.Received()) != 1 {
+			t.Fatal("expected exactly one request per Agent")
 		}
 	}
 }
