@@ -3,16 +3,19 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
 	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
@@ -72,6 +75,8 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	}
 	if err == nil {
 		switch c.name {
+		case "connect":
+			err = connectPlain(ctx, c, stdout)
 		case "invite":
 			_, err = remote.Origin(c.prompt)
 			if err == nil {
@@ -148,6 +153,40 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	return 0
 }
 
+func connectPlain(ctx context.Context, c command, out io.Writer) error {
+	base := c.baseURL
+	if base == "" {
+		base = connect.LocalURL
+	}
+	var key string
+	if strings.HasPrefix(strings.ToLower(base), "https://") {
+		key = os.Getenv("MICA_MESH_API_KEY")
+	}
+	client, err := connect.New(base, key)
+	if err != nil {
+		return err
+	}
+	models, err := client.Models(ctx)
+	if err != nil {
+		return err
+	}
+	if c.testModel == "" {
+		return json.NewEncoder(out).Encode(models)
+	}
+	for _, model := range models {
+		if model.ID != c.testModel {
+			continue
+		}
+		result, err := client.Test(ctx, model.ID)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "model=%s streaming=ok first_text=%s total=%s request_id=%s\n", model.ID, result.FirstText, result.Total, result.RequestID)
+		return err
+	}
+	return errors.New("model not listed. Use mica-mesh connect --plain to check the Controller")
+}
+
 // writeText prints help or version text to stdout. A failed write is reported
 // on stderr and fails the invocation.
 func writeText(ctx context.Context, stdout, stderr io.Writer, text string) int {
@@ -179,6 +218,7 @@ const usage = `mica-mesh — private inference mesh
 Usage:
   mica-mesh                 Open the guided role picker (also: mica-mesh ui)
   mica-mesh controller      Run the Controller
+  mica-mesh connect         Set up an app and test the HTTP API
   mica-mesh agent           Run an Agent
   mica-mesh owner-key DIR   Issue the remote Controller owner key
   mica-mesh invite          Create a one-time Agent invitation
@@ -195,18 +235,16 @@ Usage:
 Run one role in each terminal. Use --plain for foreground services.
 Agent opens stopped. Choose a model and a connection. Review the settings.
 Press Enter for /setup and S for /start.
-Each Controller prompt is a new request. History is not model context.
 
 Try it on one device:
   mica-mesh controller --local     # terminal 1
   mica-mesh agent --local          # terminal 2
+  mica-mesh connect                # terminal 3 or use your app
 
 Use mica-mesh COMMAND --help for its options and examples.
 `
 
 // option is one help line and the space-separated commands it applies to.
-// Every command except setup parses every configuration flag; help lists only
-// the flags that change that command's behavior.
 type option struct{ flag, text, commands string }
 
 var options = []option{
@@ -217,7 +255,9 @@ var options = []option{
 	{"--session-listen HOST:PORT", "Remote Agent listener (default HTTPS host, port 5443)", "controller"},
 	{"--remote DIR", "Serve HTTPS with credentials from DIR (use --plain)", "controller"},
 	{"--rotate", "Replace the owner key. Restart the Controller to apply", "owner-key"},
-	{"--plain", "Run without the guided screen", "controller agent"},
+	{"--plain", "Run without the guided screen", "controller agent connect"},
+	{"--base-url URL", "Controller app URL ending in /v1", "connect"},
+	{"--test MODEL_ID", "Test one stream with --plain", "connect"},
 	{"--controller", "Run the Controller service", "start"},
 	{"--worker", "Run the Agent service", "start"},
 	{"--controller-address HOST:PORT", "Controller to use (default: LAN discovery)", "agent start status run doctor"},
@@ -231,14 +271,14 @@ var options = []option{
 	{"--runtime-port PORT", "Loopback runtime port (default 8080)", "agent start doctor"},
 	{"--model ID", "Limit local or LAN Agents to this model", "controller"},
 	{"--model ID", "Model ID to serve or request", "agent start run doctor setup"},
-	{"--max-output-tokens N", "Output limit, 1–512 (default 128)", "controller run"},
-	{"--timeout DURATION", "Budget per prompt, up to 300s (default 300s)", "controller run"},
+	{"--max-output-tokens N", "Output limit, 1–512 (default 128)", "run"},
+	{"--timeout DURATION", "Budget per prompt, up to 300s (default 300s)", "run"},
 	{"--role agent|controller|client", "Role to check (default agent)", "doctor"},
 	{"--probe", "Start and stop the Agent runtime once", "doctor"},
 	{"--yes", "Prepare files without asking (scripts)", "setup"},
 	{"--config PATH", "JSON config (~/.config/mica-mesh/config.json)", "controller agent start status run doctor"},
 	{"--verbose", "Show check details", "doctor"},
-	{"-h, --help", "Show this help", "controller agent start status run doctor setup version owner-key enrol invite revoke usage"},
+	{"-h, --help", "Show this help", "controller agent connect start status run doctor setup version owner-key enrol invite revoke usage"},
 }
 
 var commandSummaries = map[string]string{
@@ -247,11 +287,19 @@ var commandSummaries = map[string]string{
 	"enrol":     "Usage: mica-mesh enrol INVITATION_FILE\n\nSave this Mac's remote Agent credential. The runtime stays stopped.\n",
 	"revoke":    "Usage: mica-mesh revoke DIR ENROLMENT_ID\n\nWithdraw an invitation or invalidate an Agent credential.\n",
 	"owner-key": "Usage: mica-mesh owner-key [--rotate] DIR\n\nPrint the new owner API key once. Store it privately.\n",
+	"connect": `Usage: mica-mesh connect [--base-url URL] [--plain [--test MODEL_ID]]
+
+Choose a model and copy settings for an OpenAI-compatible app.
+Defaults to http://127.0.0.1:8081/v1. Remote connections need HTTPS.
+Enter the owner key at the hidden prompt. Connect does not save it.
+With --plain or redirected output, read MICA_MESH_API_KEY for HTTPS.
+Print the model list as JSON or send one short streaming test with --test.
+`,
 	"controller": `Usage: mica-mesh controller [--local] [--plain] [options]
 
 Choose local or LAN access. Agents provide the models.
 Use --local to start immediately on this device. Press L to confirm LAN access.
-Use /agents for connection details and /api for app settings.
+A Agents · U Usage · L Logs. Use mica-mesh connect to test the API.
 --plain runs a foreground service. Use run to send prompts.
 `,
 	"agent": `Usage: mica-mesh agent [--local | --remote] [--plain] [options]
@@ -307,6 +355,7 @@ var examples = map[string]string{
 	"enrol":      "mica-mesh enrol invitation",
 	"revoke":     "mica-mesh revoke /var/lib/mica-mesh ENROLMENT_ID",
 	"owner-key":  "mica-mesh owner-key /var/lib/mica-mesh",
+	"connect":    "mica-mesh connect\nmica-mesh connect --base-url https://mesh.example.org/v1\nmica-mesh connect --plain",
 	"controller": "mica-mesh controller --local\nmica-mesh controller --http-listen 127.0.0.1:9000",
 	"agent":      "mica-mesh agent --local\nmica-mesh agent --controller-address 192.168.1.20:50051",
 	"setup":      "mica-mesh setup\nmica-mesh setup --yes",

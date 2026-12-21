@@ -14,10 +14,7 @@ import (
 
 // Guided uses Console's signal/I/O owner. It never calls the plain Main path.
 func Guided(ctx context.Context, args []string, console *terminal.Console) int {
-	options, err := guidedOptions(args)
-	if err == nil {
-		err = terminal.Run(ctx, options, console)
-	}
+	err := runGuided(ctx, args, console)
 	if err != nil {
 		// The invocation already failed. A failed final diagnostic has no second writer.
 		_ = console.Report(err)
@@ -25,11 +22,30 @@ func Guided(ctx context.Context, args []string, console *terminal.Console) int {
 	}
 	return 0
 }
-func guidedOptions(args []string) (terminal.Options, error) {
+
+func runGuided(ctx context.Context, args []string, console *terminal.Console) error {
 	args, _, _, _, err := commonFlags(args)
 	if err != nil {
-		return terminal.Options{}, err
+		return err
 	}
+	if len(args) > 0 && args[0] == "connect" {
+		c, err := parse(args)
+		if err != nil {
+			return err
+		}
+		if c.testModel != "" {
+			return fmt.Errorf("use --plain with --test, or choose the model in Connect")
+		}
+		return terminal.Connect(ctx, c.baseURL, console)
+	}
+	options, err := guidedOptions(args)
+	if err != nil {
+		return err
+	}
+	return terminal.Run(ctx, options, console)
+}
+
+func guidedOptions(args []string) (terminal.Options, error) {
 	options := terminal.Options{Config: config.Default(), Network: app.LAN, Version: setup.InstalledVersion()}
 	if len(args) == 0 || args[0] == "ui" && len(args) == 1 {
 		home, err := os.UserHomeDir()

@@ -15,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/doctor"
 	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
@@ -38,15 +39,13 @@ func testEffects() sessionEffects {
 		},
 		start: func(ctx context.Context, c config.Config, r config.Role, o app.Options) (*roleHandle, error) {
 			child, cancel := context.WithCancel(ctx)
-			return &roleHandle{endpoint: "127.0.0.1:1", dialAddress: "127.0.0.1:1", snapshot: func() (app.AgentStatus, bool) {
+			return &roleHandle{requests: func() controller.RequestCounts { return controller.RequestCounts{} }, endpoint: "127.0.0.1:1", dialAddress: "127.0.0.1:1", snapshot: func() (app.AgentStatus, bool) {
 				return app.AgentStatus{Report: &meshv1.WorkerReport{RuntimeState: meshv1.RuntimeState_RUNTIME_STATE_READY}}, true
 			}, wait: func() error { <-child.Done(); return nil }, close: func() error { cancel(); return nil }}, nil
 		},
 		connect: func(string) (*controllerConnection, error) {
 			return &controllerConnection{status: func(context.Context) (*meshv1.GetClusterStatusResponse, error) {
 				return &meshv1.GetClusterStatusResponse{}, nil
-			}, generate: func(ctx context.Context, r *meshv1.InferenceRequest, f func(*meshv1.InferenceEvent) error) error {
-				return nil
 			}, close: func() error { return nil }}, nil
 		},
 		interfaces: func() ([]discovery.InterfaceAddress, error) {
@@ -462,7 +461,7 @@ func TestReturnToPickerStopsOnlyOwnedRole(t *testing.T) {
 	closed := make(chan struct{})
 	joined := make(chan struct{})
 	e.start = func(ctx context.Context, c config.Config, r config.Role, o app.Options) (*roleHandle, error) {
-		return &roleHandle{endpoint: "local", wait: func() error { <-joined; return nil }, close: func() error { close(closed); <-joined; return nil }}, nil
+		return &roleHandle{requests: func() controller.RequestCounts { return controller.RequestCounts{} }, endpoint: "local", wait: func() error { <-joined; return nil }, close: func() error { close(closed); <-joined; return nil }}, nil
 	}
 	h := startSession(t, Options{Config: config.Default(), Role: config.RoleController, Network: app.Local}, e)
 	h.await(t, func(s sessionSnapshot) bool { return s.phase == running })
@@ -588,40 +587,6 @@ func TestStatusFailureClearsCapacity(t *testing.T) {
 		t.Fatal("kept stale ready capacity after failure")
 	}
 }
-func TestCleanupCannotBeConfirmedAfterBudget(t *testing.T) {
-	now := time.Now()
-	e := testEffects()
-	e.now = func() time.Time { return now.Add(11 * time.Second) }
-	s := newSession(Options{}, e, newControls(), newMailbox())
-	s.request = &requestOwner{view: requestView{id: "req", workerID: "selected", canceled: now, cleanup: cleanupChecking}}
-	s.applyPoll(pollResult{started: now.Add(9 * time.Second), status: &meshv1.GetClusterStatusResponse{Workers: []*meshv1.WorkerInfo{idleWorker()}}})
-	if s.request.snapshot().cleanup != cleanupUnconfirmed {
-		t.Fatal("late response confirmed expired observation")
-	}
-}
-func TestMissingStartedAndUnreachableStatusKeepCleanupUnconfirmed(t *testing.T) {
-	now := time.Now()
-	for _, unreachable := range []bool{false, true} {
-		e := testEffects()
-		e.now = func() time.Time { return now.Add(time.Second) }
-		s := newSession(Options{}, e, newControls(), newMailbox())
-		s.request = &requestOwner{view: requestView{id: "req", canceled: now, cleanup: cleanupChecking}}
-		p := pollResult{started: now.Add(time.Second), status: &meshv1.GetClusterStatusResponse{Workers: []*meshv1.WorkerInfo{idleWorker()}}}
-		if unreachable {
-			p.err = errors.New("unreachable")
-		}
-		s.applyPoll(p)
-		if s.request.snapshot().cleanup != cleanupChecking {
-			t.Fatal("unproved cleanup changed state")
-		}
-		s.effects.now = func() time.Time { return now.Add(10 * time.Second) }
-		s.observeCleanup()
-		if s.request.snapshot().cleanup != cleanupUnconfirmed {
-			t.Fatal("timeout erased uncertainty")
-		}
-	}
-}
-
 func TestLocalAgentAddressChangeGivesRestartAction(t *testing.T) {
 	o := Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local}
 	o.Config.ControllerAddress = "127.0.0.1:50101"
@@ -638,69 +603,6 @@ func TestLocalAgentAddressChangeGivesRestartAction(t *testing.T) {
 	text := m.View().Content
 	if !strings.Contains(text, "127.0.0.1:50101") || !strings.Contains(text, "--controller-address") {
 		t.Fatalf("local target/restart action absent:\n%s", text)
-	}
-}
-
-func TestCancelPendingSubmissionCannotExitRole(t *testing.T) {
-	e := testEffects()
-	e.connect = func(string) (*controllerConnection, error) {
-		return &controllerConnection{close: func() error { return nil }, status: func(context.Context) (*meshv1.GetClusterStatusResponse, error) {
-			w := idleWorker()
-			w.Model.Id = config.Default().Model
-			return &meshv1.GetClusterStatusResponse{Workers: []*meshv1.WorkerInfo{w}}, nil
-		}, generate: func(ctx context.Context, r *meshv1.InferenceRequest, f func(*meshv1.InferenceEvent) error) error {
-			<-ctx.Done()
-			return ctx.Err()
-		}}, nil
-	}
-	h := startSession(t, Options{Role: config.RoleController, Config: config.Default(), Network: app.Local}, e)
-	h.await(t, func(s sessionSnapshot) bool { return s.status != nil })
-	h.act(action{kind: submit, value: "prompt"})
-	notifyModel(h.controls.cancelRequest)
-	s := h.await(t, func(s sessionSnapshot) bool { return s.request.joined })
-	if s.phase != running || s.request.cleanup != cleanupChecking {
-		t.Fatalf("cancel closed role or dropped request: %+v", s)
-	}
-}
-func TestRequestDeadlineObservesCleanup(t *testing.T) {
-	e := testEffects()
-	e.connect = func(string) (*controllerConnection, error) {
-		return &controllerConnection{close: func() error { return nil }, status: func(context.Context) (*meshv1.GetClusterStatusResponse, error) {
-			w := idleWorker()
-			w.Model.Id = config.Default().Model
-			return &meshv1.GetClusterStatusResponse{Workers: []*meshv1.WorkerInfo{w}}, nil
-		}, generate: func(ctx context.Context, r *meshv1.InferenceRequest, f func(*meshv1.InferenceEvent) error) error {
-			<-ctx.Done()
-			return ctx.Err()
-		}}, nil
-	}
-	cfg := config.Default()
-	cfg.Timeout = 20 * time.Millisecond
-	h := startSession(t, Options{Role: config.RoleController, Config: cfg, Network: app.Local}, e)
-	h.await(t, func(s sessionSnapshot) bool { return s.status != nil })
-	h.act(action{kind: submit, value: "prompt"})
-	s := h.await(t, func(s sessionSnapshot) bool { return s.request.joined })
-	if s.request.cleanup != cleanupChecking {
-		t.Fatal("deadline did not retain cleanup uncertainty")
-	}
-	m := readyScreen()
-	m.state = s
-	m.consume()
-	if text := m.View().Content; !strings.Contains(text, "Timed out") || strings.Contains(text, "Cancel request") {
-		t.Errorf("deadline still offers cancellation or hides the timeout:\n%s", text)
-	}
-	m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
-	m.activateCommand("cancel")
-	if len(m.controls.cancelRequest) != 0 || len(m.controls.interrupt) != 0 {
-		t.Error("Ctrl-C or /cancel tried to cancel a finished request or stop the Controller")
-	}
-	s.request.cleanup = cleanupUnconfirmed
-	m.mailbox = newMailbox()
-	m.mailbox.publish(s)
-	m.Update(observationMsg{})
-	text := m.View().Content
-	if !strings.Contains(text, "Timed out") || !strings.Contains(text, "cleanup unconfirmed") || strings.Contains(text, "Canceled") || strings.Contains(text, "Cleanup is in progress") {
-		t.Errorf("lost the timeout or kept stale cleanup advice:\n%s", text)
 	}
 }
 
@@ -931,22 +833,5 @@ func TestNetworkScreenRequiresDeliberateLANChoice(t *testing.T) {
 		default:
 			t.Fatal("explicit LAN choice was ignored")
 		}
-	}
-}
-
-func TestEmptyControllerKeepsUnconfirmedCleanupAfterClear(t *testing.T) {
-	m := newScreen(Options{Role: config.RoleController, Network: app.Local})
-	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
-	m.state.phase, m.state.endpoint = running, "127.0.0.1:50051"
-	m.state.statusAt, m.state.now = time.Now(), time.Now()
-	m.state.status = &meshv1.GetClusterStatusResponse{}
-	m.records = []record{{id: "canceled", done: true, cleanup: cleanupUnconfirmed}}
-	m.activateCommand("clear")
-	if len(m.records) != 0 || !strings.Contains(m.View().Content, "Cleanup unconfirmed") {
-		t.Fatal("empty Controller lost the cleanup warning after /clear")
-	}
-	m.activateCommand("help")
-	if text := m.View().Content; !strings.Contains(text, "Cleanup unconfirmed") || !strings.Contains(text, "/agents") {
-		t.Errorf("help does not explain the warning and next step:\n%s", text)
 	}
 }

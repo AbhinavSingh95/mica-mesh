@@ -3,7 +3,10 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,4 +95,64 @@ func writeConfig(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestConnectPlain(t *testing.T) {
+	t.Setenv("MICA_MESH_API_KEY", "private-key")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Method != "GET" || r.URL.Path != "/v1/models" {
+			t.Error("discovery sent credentials or triggered inference")
+		}
+		io.WriteString(w, `{"object":"list","data":[]}`)
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{nil, 0, "[]"},
+		{[]string{"--test", "missing"}, 1, "not listed"},
+		{[]string{"--help"}, 0, "--base-url"},
+		{[]string{"--api-key", "private-key"}, 1, "api-key"},
+	} {
+		var out, diag bytes.Buffer
+		args := append([]string{"connect", "--plain", "--base-url", server.URL}, tc.args...)
+		code := cli.Main(t.Context(), args, nil, &out, &diag)
+		got := out.String() + diag.String()
+		if code != tc.code || !strings.Contains(got, tc.want) || strings.Contains(got, "private-key") {
+			t.Errorf("code=%d output=%q", code, got)
+		}
+	}
+}
+
+func TestConnectPlainTestsOnlyTheSelectedModel(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			io.WriteString(w, `{"object":"list","data":[{"id":"small","context_length":2048,"max_input_bytes":16384,"max_output_tokens":512},{"id":"coder","context_length":32768,"max_input_bytes":65536,"max_output_tokens":512}]}`)
+		case "/v1/chat/completions":
+			body, err := io.ReadAll(r.Body)
+			if err != nil || !bytes.Contains(body, []byte(`"model":"coder"`)) {
+				t.Error("wrong test model")
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("X-Request-Id", "test-id")
+			io.WriteString(w, `data: {"model":"coder","choices":[{"delta":{"content":"private answer"}}]}
+
+data: {"model":"coder","choices":[{"finish_reason":"stop"}]}
+
+data: [DONE]
+
+`)
+		default:
+			t.Error("unexpected API path")
+		}
+	}))
+	defer server.Close()
+	var out, diag bytes.Buffer
+	code := cli.Main(t.Context(), []string{"connect", "--base-url", server.URL, "--plain", "--test", "coder"}, nil, &out, &diag)
+	if code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), "model=coder streaming=ok") || !strings.Contains(out.String(), "request_id=test-id") || strings.Contains(out.String(), "private answer") {
+		t.Fatalf("exit %d: %s %s", code, &out, &diag)
+	}
 }

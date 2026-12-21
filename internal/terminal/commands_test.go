@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -221,22 +220,6 @@ func TestSlashMenuWorksInBothRolesWithoutCapacity(t *testing.T) {
 	}
 }
 
-func TestSlashLogsPreserveDraftAndNeverBecomeInference(t *testing.T) {
-	m := readyScreen()
-	m.prompt.SetValue("unfinished prompt")
-	m.diagnostics = "level=INFO msg=\"Agent connected\"\n"
-	m.Update(tea.KeyPressMsg{Code: tea.KeyF1})
-	typeKeys(m, "/logs")
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "LOGS") || !strings.Contains(text, "Agent connected") {
-		t.Fatalf("logs did not open: %s", text)
-	}
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.prompt.Value() != "unfinished prompt" || len(m.controls.actions) != 0 {
-		t.Fatal("navigation changed the draft or dispatched inference")
-	}
-}
-
 func TestUnknownSlashCommandIsNotSubmitted(t *testing.T) {
 	m := readyScreen()
 	typeKeys(m, "/unknown")
@@ -261,65 +244,6 @@ func TestHomeLeavesDetailedAddressesBehindStatus(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if text = ansi.Strip(m.View().Content); !strings.Contains(text, "Runtime address") || !strings.Contains(text, "Agent listen") || !strings.Contains(text, "Host") || !strings.Contains(text, "studio-mac") {
 		t.Fatalf("status lost role details: %s", text)
-	}
-}
-
-func TestSlashLiteralPasteAndEscapePreserveInput(t *testing.T) {
-	for _, pasted := range []bool{false, true} {
-		m := readyScreen()
-		want := "/quit"
-		if pasted {
-			m.Update(tea.PasteMsg{Content: want})
-		} else {
-			typeKeys(m, "/")
-			m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-			if m.prompt.Value() != "" {
-				t.Fatal("canceling the menu changed an empty draft")
-			}
-			typeKeys(m, "//quit")
-		}
-		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-		select {
-		case action := <-m.controls.actions:
-			if action.kind != submit || action.value != want {
-				t.Fatalf("literal input changed: %+v", action)
-			}
-		default:
-			t.Fatal("literal slash prompt was not submitted")
-		}
-		if len(m.controls.exit) != 0 {
-			t.Fatal("literal text executed a command")
-		}
-	}
-}
-
-func TestSlashMenuDoesNotOwnRequestLifetime(t *testing.T) {
-	m := readyScreen()
-	m.state.request = requestView{id: "active", started: time.Now()}
-	typeKeys(m, "/logs")
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
-	if len(m.controls.cancelRequest) != 1 || len(m.controls.interrupt) != 0 || len(m.controls.exit) != 0 {
-		t.Fatal("cancel from logs changed the role lifetime")
-	}
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	typeKeys(m, "/clear")
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !m.menu || !m.requestBusy() || !strings.Contains(ansi.Strip(m.View().Content), "cleanup") {
-		t.Fatal("clear hid an active request")
-	}
-}
-
-func TestClearPreservesCleanupWarningAndDoesNotRestoreOldOutput(t *testing.T) {
-	m := readyScreen()
-	m.state.request = requestView{id: "done", joined: true, cleanup: cleanupUnconfirmed}
-	m.records = []record{{id: "done", prompt: "old prompt", response: "old response", cleanup: cleanupUnconfirmed, done: true}}
-	typeKeys(m, "/clear")
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m.consume()
-	text := ansi.Strip(m.View().Content)
-	if len(m.records) != 0 || strings.Contains(text, "old response") || !strings.Contains(text, "Cleanup unconfirmed") {
-		t.Fatalf("clear changed cleanup state or restored output: %s", text)
 	}
 }
 
@@ -385,8 +309,6 @@ func TestLogsPauseWhileReadingAndResumeLatestOutput(t *testing.T) {
 		t.Fatalf("logs did not start at the latest output: %s", text)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
-	// Compare the log rows only: the footer correctly changes to "Ctrl-C Cancel"
-	// once a request is active.
 	logRows := func() string {
 		var rows []string
 		for _, row := range strings.Split(ansi.Strip(m.View().Content), "\n") {
@@ -405,7 +327,7 @@ func TestLogsPauseWhileReadingAndResumeLatestOutput(t *testing.T) {
 	// Admission can arrive after a user has already opened and paused logs.
 	m.mailbox = newMailbox()
 	next := m.state
-	next.request = requestView{id: "new-request", prompt: "test prompt"}
+	next.counts.Active = 1
 	m.mailbox.publish(next)
 	m.Update(observationMsg{})
 	if logRows() != before {
@@ -437,23 +359,6 @@ func TestCommandMenuCanReachLastItemByKeyboard(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if len(m.controls.exit) != 1 {
 		t.Fatal("explicit quit did not request owned shutdown")
-	}
-}
-
-func TestCleanupFeedbackRemainsVisibleInDetails(t *testing.T) {
-	for _, command := range []string{"status", "agents", "logs", "help", "doctor"} {
-		m := readyScreen()
-		m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
-		m.state.request = requestView{id: "canceling", cleanup: cleanupChecking}
-		m.activateCommand(command)
-		m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
-		v := m.View()
-		if !strings.Contains(ansi.Strip(v.Content), "Cleanup is in progress.") || !strings.Contains(ansi.Strip(v.Content), "Esc Back") || lipgloss.Height(v.Content) > 12 {
-			t.Fatalf("/%s hid cleanup feedback or navigation: %s", command, ansi.Strip(v.Content))
-		}
-		if len(m.controls.cancelRequest) != 1 || len(m.controls.interrupt) != 0 {
-			t.Fatal("cleanup feedback changed request ownership")
-		}
 	}
 }
 
@@ -556,33 +461,6 @@ func TestRunningRoleExitsOnSecondCtrlC(t *testing.T) {
 }
 
 // Typing must not be lost while sending waits for an Agent or an answer.
-func TestControllerDraftSurvivesWhileSendingWaits(t *testing.T) {
-	m := readyScreen()
-	m.state.status = nil // No current Agent capacity.
-	typeKeys(m, "next ")
-	m.Update(tea.PasteMsg{Content: "prompt"})
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.prompt.Value() != "next prompt" || len(m.controls.actions) != 0 || m.notice != "Wait for a ready Agent, then press Enter." {
-		t.Fatalf("draft=%q actions=%d notice=%q", m.prompt.Value(), len(m.controls.actions), m.notice)
-	}
-	m = readyScreen()
-	m.state.request = requestView{id: "active", started: time.Now()}
-	typeKeys(m, "a/b")
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.prompt.Value() != "a/b" || m.menu || len(m.controls.actions) != 0 || !strings.Contains(m.notice, "Ctrl-C to cancel") {
-		t.Fatalf("busy draft=%q menu=%v notice=%q", m.prompt.Value(), m.menu, m.notice)
-	}
-	// The hint ends with the answer; the draft stays for the next Enter.
-	m.mailbox = newMailbox()
-	next := m.state
-	next.request.joined = true
-	m.mailbox.publish(next)
-	m.Update(observationMsg{})
-	if m.notice != "" || m.prompt.Value() != "a/b" {
-		t.Fatalf("finished draft=%q notice=%q", m.prompt.Value(), m.notice)
-	}
-}
-
 func TestGuidedAgentSelectsReleaseModelWhileStopped(t *testing.T) {
 	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
 	m.state.phase = idle

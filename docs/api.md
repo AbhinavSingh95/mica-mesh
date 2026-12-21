@@ -16,6 +16,8 @@ To start a Controller and an Agent, see [Getting started](getting-started.md). T
 | State | None. Each request is independent. |
 | Queue | None. When all Agents are busy, the API returns 429 at once. |
 
+To check a connection from your app device, run [`mica-mesh connect`](cli.md#connect). Choose a model for its exact ID and limits. Press **T** to verify one stream.
+
 ## Base URL and listener
 
 Only the Controller serves the API. An Agent does not. The Controller listens on `127.0.0.1:8081` by default, so only applications on the same device can connect.

@@ -52,7 +52,7 @@ Use the same release on every Mac. A Controller and an Agent work together only 
 
 | Role | What it does |
 | --- | --- |
-| Controller | Receives inference requests and sends each one to an available Agent. It shows connected Agents and lets you send test prompts. Applications use its OpenAI-compatible API at `http://127.0.0.1:8081/v1` by default. |
+| Controller | Receives inference requests and sends each one to an available Agent. It shows Agent health, models and request counts. Applications use its OpenAI-compatible API at `http://127.0.0.1:8081/v1` by default. |
 | Agent | Owns a local llama.cpp runtime that uses Metal on Apple silicon. It prepares the model and serves one request at a time. |
 
 Run each role in its own terminal. Either role can start first. An Agent waits for a Controller, and a Controller waits for Agents. The mesh has no request queue: when all Agents are busy, the mesh rejects a new request at once.
@@ -91,13 +91,14 @@ You can also start the Controller directly with `mica-mesh controller --local`.
 5. When setup is complete, the Agent stays stopped. Press **S** to start serving (`/start`).
 6. The Agent loads the model and connects to the Controller. When it is ready and connected, the Agent card shows `● Serving`.
 
-### Send a test prompt
+### Check the connection
 
-1. In the Controller terminal, wait until the header shows `Agents  1 ready`.
-2. If Agents serve different models, press **Tab** to choose one for this test. Type a short prompt such as `Name three colours.` and press **Enter**.
-3. The answer streams into the Controller terminal. It ends with one outcome line, for example `✓ Complete · Agent Cedar-71a9e2b4 · First text 31 ms · Total 482 ms · 12 tokens · 281 tok/s`.
+1. Wait for **1 ready** on the Controller. Keep both roles running.
+2. Open another terminal and run `mica-mesh connect`. Press **Enter** to use the local URL. For a different port, paste the base URL from `/api`.
+3. Choose a model and press **Enter** to see its app settings. Press **T** to send one short test. **Stream verified** shows the time to first text and the total time.
+4. Press **Ctrl-C** to exit Connect. The Controller and Agent keep running.
 
-Each prompt is a new, independent request. The Controller does not send earlier prompts or answers to the model. Press **Esc** or **Ctrl-C** to cancel an answer while it streams.
+During a test, **Esc** or **Ctrl-C** cancels only the test. Wait for an Agent to become ready before testing again. Connect never repeats a request on its own.
 
 ### Start the Agent first
 
@@ -112,11 +113,11 @@ You can also start with the Agent:
 
 ### Try the application API
 
-Open `/api` in the Controller. In your app, choose **OpenAI-compatible Chat Completions**.
+Run [`mica-mesh connect`](cli.md#connect) and choose a model. In your app, select **OpenAI-compatible Chat Completions**.
 
 1. Press **B** to copy the base URL ending in `/v1`. If the app asks for a full endpoint, press **C** to copy the URL ending in `/v1/chat/completions`.
 2. For local use, leave the API key blank. If the app requires a value, enter `local`. For a remote Controller, use the HTTPS URL and the owner key.
-3. Refresh the app's model list. If it is empty, check `/agents` and wait for a ready Agent. If the app needs a model ID, press the number beside it in `/api` and paste the ID.
+3. Refresh the app's model list. If the app needs a model ID, press **M** in Connect and paste the ID into the app.
 4. Select text chat. Leave tools and vision off. Set the output limit to 512 tokens or less. Send a short prompt.
 
 The [copy shortcuts](cli.md#keyboard-controls) need a build with this feature and a compatible terminal. You can also select and copy the displayed values.
@@ -163,6 +164,8 @@ Use a build with remote support. The earlier `0.1.0-rc.15` package does not have
 6. Press **A** for **API details**. In your app, select OpenAI-compatible Chat Completions. Copy the **Model ID** and **Base URL**. If the app asks for the complete Chat Completions endpoint, use **Chat completions** instead. Ask the owner for the private **API key**. The invitation only enrols the Agent.
 
 The **Agent link** carries traffic between the Agent and Controller. Apps use the Controller's HTTPS port. If an older connection lacks that port, ask the owner for the base URL ending in `/v1`.
+
+To test from the app device, run `mica-mesh connect`. Paste the HTTPS base URL and enter the owner API key at the hidden prompt. Choose a model and press **T**.
 
 Send a short prompt from your app. Check `/status` for the last request ID on this Mac. If several Agents serve the same model, another Agent can receive the request. See [Test a remote request](api.md#test-a-remote-request) for a command-line check.
 

@@ -66,13 +66,10 @@ func (m *screen) commandMenuView(budget int) (string, *tea.Cursor) {
 }
 
 func (m *screen) helpView() string {
-	text := m.section("Help") + "\n\nRun one role in each terminal.\nController accepts prompts. Agent owns the runtime.\nEach prompt is a new request. History is not model context.\n\nType / to find a command. Use ↑/↓, Tab and Enter.\nEsc returns without changing your draft.\nType // to begin a prompt with a literal slash.\nPasted text stays literal.\n"
+	text := m.section("Help") + "\n\nRun one role in each terminal.\nController routes requests. Agent runs the model.\nUse mica-mesh connect in another terminal to test the API.\n\nType / to find a command. Use ↑/↓, Tab and Enter.\n"
 	if m.state.role == config.RoleController && m.state.step != noGuide {
 		text = m.section("Controller access") + "\n\nEnter starts local access. For a trusted LAN, select an address and press L.\n" +
 			"Agents provide the models. Use /agents to connect one.\n"
-	} else if m.state.role == config.RoleController && m.hasUnconfirmedCleanup() {
-		text = m.styles.waiting.Render("Cleanup unconfirmed") + "\nThe Agent may still be busy.\n" +
-			"Check /agents for a ready Agent.\nSend a new prompt when ready.\nMica Mesh never resends a prompt.\n\n" + text
 	}
 	if m.state.role == config.RoleWorker {
 		text = m.section("Help") + "\n\nAgent opens stopped. Type / to find a command.\n"
@@ -99,9 +96,9 @@ func (m *screen) helpView() string {
 	for _, c := range m.commands() {
 		text += "\n" + m.styles.accent.Render(fmt.Sprintf("/%-11s", c.name)) + " " + c.description
 	}
-	keys := [][2]string{{"Ctrl-C", "Cancel active work. In a running role, press twice to exit."}, {"PgUp/PgDn", "Scroll history or details"}, {"F1", "Help"}, {"F2", "Doctor"}, {"F3", "Roles"}, {"F5", "Retry"}}
+	keys := [][2]string{{"Ctrl-C", "Cancel active work. In a running role, press twice to exit."}, {"PgUp/PgDn", "Scroll details"}, {"F1", "Help"}, {"F2", "Doctor"}, {"F3", "Roles"}, {"F5", "Retry"}}
 	if m.state.role == config.RoleController && m.state.phase == running {
-		keys = append([][2]string{{"Tab", "Switch test models when several are available"}, {"Enter", "Send or select"}, {"Ctrl-J", "New line"}, {"Shift-Enter", "New line, where the terminal supports it"}, {"↑/↓", "Recall an earlier prompt"}, {"Esc", "Cancel the running answer"}}, keys...)
+		keys = append([][2]string{{"A", "Agents"}, {"U", "Usage"}, {"L", "Logs"}}, keys...)
 	}
 	if m.state.role == config.RoleWorker && !m.state.choosingSetup() {
 		keys = append(keys, [2]string{"F4", "Controller address"}, [2]string{"F6", "Runtime port"})
@@ -300,6 +297,17 @@ func (m *screen) agentCounts() string {
 	return style.Render(fmt.Sprintf("Agents  %d ready", ready)) + m.styles.muted.Render(fmt.Sprintf(" · %d busy", busy))
 }
 
+func (m *screen) usageView() string {
+	r := m.state.counts
+	return m.detailGroup("Requests since start", [][2]string{
+		{"Active", fmt.Sprint(r.Active)},
+		{"Completed", fmt.Sprint(r.Completed)},
+		{"Canceled", fmt.Sprint(r.Canceled)},
+		{"Failed", fmt.Sprint(r.Failed)},
+		{"Peak concurrent", fmt.Sprint(r.Peak)},
+	})
+}
+
 func (m *screen) agentsView() string {
 	out := m.section("Agents") + "\n" + m.agentCounts()
 	if m.state.phase != running {
@@ -383,7 +391,7 @@ func (m *screen) detailFooter(controls string) string {
 // exitHint names what Ctrl-C does now. Active work is canceled first; a
 // running role asks for a second press before it exits.
 func (m *screen) exitHint() string {
-	if m.requestBusy() || m.state.operationBusy || m.state.phase == awaitingConsent {
+	if m.state.operationBusy || m.state.phase == awaitingConsent {
 		return "Ctrl-C Cancel"
 	}
 	return "Ctrl-C Exit"
@@ -394,7 +402,7 @@ func (m *screen) panelControls() string {
 }
 
 // Wrap between hints so a key and its action stay together on narrow screens.
-func (m *screen) controlsView(controls string) string {
+func (m *display) controlsView(controls string) string {
 	var lines []string
 	line := ""
 	for _, hint := range strings.Split(controls, " · ") {

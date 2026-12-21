@@ -3,7 +3,6 @@ package terminal
 import (
 	"fmt"
 	"net/netip"
-	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/textarea"
@@ -11,6 +10,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 )
@@ -65,6 +65,8 @@ func (m *screen) View() tea.View {
 			controls = "↑/↓ Select · Enter Choose · " + m.profileShortcut() + " · Esc Back · PgUp/PgDn Details"
 		}
 		body = m.panel(m.modelView(), controls, budget)
+	case m.panelKind == usagePanel:
+		body = m.homeMenu(m.usageView(), "Esc Back · / Commands · "+m.exitHint(), budget)
 	case m.panelKind == apiPanel:
 		body = m.homeMenu(m.apiView(), "Esc Back · / Commands · "+m.exitHint(), budget)
 	case m.panelKind == filesPanel:
@@ -113,7 +115,7 @@ func (m *screen) View() tea.View {
 		body = m.homeMenu(m.modelFilesView(), "Y Prepare · N Back", budget)
 	default:
 		if m.state.role == config.RoleController {
-			body, cursor = m.controllerView(budget)
+			body = m.controllerView(budget)
 		} else {
 			body = m.agentView(budget)
 		}
@@ -125,6 +127,9 @@ func (m *screen) View() tea.View {
 	return m.frame(content, cursor)
 }
 func (m *screen) frame(content string, cursor *tea.Cursor) tea.View {
+	return m.display.render(content, m.windowTitle(), cursor)
+}
+func (m *display) render(content, title string, cursor *tea.Cursor) tea.View {
 	width := m.contentWidth()
 	content = lipgloss.NewStyle().Width(width).MaxWidth(width).Render(content)
 	lines := strings.Split(content, "\n")
@@ -133,7 +138,7 @@ func (m *screen) frame(content string, cursor *tea.Cursor) tea.View {
 	}
 	v := tea.NewView(lipgloss.NewStyle().Padding(1, 2).Render(strings.Join(lines, "\n")))
 	v.AltScreen = true
-	v.WindowTitle = m.windowTitle()
+	v.WindowTitle = title
 	if cursor != nil {
 		cursor.X += 2
 		cursor.Y++
@@ -164,7 +169,7 @@ func (m *screen) windowTitle() string {
 	}
 	return "Mica Mesh"
 }
-func (m *screen) wrap(s string) string {
+func (m *display) wrap(s string) string {
 	return lipgloss.NewStyle().Width(m.contentWidth()).MaxWidth(m.contentWidth()).Render(s)
 }
 func (m *screen) panel(text, footer string, budget int) string {
@@ -369,132 +374,6 @@ func (m *screen) phaseLabel() string {
 	}
 	return "Waiting"
 }
-func (m *screen) hasUnconfirmedCleanup() bool {
-	if m.forgottenCleanup {
-		return true
-	}
-	for _, r := range m.records {
-		if r.cleanup == cleanupUnconfirmed {
-			return true
-		}
-	}
-	return false
-}
-
-// controllerLayout shares the actual history height with keyboard paging.
-// This keeps every retained line reachable when notices or resize reduce it.
-func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea.Cursor, historyRows int) {
-	header = m.agentCounts()
-	if m.roomy() {
-		width := min(76, m.contentWidth())
-		header = spread(header, m.styles.accent.Render("/agents"), width-4)
-		if m.state.apiBaseURL != "" {
-			header += "\n" + spread(m.styles.muted.Render("API     ")+cleanText(m.state.apiBaseURL), m.styles.accent.Render("/api"), width-4)
-		}
-		header = m.styles.border.Width(width).Padding(0, 1).Render(header)
-	}
-	// A short history can show only the tail of a partial answer.
-	if n := len(m.records); !m.roomy() && n > 0 && m.records[n-1].cleanup != cleanupNone {
-		header += "\n" + m.styles.waiting.Render(m.records[n-1].stopReason()+" · PgUp History")
-	} else {
-		header += "\n" + m.styles.muted.Render("Each prompt is a new request.")
-	}
-	if m.hasUnconfirmedCleanup() {
-		header = m.styles.waiting.Render("Cleanup unconfirmed · /help") + "\n" + header
-	}
-	if m.state.statusError {
-		header = m.styles.failure.Render("Status unavailable · /doctor") + "\n" + header
-	}
-	if m.notice != "" {
-		header += "\n" + cleanText(firstLine(m.notice))
-	} else if m.state.notice != "" {
-		header += "\n" + cleanText(firstLine(m.state.notice))
-	}
-	label := "Enter a prompt"
-	ready := m.canSubmit()
-	if !ready {
-		label = "Waiting for an Agent"
-	}
-	if model := m.promptModel(); model != "" && !m.requestBusy() {
-		name := cleanText(modelName(model))
-		ids := m.state.modelIDs()
-		switch {
-		case !ready && m.state.cfg.AgentModels && len(ids) > 0:
-			// Discovery keeps busy models listed. A draft can also outlive
-			// the last Agent serving its model.
-			if slices.Contains(ids, model) {
-				label = name + " · Busy"
-			} else {
-				label = name + " · Unavailable"
-			}
-		case m.roomy() || !m.state.cfg.AgentModels:
-			label += " · " + name
-		case ready:
-			label = name
-		default:
-			label = name + " · Waiting"
-		}
-		if len(ids) > 1 || len(ids) == 1 && ids[0] != model {
-			label += " · Tab Switch model"
-		}
-	}
-	if r := m.state.request; r.cleanup == cleanupChecking {
-		label = m.styles.waiting.Render(m.activity() + " Checking Agent status")
-	} else if m.requestBusy() {
-		label = m.styles.accent.Render(m.activity()) + " " + m.shimmer("Generating")
-		detail := ""
-		if n := len(m.records); n > 0 && m.records[n-1].id == r.id && m.records[n-1].worker != "" {
-			detail += " · Agent " + m.records[n-1].worker
-		}
-		if !r.started.IsZero() {
-			detail += " · " + duration(m.clock().Sub(r.started))
-		}
-		if !r.firstText.IsZero() {
-			detail += " · first text " + duration(r.firstText.Sub(r.started))
-		}
-		label += m.styles.muted.Render(detail + " · Esc to cancel")
-	}
-	newline := "Ctrl-J New line"
-	if m.shiftEnter {
-		newline = "Shift-Enter New line"
-	}
-	footer := "Enter Send · " + newline + " · / Commands · " + m.exitHint()
-	if m.state.request.cleanup == cleanupChecking {
-		footer = "PgUp History · / Commands"
-	} else if m.requestBusy() {
-		footer = "PgUp History · / Commands · Ctrl-C Cancel request"
-	} else if !ready {
-		footer = "/agents · / Commands · " + m.exitHint()
-	}
-	editor := m.prompt
-	if !ready {
-		editor.Placeholder = "Draft a prompt…"
-	} else if len(m.records) == 0 {
-		editor.Placeholder = "Try “Name three colours.”"
-	}
-	input, cursor = m.editorView(label, editor)
-	if m.roomy() {
-		header += "\n"
-		input = "\n" + input
-		if cursor != nil {
-			cursor.Y++
-		}
-	}
-	if !m.canEdit() {
-		cursor = nil
-	}
-	input += "\n" + m.controlsView(footer)
-	header = m.wrap(header)
-	input = m.wrap(input)
-	// Notices can be long. Keep the input and footer visible while the full
-	// actionable diagnostic remains available through F2.
-	if lipgloss.Height(header)+lipgloss.Height(input) > budget {
-		lines := strings.Split(header, "\n")
-		keep := max(0, budget-lipgloss.Height(input))
-		header = strings.Join(lines[:min(len(lines), keep)], "\n")
-	}
-	return header, input, cursor, max(0, budget-lipgloss.Height(header)-lipgloss.Height(input))
-}
 
 // peerCommand uses the running Controller's actual bound port. Only numeric
 // endpoints from the current session may appear in a copyable command.
@@ -553,58 +432,67 @@ func (m *screen) commandExample(command string) string {
 	return m.styles.accent.Render(out.String())
 }
 
-func (m *screen) waitingForAgents() bool {
-	if m.state.role != config.RoleController || m.state.phase != running || m.state.statusError ||
-		m.state.status == nil || !capacityFresh(m.state.statusAt, m.state.now) ||
-		len(m.records) > 0 || m.forgottenCleanup || m.prompt.Value() != "" || m.requestBusy() {
-		return false
+func (m *screen) connectCommand() string {
+	if m.state.apiBaseURL == connect.LocalURL {
+		return "mica-mesh connect"
 	}
-	// The registry retains expired Agents for diagnosis in /agents.
-	for _, w := range m.state.status.Workers {
-		if w.GetState() != meshv1.WorkerState_WORKER_STATE_UNAVAILABLE {
-			return false
-		}
-	}
-	return true
+	return "mica-mesh connect --base-url " + cleanText(m.state.apiBaseURL)
 }
 
-func (m *screen) controllerView(budget int) (string, *tea.Cursor) {
+func (m *screen) controllerView(budget int) string {
 	if m.state.phase == failed {
-		return m.homeMenu(m.styles.failure.Render(cleanText(m.state.notice)), "F5 Retry · F2 Doctor · F3 Roles · Ctrl-C Exit", budget), nil
+		return m.homeMenu(m.styles.failure.Render(cleanText(m.state.notice)), "F5 Retry · F2 Doctor · F3 Roles · Ctrl-C Exit", budget)
 	}
 	if m.state.phase != running {
-		return m.homeMenu(m.activity()+" "+m.phaseLabel()+"…", m.exitHint(), budget), nil
+		return m.homeMenu(m.activity()+" "+m.phaseLabel()+"…", m.exitHint(), budget)
 	}
-	if m.waitingForAgents() {
-		body := m.styles.waiting.Render("● Waiting for Agents")
-		gap := "\n"
-		if m.roomy() {
-			gap = "\n\n"
+
+	var rows []string
+	if m.state.statusError {
+		rows = append(rows, m.styles.failure.Render("Status unavailable · /doctor"))
+	} else if m.state.status == nil || !capacityFresh(m.state.statusAt, m.state.now) {
+		rows = append(rows, m.styles.waiting.Render("Waiting for current Agent status"))
+	} else {
+		for _, w := range m.state.status.Workers {
+			// Expired Agents remain available for diagnosis in /agents.
+			if w == nil || w.State == meshv1.WorkerState_WORKER_STATE_UNAVAILABLE {
+				continue
+			}
+			label, _ := m.workerStatus(w)
+			rows = append(rows, m.styles.accent.Render(agentName(w.WorkerId))+"  "+m.statusLabel(label)+"  "+cleanText(modelName(w.GetModel().GetId())))
 		}
-		if m.state.discoveryProblem != "" {
-			body += gap + m.styles.failure.Render(cleanText(m.state.discoveryProblem))
+		if len(rows) == 0 {
+			rows = append(rows, m.styles.waiting.Render("● Waiting for Agents"))
+		} else {
+			rows = append([]string{m.agentCounts()}, rows...)
 		}
-		if m.state.notice != "" {
-			body += gap + cleanText(m.state.notice)
-		}
-		if m.notice != "" {
-			body = m.styles.waiting.Render(cleanText(m.notice)) + gap + body
-		}
-		return m.homeMenu(body, "/agents · /api · / Commands · "+m.exitHint(), budget), nil
 	}
-	header, input, cursor, room := m.controllerLayout(budget)
-	prefix := header
-	if room > 0 {
-		rows := m.transcriptRows(room, room+m.scroll)
-		end := len(rows) - min(m.scroll, max(0, len(rows)-1))
-		start := max(0, end-room)
-		// Anchor the newest output to the prompt box, as in a terminal session.
-		prefix += "\n" + lipgloss.NewStyle().Height(room).AlignVertical(lipgloss.Bottom).Render(strings.Join(rows[start:end], "\n"))
+	if m.state.discoveryProblem != "" {
+		rows = append(rows, m.styles.failure.Render(cleanText(m.state.discoveryProblem)))
 	}
-	if cursor != nil {
-		cursor.Y += lipgloss.Height(prefix)
+	if m.state.notice != "" {
+		rows = append(rows, cleanText(m.state.notice))
 	}
-	return prefix + "\n" + input, cursor
+	if m.notice != "" {
+		rows = append([]string{m.styles.waiting.Render(cleanText(m.notice))}, rows...)
+	}
+	r := m.state.counts
+	if r.Active != 0 || r.Completed+r.Canceled+r.Failed != 0 {
+		summary := fmt.Sprintf("Requests  %d active · %d completed", r.Active, r.Completed)
+		if r.Canceled > 0 {
+			summary += fmt.Sprintf(" · %d canceled", r.Canceled)
+		}
+		if r.Failed > 0 {
+			summary += fmt.Sprintf(" · %d failed", r.Failed)
+		}
+		rows = append(rows, summary)
+	}
+	if m.state.apiBaseURL != "" && m.roomy() {
+		rows = append(rows, "",
+			m.styles.muted.Render("API   ")+cleanText(m.state.apiBaseURL)+"  "+m.styles.accent.Render("/api"),
+			m.styles.muted.Render("Test  ")+m.styles.accent.Render(m.connectCommand()))
+	}
+	return m.homeMenu(strings.Join(rows, "\n"), "A Agents · U Usage · L Logs · / Commands · "+m.exitHint(), budget)
 }
 
 // Diagnosis uses the normal status feed; checking files must not freeze health
@@ -1036,6 +924,17 @@ func (m *screen) agentChip() string {
 
 // diagnosisView marks each /doctor check line and indents its detail and
 // action under it. Other text passes through unchanged.
+func wrapRows(text string, width int) []string {
+	if text == "" {
+		return []string{""}
+	}
+	rows := strings.Split(lipgloss.NewStyle().Width(max(1, width)).Render(text), "\n")
+	for i := range rows {
+		rows[i] = strings.TrimRight(rows[i], " ")
+	}
+	return rows
+}
+
 func (m *screen) diagnosisView(text string) string {
 	marks := []struct {
 		suffix, mark string
@@ -1179,30 +1078,6 @@ func (m *screen) detailGroup(title string, fields [][2]string) string {
 		lines = append(lines, m.styles.muted.Render(fmt.Sprintf("%-*s  ", labelWidth, field[0]))+value)
 	}
 	return strings.Join(lines, "\n")
-}
-
-// completion summarizes a finished answer. "stop" is the normal finish, so only
-// a token-limit finish is named. Speed counts tokens after the first text.
-func completion(r record) string {
-	out := "Complete"
-	if r.first > 0 {
-		out += " · First text " + duration(r.first)
-	}
-	out += " · Total " + duration(r.total)
-	if r.outputTokens > 0 {
-		unit := "tokens"
-		if r.outputTokens == 1 {
-			unit = "token"
-		}
-		out += fmt.Sprintf(" · %d %s", r.outputTokens, unit)
-		if generation := r.total - r.first; r.first > 0 && r.outputTokens > 1 && generation > 0 {
-			out += fmt.Sprintf(" · %.0f tok/s", float64(r.outputTokens-1)/generation.Seconds())
-		}
-	}
-	if r.finish == "length" {
-		out += " · Stopped at the token limit"
-	}
-	return out
 }
 
 func firstLine(s string) string {

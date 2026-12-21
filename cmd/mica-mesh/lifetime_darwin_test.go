@@ -316,12 +316,12 @@ func manualTerminalRuntime(t *testing.T) *terminalRuntime {
 				t.Error(err)
 				return
 			}
-			if len(body.Messages) != 2 {
+			if len(body.Messages) != 1 && len(body.Messages) != 2 {
 				t.Errorf("message count=%d", len(body.Messages))
 				return
 			}
 			select {
-			case f.prompts <- body.Messages[1].Content:
+			case f.prompts <- body.Messages[len(body.Messages)-1].Content:
 			default:
 				t.Error("unbounded or replayed prompts")
 			}

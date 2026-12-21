@@ -32,10 +32,9 @@ func TestAgentNamesKeepIdentityAcrossViewsAndReconnects(t *testing.T) {
 		t.Fatal("Agent and Controller disagree about the display name")
 	}
 	m = readyScreen()
-	m.state.request = requestView{id: "request", workerID: a.WorkerId, hostname: "same-mac", joined: true}
-	m.consume()
-	if len(m.records) != 1 || m.records[0].worker != first {
-		t.Fatal("inference result did not use its Agent name")
+	m.state.status.Workers = []*meshv1.WorkerInfo{a, b}
+	if !strings.Contains(ansi.Strip(m.View().Content), first) {
+		t.Fatal("dashboard did not use the Agent name")
 	}
 }
 

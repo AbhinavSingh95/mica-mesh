@@ -14,18 +14,14 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
-	"github.com/AbhinavSingh95/mica-mesh/internal/client"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/doctor"
 	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
-	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
 	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
-	"github.com/google/uuid"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // Options carries the parsed role and connection policy. A zero Role opens the
@@ -102,47 +98,6 @@ func Run(ctx context.Context, o Options, c *Console) error {
 	})
 }
 
-// textQueue charges accepted bytes until the model consumes them.
-type textQueue struct {
-	mu    sync.Mutex
-	data  [32 * 1024]byte
-	n     int
-	space chan struct{}
-	wake  chan struct{}
-}
-
-func newTextQueue(wake chan struct{}) *textQueue {
-	return &textQueue{space: make(chan struct{}, 1), wake: wake}
-}
-func (q *textQueue) put(ctx context.Context, text string) error {
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		q.mu.Lock()
-		if len(text) <= len(q.data)-q.n {
-			q.n += copy(q.data[q.n:], text)
-			q.mu.Unlock()
-			notifyModel(q.wake)
-			return nil
-		}
-		q.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-q.space:
-		}
-	}
-}
-func (q *textQueue) drain() string {
-	q.mu.Lock()
-	text := string(q.data[:q.n])
-	q.n = 0
-	q.mu.Unlock()
-	notifyModel(q.space)
-	return text
-}
-
 type sessionMailbox struct {
 	mu    sync.Mutex
 	state sessionSnapshot
@@ -193,6 +148,7 @@ type operationResult struct {
 	err          error
 }
 type pollResult struct {
+	counts  controller.RequestCounts
 	started time.Time
 	status  *meshv1.GetClusterStatusResponse
 	agent   app.AgentStatus
@@ -206,32 +162,22 @@ type observations struct {
 	generation uint64
 	wake       chan struct{}
 }
-type requestOwner struct {
-	mu     sync.Mutex
-	view   requestView
-	cancel context.CancelFunc
-	done   chan error
-}
-
-func (r *requestOwner) snapshot() requestView { r.mu.Lock(); defer r.mu.Unlock(); return r.view }
-
 type session struct {
-	initial         Options // Restore invocation settings when the operator changes roles.
-	options         Options
-	state           sessionSnapshot
-	effects         sessionEffects
-	controls        controls
-	mailbox         *sessionMailbox
-	roleCtx         context.Context
-	cancelRole      context.CancelFunc
-	operation       chan operationResult
-	process         *roleHandle
-	processDone     chan error
-	client          *controllerConnection
-	poll            chan pollResult
-	lastPoll        time.Time
-	request         *requestOwner
-	requestWake     chan struct{}
+	initial     Options // Restore invocation settings when the operator changes roles.
+	options     Options
+	state       sessionSnapshot
+	effects     sessionEffects
+	controls    controls
+	mailbox     *sessionMailbox
+	roleCtx     context.Context
+	cancelRole  context.CancelFunc
+	operation   chan operationResult
+	process     *roleHandle
+	processDone chan error
+	client      *controllerConnection
+	poll        chan pollResult
+	lastPoll    time.Time
+
 	observations    observations
 	choiceMu        sync.Mutex
 	choice          string
@@ -240,14 +186,11 @@ type session struct {
 }
 
 func newSession(o Options, e sessionEffects, c controls, m *sessionMailbox) *session {
-	return &session{initial: o, options: o, state: o.initialState(e.now()), effects: e, controls: c, mailbox: m, requestWake: make(chan struct{}, 1), observations: observations{wake: make(chan struct{}, 1)}}
+	return &session{initial: o, options: o, state: o.initialState(e.now()), effects: e, controls: c, mailbox: m, observations: observations{wake: make(chan struct{}, 1)}}
 }
 func (s *session) publish() {
 	s.state.operationBusy = s.operation != nil
 	s.state.now = s.effects.now()
-	if s.request != nil {
-		s.state.request = s.request.snapshot()
-	}
 	s.mailbox.publish(s.state)
 }
 func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error) {
@@ -258,41 +201,12 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 		s.publish()
 	}
 	for {
-		var requestDone <-chan error
-		if s.request != nil && !s.request.snapshot().joined {
-			requestDone = s.request.done
-		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-s.controls.exit:
 			return nil
-		case <-s.controls.cancelRequest:
-			// Enter and Ctrl-C can arrive before the coordinator sees either. Process
-			// the accepted submission first; this request control can never exit a role.
-			select {
-			case a := <-s.controls.actions:
-				if err := s.handle(ctx, a); err != nil {
-					return err
-				}
-			default:
-			}
-			if s.request != nil && !s.request.snapshot().joined {
-				s.cancelRequest()
-			} else {
-				s.state.notice = "The request has ended. Cleanup status remains shown."
-				s.publish()
-			}
 		case <-s.controls.interrupt:
-			if s.request != nil && !s.request.snapshot().joined {
-				s.cancelRequest()
-				break
-			}
-			if s.request != nil && s.request.snapshot().cleanup == cleanupChecking {
-				s.state.notice = cleanupInProgress
-				s.publish()
-				break
-			}
 			if s.state.role == config.RoleWorker && (s.operation != nil || s.state.phase == awaitingConsent || s.state.phase == choosingNetwork) {
 				if err := s.cancelAgent(ctx); err != nil {
 					return err
@@ -323,31 +237,6 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 		case p := <-s.poll:
 			s.poll = nil
 			s.applyPoll(p)
-		case err := <-requestDone:
-			r := s.request
-			r.mu.Lock()
-			r.view.joined = true
-			r.view.ended = s.effects.now()
-			if err != nil && r.view.canceled.IsZero() {
-				code := status.Code(err)
-				r.view.timedOut = errors.Is(err, context.DeadlineExceeded) || code == codes.DeadlineExceeded
-				if r.view.timedOut || errors.Is(err, context.Canceled) || code == codes.Canceled {
-					r.view.canceled = r.view.ended
-					deadline := r.view.started.Add(s.options.Config.Timeout)
-					if r.view.timedOut && deadline.Before(r.view.canceled) {
-						r.view.canceled = deadline
-					}
-					r.view.cleanup = cleanupChecking
-				} else {
-					r.view.failure = err.Error()
-				}
-			}
-			r.mu.Unlock()
-			r.cancel()
-			s.observeCleanup()
-			s.publish()
-		case <-s.requestWake:
-			s.publish()
 		case <-s.observations.wake:
 			s.observations.mu.Lock()
 			if s.observations.generation == s.generation {
@@ -362,7 +251,7 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 			if s.state.profile.Hardware != nil && s.state.now.Sub(s.state.profile.CapturedAt) >= 3*time.Second {
 				s.state.profileNotice = ""
 			}
-			s.observeCleanup()
+
 			if !capacityFresh(s.state.statusAt, s.state.now) {
 				s.state.status = nil
 			}
@@ -1123,8 +1012,6 @@ func (s *session) handle(ctx context.Context, a action) error {
 		s.state.cfg = s.options.Config
 		s.state.notice = "Runtime port updated. Use /start when ready."
 		s.publish()
-	case submit:
-		s.submit(a.value, a.model)
 	case diagnose:
 		if s.operation != nil {
 			s.state.diagnosis = "A check is in progress. Wait, then use /doctor again."
@@ -1207,9 +1094,6 @@ func (s *session) stopRole() error {
 	if s.cancelRole != nil {
 		s.cancelRole()
 	}
-	if s.request != nil {
-		s.request.cancel()
-	}
 	var result error
 	var startupProcess *roleHandle
 	// Startup may return a handle after cancellation. Adopt and close it before join.
@@ -1234,9 +1118,6 @@ func (s *session) stopRole() error {
 		<-s.poll
 		s.poll = nil
 	}
-	if s.request != nil && !s.request.snapshot().joined {
-		<-s.request.done
-	}
 	if s.processDone != nil {
 		result = errors.Join(result, <-s.processDone)
 		s.processDone = nil
@@ -1246,9 +1127,9 @@ func (s *session) stopRole() error {
 	}
 	s.process = nil
 	s.client = nil
-	s.request = nil
+
 	s.cancelRole = nil
-	s.state.request = requestView{}
+	s.state.counts = controller.RequestCounts{}
 	s.state.status = nil
 	s.lastPoll = time.Time{}
 	return result
@@ -1264,24 +1145,15 @@ func (s *session) startPoll() {
 	p := s.process
 	c := s.client
 	ctx := s.roleCtx
-	var cleanupUntil time.Time
-	if s.request != nil {
-		r := s.request.snapshot()
-		if r.cleanup == cleanupChecking {
-			cleanupUntil = r.canceled.Add(10 * time.Second)
-		}
-	}
 	go func() {
 		// Timestamp immediately before dispatch, not when this goroutine is scheduled.
 		r := pollResult{started: s.effects.now()}
 		deadline := r.started.Add(2 * time.Second)
-		if !cleanupUntil.IsZero() && cleanupUntil.Before(deadline) {
-			deadline = cleanupUntil
-		}
 		if c != nil {
 			call, cancel := context.WithDeadline(ctx, deadline)
 			r.status, r.err = c.status(call)
 			cancel()
+			r.counts = p.requests()
 		} else {
 			r.agent, _ = p.snapshot()
 		}
@@ -1290,6 +1162,7 @@ func (s *session) startPoll() {
 }
 func (s *session) applyPoll(p pollResult) {
 	s.state.agent = p.agent
+	s.state.counts = p.counts
 	if p.agent.Report != nil {
 		s.state.startupVerified = p.agent.Report.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_READY
 	}
@@ -1300,110 +1173,5 @@ func (s *session) applyPoll(p pollResult) {
 	if p.err != nil {
 		s.state.status = nil
 	}
-	if s.request != nil {
-		r := s.request.snapshot()
-		if r.cleanup == cleanupChecking && p.err == nil && p.status != nil && s.effects.now().Before(r.canceled.Add(10*time.Second)) && !p.started.After(r.canceled.Add(10*time.Second)) {
-			for _, w := range p.status.Workers {
-				if confirmsCleanup(w, r.workerID, r.canceled, p.started) {
-					s.request.mu.Lock()
-					s.request.view.cleanup = cleanupConfirmed
-					s.request.mu.Unlock()
-					break
-				}
-			}
-		}
-	}
-	s.observeCleanup()
 	s.publish()
-}
-func (s *session) observeCleanup() {
-	if s.request == nil {
-		return
-	}
-	s.request.mu.Lock()
-	defer s.request.mu.Unlock()
-	r := &s.request.view
-	if r.cleanup != cleanupChecking {
-		return
-	}
-	// Once the stream ends without Started, no Agent can prove cleanup.
-	// Refresh capacity before offering another prompt.
-	unknownAgent := r.joined && r.workerID == "" && s.state.statusAt.After(r.ended)
-	if unknownAgent || !s.effects.now().Before(r.canceled.Add(10*time.Second)) {
-		r.cleanup = cleanupUnconfirmed
-	}
-}
-func (s *session) cancelRequest() {
-	r := s.request
-	r.mu.Lock()
-	if r.view.canceled.IsZero() {
-		r.view.canceled = s.effects.now()
-		r.view.cleanup = cleanupChecking
-	}
-	r.mu.Unlock()
-	r.cancel()
-	s.publish()
-}
-func (s *session) submit(prompt, model string) {
-	s.state.submissions++
-	s.state.notice = ""
-	now := s.effects.now()
-	if s.state.phase != running || s.client == nil || s.state.statusError || !capacityFresh(s.state.statusAt, now) {
-		s.publish()
-		return
-	}
-	if s.request != nil {
-		r := s.request.snapshot()
-		if !r.joined || r.cleanup == cleanupChecking {
-			s.publish()
-			return
-		}
-	}
-	// Use the model shown when Enter was pressed, even if membership changed.
-	cfg := s.options.Config
-	if !cfg.AgentModels {
-		model = cfg.Model
-	}
-	if !s.state.readyFor(model) {
-		s.publish()
-		return
-	}
-	req := client.PromptRequest(uuid.NewString(), model, prompt, cfg.MaxOutputTokens)
-	if _, err := protocol.ValidateRequest(req, model); err != nil {
-		s.state.notice = err.Error()
-		s.publish()
-		return
-	}
-	ctx, cancel := context.WithTimeout(s.roleCtx, cfg.Timeout)
-	r := &requestOwner{view: requestView{id: req.RequestId, prompt: prompt, started: now, text: newTextQueue(s.mailbox.wake)}, cancel: cancel, done: make(chan error, 1)}
-	s.request = r
-	s.publish()
-	c := s.client
-	go func() {
-		err := c.generate(ctx, req, func(event *meshv1.InferenceEvent) error {
-			switch v := event.Payload.(type) {
-			case *meshv1.InferenceEvent_Started:
-				r.mu.Lock()
-				r.view.workerID = v.Started.WorkerId
-				r.view.hostname = v.Started.WorkerHostname
-				r.mu.Unlock()
-				notifyModel(s.requestWake)
-			case *meshv1.InferenceEvent_TextDelta:
-				r.mu.Lock()
-				if r.view.firstText.IsZero() {
-					r.view.firstText = s.effects.now()
-				}
-				r.mu.Unlock()
-				if err := r.view.text.put(ctx, v.TextDelta.Text); err != nil {
-					return err
-				}
-			case *meshv1.InferenceEvent_Completed:
-				r.mu.Lock()
-				r.view.finish, r.view.outputTokens = v.Completed.FinishReason, v.Completed.GetOutputTokens()
-				r.mu.Unlock()
-			}
-			return nil
-		})
-		r.done <- err
-	}()
 }
