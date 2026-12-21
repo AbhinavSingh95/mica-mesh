@@ -683,6 +683,25 @@ func TestRequestDeadlineObservesCleanup(t *testing.T) {
 	if s.request.cleanup != cleanupChecking {
 		t.Fatal("deadline did not retain cleanup uncertainty")
 	}
+	m := readyScreen()
+	m.state = s
+	m.consume()
+	if text := m.View().Content; !strings.Contains(text, "Timed out") || strings.Contains(text, "Cancel request") {
+		t.Errorf("deadline still offers cancellation or hides the timeout:\n%s", text)
+	}
+	m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m.activateCommand("cancel")
+	if len(m.controls.cancelRequest) != 0 || len(m.controls.interrupt) != 0 {
+		t.Error("Ctrl-C or /cancel tried to cancel a finished request or stop the Controller")
+	}
+	s.request.cleanup = cleanupUnconfirmed
+	m.mailbox = newMailbox()
+	m.mailbox.publish(s)
+	m.Update(observationMsg{})
+	text := m.View().Content
+	if !strings.Contains(text, "Timed out") || !strings.Contains(text, "cleanup unconfirmed") || strings.Contains(text, "Canceled") || strings.Contains(text, "Cleanup is in progress") {
+		t.Errorf("lost the timeout or kept stale cleanup advice:\n%s", text)
+	}
 }
 
 func TestRecoveredStatusClearsUnavailableNotice(t *testing.T) {
@@ -925,5 +944,9 @@ func TestEmptyControllerKeepsUnconfirmedCleanupAfterClear(t *testing.T) {
 	m.activateCommand("clear")
 	if len(m.records) != 0 || !strings.Contains(m.View().Content, "Cleanup unconfirmed") {
 		t.Fatal("empty Controller lost the cleanup warning after /clear")
+	}
+	m.activateCommand("help")
+	if text := m.View().Content; !strings.Contains(text, "Cleanup unconfirmed") || !strings.Contains(text, "/agents") {
+		t.Errorf("help does not explain the warning and next step:\n%s", text)
 	}
 }

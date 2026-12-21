@@ -181,7 +181,7 @@ func testTwoWorkerCancellation(t *testing.T, beforeStarted bool) {
 	}
 	m.state = second
 	m.consume()
-	if m.cleanupNotice() == "" {
+	if !m.hasUnconfirmedCleanup() {
 		t.Fatal("later successful request erased prior cleanup uncertainty")
 	}
 	a.cleanupOnce.Do(func() { close(a.cleanup) })

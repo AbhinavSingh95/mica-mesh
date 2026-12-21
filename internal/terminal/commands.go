@@ -103,6 +103,8 @@ func (m *screen) commands() []menuCommand {
 				}
 			} else if !m.requestBusy() {
 				c.unavailable = "There is no active request."
+			} else if m.state.request.cleanup == cleanupChecking {
+				c.unavailable = cleanupInProgress
 			}
 		case "retry":
 			r := m.state.agent.Report
@@ -191,7 +193,7 @@ func (m *screen) activateCommand(name string) {
 		m.openPanel(diagnosisPanel)
 		m.send(action{kind: diagnose})
 	case "clear":
-		if m.cleanupNotice() != "" {
+		if m.hasUnconfirmedCleanup() {
 			m.forgottenCleanup = true
 		}
 		m.records = nil

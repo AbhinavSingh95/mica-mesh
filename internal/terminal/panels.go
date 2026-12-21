@@ -70,6 +70,9 @@ func (m *screen) helpView() string {
 	if m.state.role == config.RoleController && m.state.step != noGuide {
 		text = m.section("Controller access") + "\n\nEnter starts local access. For a trusted LAN, select an address and press L.\n" +
 			"Agents provide the models. Use /agents to connect one.\n"
+	} else if m.state.role == config.RoleController && m.hasUnconfirmedCleanup() {
+		text = m.styles.waiting.Render("Cleanup unconfirmed") + "\nThe Agent may still be busy.\n" +
+			"Check /agents for a ready Agent.\nSend a new prompt when ready.\nMica Mesh never resends a prompt.\n\n" + text
 	}
 	if m.state.role == config.RoleWorker {
 		text = m.section("Help") + "\n\nAgent opens stopped. Type / to find a command.\n"

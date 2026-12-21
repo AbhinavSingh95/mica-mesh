@@ -369,16 +369,16 @@ func (m *screen) phaseLabel() string {
 	}
 	return "Waiting"
 }
-func (m *screen) cleanupNotice() string {
+func (m *screen) hasUnconfirmedCleanup() bool {
 	if m.forgottenCleanup {
-		return "Cleanup unconfirmed for an earlier request."
+		return true
 	}
 	for _, r := range m.records {
 		if r.cleanup == cleanupUnconfirmed {
-			return "Cleanup unconfirmed for an earlier request."
+			return true
 		}
 	}
-	return ""
+	return false
 }
 
 // controllerLayout shares the actual history height with keyboard paging.
@@ -393,8 +393,13 @@ func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea
 		}
 		header = m.styles.border.Width(width).Padding(0, 1).Render(header)
 	}
-	header += "\n" + m.styles.muted.Render("Each prompt is a new request.")
-	if notice := m.cleanupNotice(); notice != "" {
+	// A short history can show only the tail of a partial answer.
+	if n := len(m.records); !m.roomy() && n > 0 && m.records[n-1].cleanup != cleanupNone {
+		header += "\n" + m.styles.waiting.Render(m.records[n-1].stopReason()+" · PgUp History")
+	} else {
+		header += "\n" + m.styles.muted.Render("Each prompt is a new request.")
+	}
+	if m.hasUnconfirmedCleanup() {
 		header = m.styles.waiting.Render("Cleanup unconfirmed · /help") + "\n" + header
 	}
 	if m.state.statusError {
@@ -433,7 +438,9 @@ func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea
 			label += " · Tab Switch model"
 		}
 	}
-	if r := m.state.request; m.requestBusy() {
+	if r := m.state.request; r.cleanup == cleanupChecking {
+		label = m.styles.waiting.Render(m.activity() + " Checking Agent status")
+	} else if m.requestBusy() {
 		label = m.styles.accent.Render(m.activity()) + " " + m.shimmer("Generating")
 		detail := ""
 		if n := len(m.records); n > 0 && m.records[n-1].id == r.id && m.records[n-1].worker != "" {
@@ -446,16 +453,15 @@ func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea
 			detail += " · first text " + duration(r.firstText.Sub(r.started))
 		}
 		label += m.styles.muted.Render(detail + " · Esc to cancel")
-		if r.cleanup == cleanupChecking {
-			label = m.styles.waiting.Render(m.activity() + " Stopping · checking Agent cleanup")
-		}
 	}
 	newline := "Ctrl-J New line"
 	if m.shiftEnter {
 		newline = "Shift-Enter New line"
 	}
 	footer := "Enter Send · " + newline + " · / Commands · " + m.exitHint()
-	if m.requestBusy() {
+	if m.state.request.cleanup == cleanupChecking {
+		footer = "PgUp History · / Commands"
+	} else if m.requestBusy() {
 		footer = "PgUp History · / Commands · Ctrl-C Cancel request"
 	} else if !ready {
 		footer = "/agents · / Commands · " + m.exitHint()

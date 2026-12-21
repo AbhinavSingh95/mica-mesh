@@ -289,7 +289,7 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 				break
 			}
 			if s.request != nil && s.request.snapshot().cleanup == cleanupChecking {
-				s.state.notice = "Cleanup is in progress. Wait for the result."
+				s.state.notice = cleanupInProgress
 				s.publish()
 				break
 			}
@@ -329,15 +329,17 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 			r.view.joined = true
 			r.view.ended = s.effects.now()
 			if err != nil && r.view.canceled.IsZero() {
-				r.view.failure = err.Error()
 				code := status.Code(err)
-				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || code == codes.Canceled || code == codes.DeadlineExceeded {
-					r.view.canceled = s.effects.now()
+				r.view.timedOut = errors.Is(err, context.DeadlineExceeded) || code == codes.DeadlineExceeded
+				if r.view.timedOut || errors.Is(err, context.Canceled) || code == codes.Canceled {
+					r.view.canceled = r.view.ended
 					deadline := r.view.started.Add(s.options.Config.Timeout)
-					if (errors.Is(err, context.DeadlineExceeded) || code == codes.DeadlineExceeded) && deadline.Before(r.view.canceled) {
+					if r.view.timedOut && deadline.Before(r.view.canceled) {
 						r.view.canceled = deadline
 					}
 					r.view.cleanup = cleanupChecking
+				} else {
+					r.view.failure = err.Error()
 				}
 			}
 			r.mu.Unlock()

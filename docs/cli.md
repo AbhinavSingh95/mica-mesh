@@ -386,6 +386,10 @@ The menu shows why a command is unavailable. Use `/stop` before `/setup`, `/star
 | Role picker, or stopped Agent | Exits |
 | Request cleanup is in progress | Shows that cleanup is in progress. It does not skip cleanup. |
 
+After a cancellation or timeout, the Controller keeps the partial answer. It checks the serving Agent for up to 10 seconds. If the request ended before the Agent identified itself, the Controller refreshes Agent status once.
+
+**Cleanup unconfirmed** means the Agent may still be busy. Check `/agents`. When an Agent is ready for your model, press **Enter** to send a new prompt. The Controller never resends the previous prompt.
+
 Some keyboards need **Fn** for the function keys.
 
 In `/api`, copy shortcuts use the terminal clipboard (OSC 52). If the terminal blocks the request, select and copy the value manually. The Controller shows its [model list](api.md#get-v1models). A remote Agent shows its own selection, even before it starts. The token count beside each ID covers the input and reserved output together.

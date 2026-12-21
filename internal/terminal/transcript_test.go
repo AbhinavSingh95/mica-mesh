@@ -70,6 +70,7 @@ func TestOutcomeNamesTheAgentAfterTheResult(t *testing.T) {
 		{record{done: true, failure: "no Agent is ready"}, "✗ Failed: no Agent is ready · Send a new prompt to retry."},
 		{record{done: true, worker: "Wren-2", cleanup: cleanupConfirmed}, "⊘ Canceled · Agent Wren-2 · cleanup confirmed"},
 		{record{done: true, worker: "Wren-2", cleanup: cleanupUnconfirmed}, "! Canceled · Agent Wren-2 · cleanup unconfirmed"},
+		{record{done: true, worker: "Wren-2", timedOut: true, cleanup: cleanupConfirmed}, "⊘ Timed out · Agent Wren-2 · cleanup confirmed · Try a shorter prompt."},
 	} {
 		if got := strings.TrimSpace(ansi.Strip(strings.Join(m.outcomeRows(tc.r, false), "\n"))); got != tc.want {
 			t.Errorf("outcome = %q, want %q", got, tc.want)
@@ -77,6 +78,23 @@ func TestOutcomeNamesTheAgentAfterTheResult(t *testing.T) {
 	}
 	if rows := m.outcomeRows(record{worker: "Atlas-1"}, true); rows != nil {
 		t.Errorf("a live answer has an outcome row: %q", rows)
+	}
+}
+
+func TestCompactTimeoutKeepsTheReasonAndPartialAnswer(t *testing.T) {
+	m := readyScreen()
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	m.records = []record{{id: "r", worker: "Atlas-1", response: "first line\nlast line", done: true, timedOut: true, cleanup: cleanupUnconfirmed}}
+	text := ansi.Strip(m.View().Content)
+	if !strings.Contains(text, "Timed out") || !strings.Contains(text, "Cleanup unconfirmed") {
+		t.Errorf("compact view hides the interruption:\n%s", text)
+	}
+	for range 5 {
+		m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+		text += "\n" + ansi.Strip(m.View().Content)
+	}
+	if !strings.Contains(text, "first line") || !strings.Contains(text, "last line") {
+		t.Errorf("could not read the partial answer:\n%s", text)
 	}
 }
 
