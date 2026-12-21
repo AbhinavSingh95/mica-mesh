@@ -58,6 +58,8 @@ At **Controller access**, press **Enter** on **This device only** to start. For 
 
 Agents choose the models to serve. The Controller lists each verified model once. If you need a specific model, set `--model ID` or configure `model` and its descriptor. This restricts the local or LAN Controller to that model. Controller options such as `--http-listen` skip the access choice and go to LAN confirmation unless you specify `--local`.
 
+The Controller keeps your draft on the selected model. If it shows **Busy** or **Unavailable**, another ready Agent may serve a different model. Wait for your model or press **Tab** to switch. Press **Enter** to send the draft.
+
 On the Agent, setup skips the model choice if your configuration supplies a model file. Giving Agent options on the command line opens the stopped workspace directly.
 
 At **Review setup**, a remote Agent can ask for an invitation. Once you choose the connection and have access, the Agent checks the local setup record. It stays stopped.
@@ -171,10 +173,10 @@ mica-mesh status [--controller-address HOST:PORT] [--config PATH]
 
 ```text
 controller_id=ID
-worker_id="ID" hostname="HOST" architecture="ARCH" cpu="CPU" cpu_cores=N ram_bytes=N gpu="GPU" dedicated_gpu_memory_bytes=N unified_memory=BOOL endpoint="IP:PORT" state=STATE runtime_state=STATE active=BOOL active_request_id="ID" reserved_request_id="ID" capacity=1 model_id="ID" runtime_version="VERSION" heartbeat_age_ms=N error="TEXT"
+worker_id="ID" hostname="HOST" architecture="ARCH" cpu="CPU" cpu_cores=N ram_bytes=N gpu="GPU" dedicated_gpu_memory_bytes=N unified_memory=BOOL endpoint="ENDPOINT" state=STATE runtime_state=STATE active=BOOL active_request_id="ID" reserved_request_id="ID" capacity=1 model_id="ID" context_tokens=N runtime_version="VERSION" heartbeat_age_ms=N pause_reason="TEXT" error="TEXT"
 ```
 
-`state` is one of `WORKER_STATE_STARTING`, `WORKER_STATE_READY`, `WORKER_STATE_BUSY`, `WORKER_STATE_UNHEALTHY` or `WORKER_STATE_UNAVAILABLE`. Unknown hardware values show as `unknown`.
+`state` is one of `WORKER_STATE_STARTING`, `WORKER_STATE_READY`, `WORKER_STATE_BUSY`, `WORKER_STATE_PAUSED`, `WORKER_STATE_UNHEALTHY` or `WORKER_STATE_UNAVAILABLE`. Unknown hardware values show as `unknown`.
 
 ### run
 
@@ -314,7 +316,7 @@ In guided mode, type `/` to open the command menu. In the Controller, type `/` i
 | `/retry` | Both | Retry the operation that failed (same as **F5**). A setup retry does not start serving. |
 | `/roles` | Both | Stop this role and return to the role picker (same as **F3**) |
 | `/quit` | Both | Stop this role and exit |
-| `/agents` | Controller | Show Agent status, model, endpoint, identity and the command to connect an Agent. |
+| `/agents` | Controller | Show each Agent's status, model, context window, input limit, endpoint and ID. Get the command to connect an Agent. |
 | `/clear` | Controller | Clear completed test output. A cleanup warning stays. |
 | `/cancel` | Controller | Cancel the current request |
 | `/setup` | Agent | Check the model files and prepare them after your approval. The Agent stays stopped. |
@@ -383,6 +385,10 @@ The menu shows why a command is unavailable. Use `/stop` before `/setup`, `/star
 | The Controller runs, or the Agent serves | Shows a warning. Press Ctrl-C again within 3 seconds to exit. |
 | Role picker, or stopped Agent | Exits |
 | Request cleanup is in progress | Shows that cleanup is in progress. It does not skip cleanup. |
+
+After a cancellation or timeout, the Controller keeps the partial answer. It checks the serving Agent for up to 10 seconds. If the request ended before the Agent identified itself, the Controller refreshes Agent status once.
+
+**Cleanup unconfirmed** means the Agent may still be busy. Check `/agents`. When an Agent is ready for your model, press **Enter** to send a new prompt. The Controller never resends the previous prompt.
 
 Some keyboards need **Fn** for the function keys.
 

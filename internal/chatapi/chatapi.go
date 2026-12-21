@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -176,7 +177,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Request-Id", id)
 	in, req, includeUsage, apiErr := decode(w, r, id)
 	if apiErr != nil {
-		writeError(w, apiErr)
+		writeChatError(w, id, apiErr)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), requestLifetime)
@@ -188,8 +189,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var answer strings.Builder
 	var completed *meshv1.Completed
+	started := false
 	err := h.client.Generate(ctx, req, func(e *meshv1.InferenceEvent) error {
 		switch p := e.Payload.(type) {
+		case *meshv1.InferenceEvent_Started:
+			started = true
 		case *meshv1.InferenceEvent_TextDelta:
 			if answer.Len()+len(p.TextDelta.Text) > maxAnswerBytes {
 				return errAnswerTooLarge
@@ -201,8 +205,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		if apiErr := h.classify(ctx, err); apiErr != nil {
-			writeError(w, apiErr)
+		if apiErr := h.classify(ctx, err, started); apiErr != nil {
+			writeChatError(w, id, apiErr)
 		}
 		return
 	}
@@ -295,12 +299,12 @@ func (h *handler) stream(ctx context.Context, w http.ResponseWriter, req *meshv1
 		}
 		return
 	}
-	apiErr := h.classify(ctx, err)
+	apiErr := h.classify(ctx, err, started)
 	if apiErr == nil {
 		return
 	}
 	if !started {
-		writeError(w, apiErr)
+		writeChatError(w, req.RequestId, apiErr)
 		return
 	}
 	// Headers are sent: report the failure in the stream and omit [DONE].
@@ -512,7 +516,7 @@ func chatMessage(fields map[string]json.RawMessage) (*meshv1.ChatMessage, *apiEr
 // classify maps a failed generation to its HTTP error. It returns nil when
 // the client has gone, because no response can reach it. API shutdown also
 // cancels the request, but its client can still be connected.
-func (h *handler) classify(ctx context.Context, err error) *apiError {
+func (h *handler) classify(ctx context.Context, err error, started bool) *apiError {
 	switch {
 	case errors.Is(err, errAnswerTooLarge):
 		return &apiError{http.StatusInternalServerError, "server_error", "response_too_large", "The answer exceeded 64 KiB. Use stream: true."}
@@ -531,7 +535,12 @@ func (h *handler) classify(ctx context.Context, err error) *apiError {
 	case codes.ResourceExhausted:
 		return &apiError{http.StatusTooManyRequests, "rate_limit_error", "mesh_busy", "All eligible Agents are busy. Retry later."}
 	case codes.Unavailable:
-		return &apiError{http.StatusServiceUnavailable, "server_error", "mesh_unavailable", "No ready Agent is available. Start an Agent, then retry."}
+		// A dispatch can lose its Agent before Started, even with another ready.
+		message := "Check that an Agent is ready for this model before sending a new request."
+		if started {
+			message = "The Agent became unavailable. The reply is incomplete. Send a new request when an Agent is ready."
+		}
+		return &apiError{http.StatusServiceUnavailable, "server_error", "mesh_unavailable", message}
 	case codes.DeadlineExceeded:
 		return &apiError{http.StatusGatewayTimeout, "server_error", "timeout", "The request exceeded the 300-second limit."}
 	default:
@@ -578,6 +587,17 @@ func usageOf(c *meshv1.Completed) *usage {
 		return nil
 	}
 	return &usage{*c.InputTokens, *c.OutputTokens, *c.InputTokens + *c.OutputTokens}
+}
+
+// A chat request can fail before an Agent has a request ID to log.
+func writeChatError(w http.ResponseWriter, id string, e *apiError) {
+	reason := e.Message
+	if e.Code == "unsupported_parameter" {
+		// The response names the field, which can contain arbitrary client text.
+		reason = "Check the response for the unsupported field."
+	}
+	slog.Warn("chat request failed", "http_status", e.status, "code", e.Code, "reason", reason, "request_id", id)
+	writeError(w, e)
 }
 
 func writeError(w http.ResponseWriter, e *apiError) {

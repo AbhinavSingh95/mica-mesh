@@ -289,7 +289,7 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 				break
 			}
 			if s.request != nil && s.request.snapshot().cleanup == cleanupChecking {
-				s.state.notice = "Cleanup is in progress. Wait for the result."
+				s.state.notice = cleanupInProgress
 				s.publish()
 				break
 			}
@@ -329,15 +329,17 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 			r.view.joined = true
 			r.view.ended = s.effects.now()
 			if err != nil && r.view.canceled.IsZero() {
-				r.view.failure = err.Error()
 				code := status.Code(err)
-				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || code == codes.Canceled || code == codes.DeadlineExceeded {
-					r.view.canceled = s.effects.now()
+				r.view.timedOut = errors.Is(err, context.DeadlineExceeded) || code == codes.DeadlineExceeded
+				if r.view.timedOut || errors.Is(err, context.Canceled) || code == codes.Canceled {
+					r.view.canceled = r.view.ended
 					deadline := r.view.started.Add(s.options.Config.Timeout)
-					if (errors.Is(err, context.DeadlineExceeded) || code == codes.DeadlineExceeded) && deadline.Before(r.view.canceled) {
+					if r.view.timedOut && deadline.Before(r.view.canceled) {
 						r.view.canceled = deadline
 					}
 					r.view.cleanup = cleanupChecking
+				} else {
+					r.view.failure = err.Error()
 				}
 			}
 			r.mu.Unlock()
@@ -1321,7 +1323,13 @@ func (s *session) observeCleanup() {
 	s.request.mu.Lock()
 	defer s.request.mu.Unlock()
 	r := &s.request.view
-	if r.cleanup == cleanupChecking && !s.effects.now().Before(r.canceled.Add(10*time.Second)) {
+	if r.cleanup != cleanupChecking {
+		return
+	}
+	// Once the stream ends without Started, no Agent can prove cleanup.
+	// Refresh capacity before offering another prompt.
+	unknownAgent := r.joined && r.workerID == "" && s.state.statusAt.After(r.ended)
+	if unknownAgent || !s.effects.now().Before(r.canceled.Add(10*time.Second)) {
 		r.cleanup = cleanupUnconfirmed
 	}
 }
@@ -1338,9 +1346,9 @@ func (s *session) cancelRequest() {
 }
 func (s *session) submit(prompt, model string) {
 	s.state.submissions++
+	s.state.notice = ""
 	now := s.effects.now()
 	if s.state.phase != running || s.client == nil || s.state.statusError || !capacityFresh(s.state.statusAt, now) {
-		s.state.notice = "Wait for fresh Agent status, then send the prompt again."
 		s.publish()
 		return
 	}
@@ -1357,7 +1365,6 @@ func (s *session) submit(prompt, model string) {
 		model = cfg.Model
 	}
 	if !s.state.readyFor(model) {
-		s.state.notice = "No Agent is ready. Wait, then send the prompt again."
 		s.publish()
 		return
 	}
@@ -1370,7 +1377,6 @@ func (s *session) submit(prompt, model string) {
 	ctx, cancel := context.WithTimeout(s.roleCtx, cfg.Timeout)
 	r := &requestOwner{view: requestView{id: req.RequestId, prompt: prompt, started: now, text: newTextQueue(s.mailbox.wake)}, cancel: cancel, done: make(chan error, 1)}
 	s.request = r
-	s.state.notice = ""
 	s.publish()
 	c := s.client
 	go func() {

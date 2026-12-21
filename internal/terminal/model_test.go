@@ -2,7 +2,6 @@ package terminal
 
 import (
 	"context"
-	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -103,8 +102,21 @@ func TestControllerUsesAgentModelsWithoutRetargetingDrafts(t *testing.T) {
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	typeKeys(m, "Hello")
+	large.State = meshv1.WorkerState_WORKER_STATE_BUSY
+	update(small, large)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if text := m.View().Content; !strings.Contains(text, models[1].Name+" · Busy") || !strings.Contains(text, "Wait for this model") {
+		t.Errorf("one Agent is ready, but it serves a different model: %s", text)
+	}
 	update(small)
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if text := m.View().Content; !strings.Contains(text, models[1].Name+" · Unavailable") || !strings.Contains(text, "Tab Switch model") {
+		t.Errorf("lost the draft's model or the way to switch: %s", text)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	if v := m.View(); v.Cursor == nil || !strings.Contains(v.Content, "Unavailable") || !strings.Contains(v.Content, "Tab") {
+		t.Errorf("compact prompt lost its status or shortcut: %s", v.Content)
+	}
 	if len(m.controls.actions) != 0 || m.canSubmit() {
 		t.Fatal("the draft followed a different model")
 	}
@@ -314,49 +326,87 @@ func TestAcceptedEditClearsRejectionNotice(t *testing.T) {
 }
 
 func TestQueuedPromptSurvivesStatusChangeBeforeAdmission(t *testing.T) {
-	for _, accepted := range []bool{false, true} {
-		t.Run(fmt.Sprint(accepted), func(t *testing.T) {
-			now := time.Now()
-			o := Options{Config: config.Default(), Role: config.RoleController}
-			m := newScreen(o)
-			m.mailbox = newMailbox()
-			e := testEffects()
-			e.now = func() time.Time { return now }
-			s := newSession(o, e, m.controls, m.mailbox)
-			s.roleCtx = context.Background()
-			s.client = &controllerConnection{generate: func(context.Context, *meshv1.InferenceRequest, func(*meshv1.InferenceEvent) error) error { return nil }}
-			w := idleWorker()
-			w.Model.Id = o.Config.Model
-			s.state.phase = running
-			s.state.statusAt = now
-			s.state.status = &meshv1.GetClusterStatusResponse{Workers: []*meshv1.WorkerInfo{w}}
-			s.publish()
-			m.Update(observationMsg{})
-			m.prompt.SetValue("keep my draft")
-			m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-			a := <-m.controls.actions
-			// A queued status observation must not unlock editing or double submit.
-			s.publish()
-			m.Update(observationMsg{})
-			m.Update(tea.PasteMsg{Content: "hidden"})
-			if !m.requestBusy() || m.prompt.Value() != "keep my draft" {
-				t.Fatalf("pending draft lost or unlocked: %q busy=%v", m.prompt.Value(), m.requestBusy())
-			}
-			if !accepted {
-				now = now.Add(3 * time.Second)
-			}
-			s.submit(a.value, a.model)
-			m.Update(observationMsg{})
-			if accepted {
-				if m.prompt.Value() != "" || len(m.records) != 1 || m.records[0].prompt != "keep my draft" {
-					t.Fatal("accepted draft did not move into transcript")
-				}
-				<-s.request.done
-				s.request.cancel()
-			} else if m.prompt.Value() != "keep my draft" || m.requestBusy() || len(m.records) != 0 {
-				t.Fatal("rejected draft was lost or became a request")
-			}
-		})
+	const draft = "keep my draft"
+	now := time.Now()
+	o := Options{Config: config.Default(), Role: config.RoleController}
+	o.Config.AgentModels = true
+	m := newScreen(o)
+	m.mailbox = newMailbox()
+	e := testEffects()
+	e.now = func() time.Time { return now }
+	s := newSession(o, e, m.controls, m.mailbox)
+	s.roleCtx = t.Context()
+	s.client = &controllerConnection{generate: func(context.Context, *meshv1.InferenceRequest, func(*meshv1.InferenceEvent) error) error { return nil }}
+	s.state.phase = running
+	w := idleWorker()
+	w.Model.Id = o.Config.Model
+	s.state.statusAt = now
+	s.state.status = &meshv1.GetClusterStatusResponse{Workers: []*meshv1.WorkerInfo{w}}
+	s.publish()
+	m.Update(observationMsg{})
+	m.prompt.SetValue(draft)
+
+	enter := func(model string) {
+		t.Helper()
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		requireAction(t, m, action{kind: submit, value: draft, model: model})
+		// A queued status observation must not unlock editing or double submit.
+		s.publish()
+		m.Update(observationMsg{})
+		m.Update(tea.PasteMsg{Content: "hidden"})
+		if !m.requestBusy() || m.prompt.Value() != draft {
+			t.Fatalf("pending draft lost or unlocked: %q busy=%v", m.prompt.Value(), m.requestBusy())
+		}
+	}
+	checkDraft := func(hint string) {
+		t.Helper()
+		m.Update(observationMsg{})
+		if m.prompt.Value() != draft || m.requestBusy() || len(m.records) != 0 || !strings.Contains(m.notice, hint) {
+			t.Fatalf("expected unsent draft with %q: %s", hint, m.View().Content)
+		}
+	}
+
+	enter(w.Model.Id)
+	now = now.Add(3 * time.Second)
+	s.submit(draft, w.Model.Id)
+	checkDraft("current Agent status")
+	s.state.statusAt = now
+	s.publish()
+	m.Update(observationMsg{})
+	if m.notice != "" || !m.canSubmit() {
+		t.Fatal("status recovery left a stale warning")
+	}
+
+	// Recovery can reach the mailbox before the screen sees the rejection.
+	enter(w.Model.Id)
+	now = now.Add(3 * time.Second)
+	s.submit(draft, w.Model.Id)
+	s.state.statusAt = now
+	s.publish()
+	checkDraft("Press Enter to retry")
+
+	enter(w.Model.Id)
+	other := idleWorker()
+	other.WorkerId, other.Model.Id = "second", config.ReleaseModels()[1].ID
+	s.state.status = &meshv1.GetClusterStatusResponse{Workers: []*meshv1.WorkerInfo{other}}
+	s.submit(draft, w.Model.Id)
+	checkDraft("Wait for this model")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if !m.canSubmit() || m.notice != "" || m.state.notice != "" {
+		t.Fatalf("stale warning after switching models: %s", m.View().Content)
+	}
+
+	enter(other.Model.Id)
+	s.submit(draft, other.Model.Id)
+	m.Update(observationMsg{})
+	if m.prompt.Value() != "" || len(m.records) != 1 || m.records[0].prompt != draft {
+		t.Fatal("accepted draft did not move into transcript")
+	}
+	defer s.request.cancel()
+	select {
+	case <-s.request.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("request did not finish")
 	}
 }
 

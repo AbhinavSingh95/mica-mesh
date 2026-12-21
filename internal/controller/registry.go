@@ -205,8 +205,6 @@ func (r *Registry) Heartbeat(workerID string, report *meshv1.WorkerReport, now t
 			w.probeState = probePending
 		} else if report.Active && w.probeState == probeIdle {
 			w.probeState = probeOccupied
-		} else if !r.agentModels && !report.Active && w.reservation == nil && w.probeState == probeOccupied {
-			w.probeState = probePending
 		}
 	}
 	w.revision = r.advance()
@@ -286,11 +284,7 @@ func (r *Registry) Release(reservation Reservation) bool {
 	}
 	w.reservation = nil
 	w.cancellation = cancellationNone
-	// Keep a verified Agent's model listed as busy through cleanup. Only a
-	// fresh idle probe can return the Agent to scheduling.
-	if w.probeState == probeIdle || (!r.agentModels && w.probeState == probeOccupied && !w.info.Report.Active) {
-		w.probeState = probePending
-	}
+	// Keep verified Agents busy. Reject probes that began before release.
 	w.revision = r.advance()
 	return true
 }

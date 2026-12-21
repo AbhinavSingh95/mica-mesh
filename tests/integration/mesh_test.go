@@ -523,7 +523,7 @@ func TestCancelDuringStreamAndReuse(t *testing.T) {
 		t.Fatalf("cleanup ownership=%v", report)
 	}
 	f.eventually(func() bool { rows := f.rows(c); return len(rows) == 1 && rows[0].ReservedRequestId == nil }, "controller did not release canceled reservation")
-	if code := failed(t, f.infer(c, f.ctx, request())); code != codes.Unavailable && code != codes.ResourceExhausted {
+	if code := failed(t, f.infer(c, f.ctx, request())); code != codes.ResourceExhausted {
 		t.Fatalf("cleanup admission=%v", code)
 	}
 	if rt.attempts() != 1 {

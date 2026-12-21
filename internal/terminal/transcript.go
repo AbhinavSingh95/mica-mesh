@@ -187,6 +187,13 @@ func (m *screen) transcriptRows(room, need int) []string {
 	return rows
 }
 
+func (r record) stopReason() string {
+	if r.timedOut {
+		return "Timed out"
+	}
+	return "Canceled"
+}
+
 // outcomeRows says how a request ended. A live request has none: the status
 // line above the prompt box shows its progress.
 func (m *screen) outcomeRows(r record, live bool) []string {
@@ -196,15 +203,18 @@ func (m *screen) outcomeRows(r record, live bool) []string {
 	mark, markStyle, text, style := "✓", m.styles.ready, completion(r), m.styles.muted
 	switch {
 	case r.cleanup == cleanupChecking:
-		mark, markStyle, text, style = m.activity(), m.styles.waiting, "Stopping · cleanup in progress", m.styles.waiting
+		mark, markStyle, text, style = m.activity(), m.styles.waiting, r.stopReason()+" · cleanup in progress", m.styles.waiting
 	case r.cleanup == cleanupConfirmed:
-		mark, markStyle, text = "⊘", m.styles.muted, "Canceled · cleanup confirmed"
+		mark, markStyle, text = "⊘", m.styles.muted, r.stopReason()+" · cleanup confirmed"
 	case r.cleanup == cleanupUnconfirmed:
-		mark, markStyle, text, style = "!", m.styles.waiting, "Canceled · cleanup unconfirmed", m.styles.waiting
+		mark, markStyle, text, style = "!", m.styles.waiting, r.stopReason()+" · cleanup unconfirmed", m.styles.waiting
 	case !r.done:
 		mark, markStyle, text = m.activity(), m.styles.waiting, "Generating · "+duration(r.total)
 	case r.failure != "":
 		mark, markStyle, text, style = "✗", m.styles.failure, "Failed: "+r.failure+" · Send a new prompt to retry.", m.styles.failure
+	}
+	if r.timedOut && r.done {
+		text += " · Try a shorter prompt."
 	}
 	if r.worker != "" {
 		head, tail, found := strings.Cut(text, " · ")

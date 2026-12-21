@@ -128,7 +128,7 @@ The Agent applies the chat template and counts the tokens before generation. The
 
 For example, a 32,768-token window with 512 output tokens leaves 32,256 tokens for **all** input. Leave room for the template, system instructions and any files your app adds. Increasing a limit in your app cannot enlarge the Agent's window. See [Agent context selection](cli.md#release-models).
 
-When Agents serve the same model with different windows, the Controller uses the message size and requested output to select a compatible window. It can return 429 if the larger Agents are busy, even when a smaller Agent is idle.
+When Agents serve the same model with different windows, the Controller uses the message size and requested output to select a compatible window. It can return 429 if the larger Agents are busy, even when a smaller Agent is idle. Use `/agents` on the Controller to compare each Agent's limits and availability.
 
 If the request does not fit, the API returns 400 with code `invalid_request`. The mesh never truncates input. To fix the request, send fewer or shorter messages, or lower `max_completion_tokens`.
 
@@ -198,7 +198,9 @@ The API sends the finish chunk and `[DONE]` only after the mesh confirms that th
 data: {"error":{"type":"server_error","code":"upstream_error","message":"The Agent stream failed."}}
 ```
 
-If the Controller stops during a stream, the error event has the code `controller_stopping`. A stream can also end with no error event, for example when the connection breaks. **Treat any stream that ends without `[DONE]` as failed.** The text that you received is then incomplete.
+**Treat any stream that ends without `[DONE]` as failed.** The text you received is incomplete. If the serving Agent becomes unavailable, the Controller sends `mesh_unavailable`. If the Controller shuts down, it sends `controller_stopping`. A broken client connection can prevent either error from reaching you.
+
+The mesh never replays the request. If another Agent has the same model ready and enough context, you can send a new request immediately. The new reply starts from the beginning.
 
 ### Usage
 
@@ -206,9 +208,11 @@ If the Controller stops during a stream, the error event has the code `controlle
 
 ### Request ID
 
-The Controller creates a UUID for each `POST /v1/chat/completions` request. It returns the UUID in the `X-Request-Id` header, also with errors. The response `id` is `chatcmpl-` followed by the same UUID.
+The Controller assigns a UUID to each `POST /v1/chat/completions` request that passes the access check. It returns the UUID in the `X-Request-Id` header, including on validation errors. The response `id` is `chatcmpl-` followed by the same UUID.
 
-For each admitted request, the Controller and the Agent each write a `request finished` log line with this value as `request_id`. Give the request ID when you report a problem. The logs do not contain prompts or answers.
+Look for the same `request_id` in the logs. If the Controller returns an HTTP error, its `chat request failed` entry gives the status, error code and reason. For an unsupported field, only the response names the field. If the Controller rejected the request before dispatch, the Agent has no entry for it.
+
+For each admitted request, the Controller and the Agent log `request finished`. Give the request ID when you report a problem. The logs do not contain prompts or answers.
 
 ## Errors
 
@@ -230,7 +234,7 @@ Use `code` to classify an error in your application. The `message` text can chan
 | 405 | `invalid_request_error` | `method_not_allowed` | The method is wrong for the path. | Use `POST` for completions and `GET` for models. |
 | 413 | `invalid_request_error` | `request_too_large` | The body is larger than 256 KiB. | Send less data. |
 | 429 | `rate_limit_error` | `mesh_busy` | All eligible Agents are busy. | Wait, then retry. See [Busy Agents](#busy-agents-and-retries). |
-| 503 | `server_error` | `mesh_unavailable` | No Agent is ready. No Agent is connected, or each Agent is starting, unhealthy, or not reachable. | Start or repair an Agent. Check the Controller `/status` view or `mica-mesh status`. Then retry. |
+| 503 | `server_error` | `mesh_unavailable` | No Agent was ready for the model or the selected Agent became unavailable. | Check `/agents` or `mica-mesh status`. Send a new request when an Agent is ready for the model. |
 | 503 | `server_error` | `controller_stopping` | The Controller stopped while it handled the request. | Retry when the Controller runs again. The first request can already have run. |
 | 504 | `server_error` | `timeout` | The request reached the 300-second limit. | Lower `max_completion_tokens` or shorten the input. A retry is a new request. |
 | 500 | `server_error` | `response_too_large` | A JSON answer was larger than 64 KiB. | Use `stream: true`. |
@@ -240,19 +244,19 @@ After the first streaming chunk, the same error objects arrive as an SSE event, 
 
 ## Busy Agents and retries
 
-Each Agent runs one request at a time. The mesh has no queue. If every healthy Agent is busy, the Controller rejects the request at once with 429. With two Agents, at most two requests run at the same time.
+Each Agent runs one request at a time. The mesh has no queue. If every eligible Agent is busy, the Controller rejects the request at once with 429. With two Agents, at most two requests run at the same time.
 
 The mesh never retries a request. After the Controller sends a request to an Agent, it never sends the same request to another Agent, even if no text arrived. Your application decides what to do.
 
-After a request ends, the Agent stays busy until its runtime confirms that cleanup is complete. This also applies after you cancel a request. The Controller then checks the Agent before it sends new work to it. In local tests, this check took a fraction of a second. A request that arrives during this interval can receive 429 or 503.
+After a request finishes or you cancel it, the Agent stays busy until the Controller confirms it is idle. If you pin a model with one Agent, a new request gets 429 during cleanup. If that Agent goes offline, the Controller returns 503.
 
-We recommend this policy:
+Use the status code to decide when to retry.
 
-- For 429 and 503, wait a short time and retry. Increase the delay after each attempt, and set a maximum number of attempts. The API does not send a `Retry-After` header.
+- For 429, wait a short time and retry. Increase the delay after each attempt, and set a maximum number of attempts. The API does not send a `Retry-After` header.
 - For 400, 404, 405, and 413, do not retry. Correct the request.
-- For 500 and 504, decide if a new request is safe for your application. The first request may have produced output.
+- For 500, 503, and 504, check that an Agent is ready and decide if a new request is safe. The first request may have run even if you received no text.
 
-The official OpenAI SDKs retry 429 and 5xx responses two times by default. Each retry is a new request. A retried 429 is safe, because the mesh rejected the request before inference. A retried 500 or 504 can run inference again. To use the policy above, turn off SDK retries. See [Compatibility status](#compatibility-status).
+The official OpenAI SDKs retry 429 and 5xx responses two times by default. Each retry is a new request. To use the policy above, turn off SDK retries. See [Compatibility status](#compatibility-status).
 
 ## Cancellation and time limits
 

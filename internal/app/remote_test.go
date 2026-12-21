@@ -282,9 +282,11 @@ func TestRemoteSession(t *testing.T) {
 		go func() {
 			r, err := post(ctx, false)
 			if err == nil {
+				body, readErr := io.ReadAll(r.Body)
 				r.Body.Close()
-				if r.StatusCode != 503 {
-					err = fmt.Errorf("link loss status %d", r.StatusCode)
+				if readErr != nil || r.StatusCode != 503 || !bytes.Contains(body, []byte(`"mesh_unavailable"`)) ||
+					!bytes.Contains(body, []byte("new request")) {
+					err = fmt.Errorf("link loss with another Agent ready: %d %s (%v)", r.StatusCode, body, readErr)
 				}
 			}
 			failed <- err
@@ -322,6 +324,7 @@ func TestRemoteSession(t *testing.T) {
 		}
 		reader := bufio.NewReader(resp.Body)
 		var serving *Process
+		var remaining *fakeruntime.Runtime
 		for serving == nil {
 			line, err := reader.ReadString('\n')
 			if err != nil {
@@ -329,21 +332,41 @@ func TestRemoteSession(t *testing.T) {
 			}
 			switch {
 			case strings.Contains(line, "red "):
-				serving = agent
+				serving, remaining = agent, otherRuntime
 				reconnected.Close()
 			case strings.Contains(line, "blue "):
-				serving = other
+				serving, remaining = other, runtime
 				(<-otherLinks).Close()
 			}
 		}
 		tail, err := io.ReadAll(reader)
 		resp.Body.Close()
-		close(generationDone)
-		if err != nil || !bytes.Contains(tail, []byte(`"error"`)) || bytes.Contains(tail, []byte("[DONE]")) {
+		if err != nil || bytes.Count(tail, []byte(`"error"`)) != 1 || bytes.Contains(tail, []byte("[DONE]")) ||
+			!bytes.Contains(tail, []byte(`"mesh_unavailable"`)) || !bytes.Contains(tail, []byte("incomplete")) ||
+			!bytes.Contains(tail, []byte("new request")) {
+			close(generationDone)
 			t.Fatalf("interrupted SSE terminal: %s, %v", tail, err)
 		}
+		// Keep the disconnected Agent in cleanup until the other Agent starts
+		// a new stream. It must receive only the new request.
+		before := len(remaining.Received())
+		fresh, err := post(ctx, true)
+		close(generationDone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		freshData, err := io.ReadAll(fresh.Body)
+		fresh.Body.Close()
+		if err != nil || fresh.StatusCode != 200 || bytes.Count(freshData, []byte("[DONE]")) != 1 {
+			t.Fatalf("fresh stream: %d %s (%v)", fresh.StatusCode, freshData, err)
+		}
+		got := remaining.Received()
+		freshID := fresh.Header.Get("X-Request-Id")
+		if len(got) != before+1 || got[before].ID != freshID || freshID == resp.Header.Get("X-Request-Id") {
+			t.Fatalf("expected only fresh request %s on remaining Agent, got %d new requests", freshID, len(got)-before)
+		}
 		m.waitReady(serving, "")
-		if len(runtime.Received())+len(otherRuntime.Received()) != 4 {
+		if len(runtime.Received())+len(otherRuntime.Received()) != 5 {
 			t.Fatal("partial stream replayed")
 		}
 		if err := other.Close(); err != nil {
@@ -364,7 +387,7 @@ func TestRemoteSession(t *testing.T) {
 		waitAgent(t, agent, func(a AgentStatus) bool { return !a.Membership.Registered })
 		m.waitOffline(agent)
 		checkAPIModels(t, m.controller.APIBaseURL(), m.key)
-		if len(runtime.Received())+len(otherRuntime.Received()) != 5 || runtime.Counters().Peak != 1 {
+		if len(runtime.Received())+len(otherRuntime.Received()) != 6 || runtime.Counters().Peak != 1 || otherRuntime.Counters().Peak != 1 {
 			t.Fatalf("received %d, counters %+v", len(runtime.Received()), runtime.Counters())
 		}
 	})

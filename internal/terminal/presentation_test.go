@@ -950,6 +950,28 @@ func TestWorkspaceBrandingIsQuietAndResponsive(t *testing.T) {
 	}
 }
 
+func TestAgentsShowIndividualContextLimits(t *testing.T) {
+	m := readyScreen()
+	m.state.cfg.AgentModels = true
+	m.state.apiBaseURL = "http://127.0.0.1:8081/v1"
+	id := config.ReleaseModels()[2].ID
+	small, large := idleWorker(), idleWorker()
+	small.WorkerId, small.Model.Id, small.Model.ContextTokens = "small", id, 8192
+	large.WorkerId, large.Model.Id, large.Model.ContextTokens = "large", id, 32768
+	large.State = meshv1.WorkerState_WORKER_STATE_BUSY
+	m.state.status.Workers = []*meshv1.WorkerInfo{small, large}
+	if text := ansi.Strip(m.apiView()); strings.Count(text, id) != 1 || !strings.Contains(text, "32768 tokens") {
+		t.Fatalf("API should list the widest verified window once: %s", text)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.activateCommand("agents")
+	text := ansi.Strip(m.View().Content)
+	ready, busy, ok := strings.Cut(text, agentName(large.WorkerId))
+	if !ok || !strings.Contains(ready, "8192 tokens · 16 KiB input") || !strings.Contains(busy, "32768 tokens · 128 KiB input") {
+		t.Fatalf("cannot tell which Agent accepts the larger input: %s", text)
+	}
+}
+
 func TestAgentsShowEffectiveStateReasonAndNextAction(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string

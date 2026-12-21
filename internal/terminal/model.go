@@ -57,6 +57,8 @@ const (
 	cleanupUnconfirmed
 )
 
+const cleanupInProgress = "Cleanup is in progress. Wait for the result."
+
 type actionKind uint8
 
 const (
@@ -107,7 +109,7 @@ type requestView struct {
 	id, prompt, workerID, hostname, finish, failure string
 	outputTokens                                    int64
 	started, firstText, ended, canceled             time.Time
-	joined                                          bool
+	joined, timedOut                                bool
 	cleanup                                         cleanupState
 	text                                            *textQueue
 }
@@ -163,7 +165,7 @@ type record struct {
 	outputTokens                                  int64 // Zero when the Agent did not report a count.
 	first, total                                  time.Duration
 	cleanup                                       cleanupState
-	done                                          bool
+	done, timedOut                                bool
 }
 type screen struct {
 	state                    sessionSnapshot
@@ -406,16 +408,26 @@ func (m *screen) canEdit() bool {
 	return m.state.role == config.RoleController && m.state.phase == running && m.state.request.id != "pending"
 }
 
-// submitWait says why Enter cannot send the draft now.
-func (m *screen) submitWait() string {
+// A model can lose capacity between Enter and admission. Keep the hint with
+// the draft so that editing or switching models clears it.
+func (m *screen) showSubmitWait() {
 	switch {
 	case m.requestBusy() && m.state.request.cleanup == cleanupChecking:
-		return "Wait for the Agent to confirm cleanup, then press Enter."
+		m.notice = "Wait for the cleanup check, then press Enter."
 	case m.requestBusy():
-		return "Wait for the answer to finish, or press Ctrl-C to cancel it."
+		m.notice = "Wait for the answer to finish, or press Ctrl-C to cancel it."
+	case m.canSubmit():
+		// A newer status update may already show capacity again.
+		m.notice = "Prompt not sent. Press Enter to retry."
+		return
+	case m.state.statusError || !capacityFresh(m.state.statusAt, m.state.now):
+		m.notice = "Wait for current Agent status, then press Enter."
+	case m.state.cfg.AgentModels && m.promptModel() != "":
+		m.notice = "Wait for this model, then press Enter."
 	default:
-		return "Wait for a ready Agent, then press Enter."
+		m.notice = "Wait for a ready Agent, then press Enter."
 	}
+	m.waitNotice = m.notice
 }
 func (m *screen) send(a action) bool {
 	select {
@@ -457,6 +469,8 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				if m.state.request.id != "" && m.state.request.id != m.previousRequest {
 					m.prompt.Reset()
+				} else if m.state.notice == "" {
+					m.showSubmitWait()
 				}
 				m.pendingSubmission = 0
 			}
@@ -465,8 +479,15 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.consume()
 		}
 		m.updateTestModel()
-		if m.notice != "" && m.notice == m.waitNotice && m.canSubmit() {
+		if m.notice == cleanupInProgress && m.state.request.cleanup != cleanupChecking {
 			m.notice = ""
+		}
+		if m.notice != "" && m.notice == m.waitNotice {
+			if m.canSubmit() {
+				m.notice = ""
+			} else {
+				m.showSubmitWait()
+			}
 		}
 		m.updateSelection(previous)
 		if previous.role != m.state.role || previous.step == reviewStep && m.state.step == connectionStep {
@@ -738,9 +759,9 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				case strings.TrimSpace(prompt) == "":
 					m.notice = "Enter a prompt first."
 				case !m.canSubmit():
-					m.notice = m.submitWait()
-					m.waitNotice = m.notice
+					m.showSubmitWait()
 				case m.send(action{kind: submit, value: prompt, model: m.promptModel()}):
+					m.notice = ""
 					m.recall, m.draft = 0, ""
 					m.pendingSubmission = m.state.submissions + 1
 					m.previousRequest = m.state.request.id
@@ -836,8 +857,11 @@ func (m *screen) ctrlC() {
 	}
 }
 func (m *screen) interrupt() {
-	if m.requestBusy() && m.state.request.cleanup == cleanupChecking {
-		m.notice = "Cleanup is in progress. Wait for the result."
+	if m.state.request.cleanup == cleanupChecking {
+		m.notice = cleanupInProgress
+		if m.state.request.joined {
+			return
+		}
 	}
 	if m.requestBusy() {
 		notifyModel(m.controls.cancelRequest)
@@ -867,6 +891,7 @@ func (m *screen) consume() {
 	rec.finish, rec.outputTokens = r.finish, r.outputTokens
 	rec.failure = cleanText(r.failure)
 	rec.cleanup = r.cleanup
+	rec.timedOut = r.timedOut
 	rec.done = r.joined && r.cleanup != cleanupChecking
 	if !r.firstText.IsZero() {
 		rec.first = r.firstText.Sub(r.started)
