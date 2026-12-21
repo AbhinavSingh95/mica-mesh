@@ -1,0 +1,243 @@
+// Package connect checks the same HTTP endpoints that applications use.
+package connect
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// LocalURL is the default loopback application endpoint.
+const LocalURL = "http://127.0.0.1:8081/v1"
+
+// BaseURL accepts only a Controller origin or its /v1 base. Never echo rejected
+// input, which may be an invitation link or contain credentials.
+func BaseURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > 2048 || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#") ||
+		u.RawPath != "" || (u.Path != "" && u.Path != "/" && u.Path != "/v1" && u.Path != "/v1/") {
+		return "", errors.New("Enter the app base URL ending in /v1. Leave out keys and invitations.")
+	}
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	if strings.HasSuffix(u.Host, ":") || u.Port() != "" && (err != nil || port == 0) {
+		return "", errors.New("Use a port from 1 to 65535.")
+	}
+	ip := net.ParseIP(u.Hostname())
+	if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || ip.IsLoopback() || ip.IsPrivate())) {
+		return "", errors.New("Use HTTPS, or HTTP on loopback or a trusted private LAN address.")
+	}
+	u.Path = "/v1"
+	return u.String(), nil
+}
+
+// Client binds a key to one validated base URL. It never follows redirects.
+type Client struct {
+	base, key string
+	http      http.Client
+}
+
+// New accepts an owner key only for a verified HTTPS connection.
+func New(raw, key string) (*Client, error) {
+	base, err := BaseURL(raw)
+	if err != nil {
+		return nil, err
+	}
+	if key != "" && (!strings.HasPrefix(base, "https://") || !printable(key)) {
+		return nil, errors.New("Use an owner API key only with the HTTPS base URL.")
+	}
+	return &Client{base: base, key: key, http: http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+// Model contains the exact app settings advertised by the Controller.
+type Model struct {
+	ID         string `json:"id"`
+	Context    int    `json:"context_length"`
+	InputBytes int    `json:"max_input_bytes"`
+	Output     int    `json:"max_output_tokens"`
+}
+
+const responseLimit = 1 << 20
+
+// Models refreshes discovery without sending an inference request.
+func (c *Client) Models(ctx context.Context) ([]Model, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	resp, err := c.do(ctx, http.MethodGet, "/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
+	if err != nil {
+		return nil, connectionError(ctx, err)
+	}
+	var list struct {
+		Object string
+		Data   []Model
+	}
+	if len(data) > responseLimit || json.Unmarshal(data, &list) != nil || list.Object != "list" || list.Data == nil {
+		return nil, errors.New("Invalid model list. Check the Controller base URL.")
+	}
+	seen := make(map[string]bool)
+	for _, m := range list.Data {
+		if !printable(m.ID) || seen[m.ID] || m.Context <= 0 || m.InputBytes <= 0 || m.Output <= 0 {
+			return nil, errors.New("Invalid model settings. Check the Controller version.")
+		}
+		seen[m.ID] = true
+	}
+	return list.Data, nil
+}
+
+// Only visible identifiers can reach a terminal, clipboard or script.
+func printable(s string) bool {
+	if len(s) == 0 || len(s) > 256 {
+		return false
+	}
+	for _, r := range s {
+		if r < '!' || r > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	if err != nil {
+		return nil, errors.New("Check the Controller base URL.")
+	}
+	if c.key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.key)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, connectionError(ctx, err)
+	}
+	if resp.StatusCode == http.StatusOK {
+		return resp, nil
+	}
+	resp.Body.Close()
+	switch resp.StatusCode {
+	case 401, 403:
+		return nil, errors.New("Access denied. Check the owner API key.")
+	case 404:
+		if method == http.MethodPost {
+			return nil, errors.New("Model unavailable. Refresh the model list.")
+		}
+		return nil, errors.New("Model list not found. Check the base URL.")
+	case 429:
+		return nil, errors.New("All matching Agents are busy. Wait, then test again.")
+	case 503:
+		return nil, errors.New("No Agent available. Check the Controller and refresh.")
+	case 504:
+		return nil, errors.New("Test timed out. Check the Agent.")
+	default:
+		return nil, fmt.Errorf("HTTP %d. Check the base URL and Controller logs.", resp.StatusCode)
+	}
+}
+
+func connectionError(ctx context.Context, err error) error {
+	var cert *tls.CertificateVerificationError
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.As(err, &cert):
+		return errors.New("Certificate check failed. Verify the HTTPS host and certificate.")
+	default:
+		return errors.New("Cannot reach the Controller. Check the URL and network.")
+	}
+}
+
+// Result contains timing and correlation data only. Generated text stays private.
+type Result struct {
+	RequestID        string
+	FirstText, Total time.Duration
+}
+
+// Test sends one short, fixed prompt. A partial response cannot pass.
+func (c *Client) Test(ctx context.Context, model string) (Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	id, err := json.Marshal(model)
+	if err != nil {
+		return Result{}, err
+	}
+	body := fmt.Appendf(nil, `{"model":%s,"messages":[{"role":"user","content":"Reply with the word ready."}],"max_tokens":16,"stream":true}`, id)
+	start := time.Now()
+	resp, err := c.do(ctx, http.MethodPost, "/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return Result{}, err
+	}
+	defer resp.Body.Close()
+	var result Result
+	if id := resp.Header.Get("X-Request-Id"); printable(id) {
+		result.RequestID = id
+	}
+	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if media != "text/event-stream" {
+		return result, errors.New("Expected a stream. Check the Chat Completions endpoint.")
+	}
+	scanner := bufio.NewScanner(io.LimitReader(resp.Body, responseLimit))
+	finished := false
+	for scanner.Scan() {
+		if len(scanner.Bytes()) == 0 {
+			continue
+		}
+		data, ok := bytes.CutPrefix(scanner.Bytes(), []byte("data: "))
+		if !ok {
+			break
+		}
+		// Mica sends one data line per event. An SSE reader dispatches the
+		// event only after a blank line, including the final [DONE].
+		if finished {
+			if bytes.Equal(data, []byte("[DONE]")) && result.FirstText > 0 && scanner.Scan() && len(scanner.Bytes()) == 0 {
+				result.Total = time.Since(start)
+				return result, nil
+			}
+			break
+		}
+		var chunk struct {
+			Model   string
+			Error   json.RawMessage
+			Choices []struct {
+				Delta  struct{ Content string }
+				Finish string `json:"finish_reason"`
+			}
+		}
+		if json.Unmarshal(data, &chunk) != nil || chunk.Error != nil || chunk.Model != model || len(chunk.Choices) != 1 {
+			break
+		}
+		if !scanner.Scan() || len(scanner.Bytes()) != 0 {
+			break
+		}
+		choice := chunk.Choices[0]
+		if choice.Delta.Content != "" && result.FirstText == 0 {
+			result.FirstText = time.Since(start)
+		}
+		if choice.Finish != "" {
+			if choice.Finish != "stop" && choice.Finish != "length" {
+				break
+			}
+			finished = true
+		}
+	}
+	if ctx.Err() != nil {
+		return result, ctx.Err()
+	}
+	return result, errors.New("Stream incomplete. Check the Agent and start a new test.")
+}

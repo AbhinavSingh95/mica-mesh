@@ -1,0 +1,21 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "connect",
+    srcs = ["connect.go"],
+    importpath = "github.com/AbhinavSingh95/mica-mesh/internal/connect",
+    visibility = ["//:__subpackages__"],
+)
+
+go_test(
+    name = "connect_test",
+    size = "small",
+    srcs = ["connect_test.go"],
+    embed = [":connect"],
+)
+
+filegroup(
+    name = "format_srcs",
+    srcs = glob(["*.go"]) + ["BUILD.bazel"],
+    visibility = ["//:__pkg__"],
+)
