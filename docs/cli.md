@@ -58,6 +58,8 @@ At **Controller access**, press **Enter** on **This device only** to start. For 
 
 Agents choose the models to serve. The Controller lists each verified model once. If you need a specific model, set `--model ID` or configure `model` and its descriptor. This restricts the local or LAN Controller to that model. Controller options such as `--http-listen` skip the access choice and go to LAN confirmation unless you specify `--local`.
 
+The Controller keeps your draft on the selected model. If it shows **Busy** or **Unavailable**, another ready Agent may serve a different model. Wait for your model or press **Tab** to switch. Press **Enter** to send the draft.
+
 On the Agent, setup skips the model choice if your configuration supplies a model file. Giving Agent options on the command line opens the stopped workspace directly.
 
 At **Review setup**, a remote Agent can ask for an invitation. Once you choose the connection and have access, the Agent checks the local setup record. It stays stopped.

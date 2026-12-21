@@ -1338,9 +1338,9 @@ func (s *session) cancelRequest() {
 }
 func (s *session) submit(prompt, model string) {
 	s.state.submissions++
+	s.state.notice = ""
 	now := s.effects.now()
 	if s.state.phase != running || s.client == nil || s.state.statusError || !capacityFresh(s.state.statusAt, now) {
-		s.state.notice = "Wait for fresh Agent status, then send the prompt again."
 		s.publish()
 		return
 	}
@@ -1357,7 +1357,6 @@ func (s *session) submit(prompt, model string) {
 		model = cfg.Model
 	}
 	if !s.state.readyFor(model) {
-		s.state.notice = "No Agent is ready. Wait, then send the prompt again."
 		s.publish()
 		return
 	}
@@ -1370,7 +1369,6 @@ func (s *session) submit(prompt, model string) {
 	ctx, cancel := context.WithTimeout(s.roleCtx, cfg.Timeout)
 	r := &requestOwner{view: requestView{id: req.RequestId, prompt: prompt, started: now, text: newTextQueue(s.mailbox.wake)}, cancel: cancel, done: make(chan error, 1)}
 	s.request = r
-	s.state.notice = ""
 	s.publish()
 	c := s.client
 	go func() {

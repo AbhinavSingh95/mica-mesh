@@ -406,16 +406,26 @@ func (m *screen) canEdit() bool {
 	return m.state.role == config.RoleController && m.state.phase == running && m.state.request.id != "pending"
 }
 
-// submitWait says why Enter cannot send the draft now.
-func (m *screen) submitWait() string {
+// A model can lose capacity between Enter and admission. Keep the hint with
+// the draft so that editing or switching models clears it.
+func (m *screen) showSubmitWait() {
 	switch {
 	case m.requestBusy() && m.state.request.cleanup == cleanupChecking:
-		return "Wait for the Agent to confirm cleanup, then press Enter."
+		m.notice = "Wait for the Agent to confirm cleanup, then press Enter."
 	case m.requestBusy():
-		return "Wait for the answer to finish, or press Ctrl-C to cancel it."
+		m.notice = "Wait for the answer to finish, or press Ctrl-C to cancel it."
+	case m.canSubmit():
+		// A newer status update may already show capacity again.
+		m.notice = "Prompt not sent. Press Enter to retry."
+		return
+	case m.state.statusError || !capacityFresh(m.state.statusAt, m.state.now):
+		m.notice = "Wait for current Agent status, then press Enter."
+	case m.state.cfg.AgentModels && m.promptModel() != "":
+		m.notice = "Wait for this model, then press Enter."
 	default:
-		return "Wait for a ready Agent, then press Enter."
+		m.notice = "Wait for a ready Agent, then press Enter."
 	}
+	m.waitNotice = m.notice
 }
 func (m *screen) send(a action) bool {
 	select {
@@ -457,6 +467,8 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				if m.state.request.id != "" && m.state.request.id != m.previousRequest {
 					m.prompt.Reset()
+				} else if m.state.notice == "" {
+					m.showSubmitWait()
 				}
 				m.pendingSubmission = 0
 			}
@@ -465,8 +477,12 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.consume()
 		}
 		m.updateTestModel()
-		if m.notice != "" && m.notice == m.waitNotice && m.canSubmit() {
-			m.notice = ""
+		if m.notice != "" && m.notice == m.waitNotice {
+			if m.canSubmit() {
+				m.notice = ""
+			} else {
+				m.showSubmitWait()
+			}
 		}
 		m.updateSelection(previous)
 		if previous.role != m.state.role || previous.step == reviewStep && m.state.step == connectionStep {
@@ -738,9 +754,9 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				case strings.TrimSpace(prompt) == "":
 					m.notice = "Enter a prompt first."
 				case !m.canSubmit():
-					m.notice = m.submitWait()
-					m.waitNotice = m.notice
+					m.showSubmitWait()
 				case m.send(action{kind: submit, value: prompt, model: m.promptModel()}):
+					m.notice = ""
 					m.recall, m.draft = 0, ""
 					m.pendingSubmission = m.state.submissions + 1
 					m.previousRequest = m.state.request.id

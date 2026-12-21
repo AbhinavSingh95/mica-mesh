@@ -3,6 +3,7 @@ package terminal
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/textarea"
@@ -411,14 +412,24 @@ func (m *screen) controllerLayout(budget int) (header, input string, cursor *tea
 	}
 	if model := m.promptModel(); model != "" && !m.requestBusy() {
 		name := cleanText(modelName(model))
-		if m.roomy() || !m.state.cfg.AgentModels {
+		ids := m.state.modelIDs()
+		switch {
+		case !ready && m.state.cfg.AgentModels && len(ids) > 0:
+			// Discovery keeps busy models listed. A draft can also outlive
+			// the last Agent serving its model.
+			if slices.Contains(ids, model) {
+				label = name + " · Busy"
+			} else {
+				label = name + " · Unavailable"
+			}
+		case m.roomy() || !m.state.cfg.AgentModels:
 			label += " · " + name
-		} else if ready {
+		case ready:
 			label = name
-		} else {
+		default:
 			label = name + " · Waiting"
 		}
-		if ids := m.state.modelIDs(); len(ids) > 1 || len(ids) == 1 && ids[0] != model {
+		if len(ids) > 1 || len(ids) == 1 && ids[0] != model {
 			label += " · Tab Switch model"
 		}
 	}
