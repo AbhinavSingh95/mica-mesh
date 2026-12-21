@@ -26,7 +26,8 @@ import (
 
 type command struct {
 	name, prompt        string
-	baseURL, testModel  string
+	baseURL, appName    string
+	connectModel        string
 	remoteDir           string
 	sessionListen       string
 	remoteAgent         bool
@@ -48,12 +49,28 @@ func parse(args []string) (command, error) {
 	f.SetOutput(io.Discard)
 	if c.name == "connect" {
 		f.StringVar(&c.baseURL, "base-url", "", "Controller app base URL")
-		f.StringVar(&c.testModel, "test", "", "test one model ID")
+		test := f.String("test", "", "test one model ID")
+		f.StringVar(&c.appName, "app", "", "preview client setup")
+		f.StringVar(&c.connectModel, "model", "", "exact model ID for the app")
 		if err := f.Parse(args[1:]); err != nil {
 			return c, err
 		}
 		if f.NArg() != 0 {
 			return c, errors.New("use --base-url for the app URL. See mica-mesh connect --help")
+		}
+		var empty string
+		f.Visit(func(v *flag.Flag) {
+			if v.Value.String() == "" {
+				empty = v.Name
+			}
+		})
+		if empty != "" {
+			return c, fmt.Errorf("provide a value for --%s", empty)
+		}
+		if c.appName == "" && c.connectModel == "" {
+			c.connectModel = *test
+		} else if *test != "" || c.connectModel == "" || (c.appName != "llm" && c.appName != "aider") {
+			return c, errors.New("use --app llm or --app aider with --model ID. Run --test separately")
 		}
 		return c, nil
 	}

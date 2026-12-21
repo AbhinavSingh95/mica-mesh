@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -113,6 +114,12 @@ func TestConnectPlain(t *testing.T) {
 	}{
 		{nil, 0, "[]"},
 		{[]string{"--test", "missing"}, 1, "not listed"},
+		{[]string{"--app", "llm", "--model", "missing"}, 1, "not listed"},
+		{[]string{"--app", "other", "--model", "coder"}, 1, "--app"},
+		{[]string{"--app", "llm"}, 1, "--model"},
+		{[]string{"--model", "coder"}, 1, "--app"},
+		{[]string{"--app", "aider", "--model", "coder", "--test", "coder"}, 1, "--test"},
+		{[]string{"--app=", "--test", "coder"}, 1, "--app"},
 		{[]string{"--help"}, 0, "--base-url"},
 		{[]string{"--api-key", "private-key"}, 1, "api-key"},
 	} {
@@ -122,6 +129,29 @@ func TestConnectPlain(t *testing.T) {
 		got := out.String() + diag.String()
 		if code != tc.code || !strings.Contains(got, tc.want) || strings.Contains(got, "private-key") {
 			t.Errorf("code=%d output=%q", code, got)
+		}
+	}
+}
+
+func TestConnectPlainAppGuide(t *testing.T) {
+	t.Setenv("MICA_MESH_API_KEY", "private-key")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "" {
+			t.Error("preview sent a key or started inference")
+		}
+		io.WriteString(w, `{"object":"list","data":[{"id":"small","context_length":2048,"max_input_bytes":16384,"max_output_tokens":512},{"id":"coder","context_length":32768,"max_input_bytes":65536,"max_output_tokens":512}]}`)
+	}))
+	defer server.Close()
+	for _, app := range []string{"llm", "aider"} {
+		var out, diag bytes.Buffer
+		code := cli.Main(t.Context(), []string{"connect", "--base-url", server.URL, "--app", app, "--model", "coder", "--plain"}, nil, &out, &diag)
+		var steps []struct{ Title, Hint, Copy string }
+		if code != 0 || diag.Len() != 0 || json.Unmarshal(out.Bytes(), &steps) != nil || len(steps) == 0 || strings.Contains(out.String(), "private-key") {
+			t.Fatalf("%s: exit %d: %s %s", app, code, &out, &diag)
+		}
+		first := steps[0]
+		if first.Title == "" || first.Hint == "" || !strings.Contains(first.Copy, server.URL+"/v1") || !strings.Contains(first.Copy, "coder") || strings.Contains(first.Copy, "small") {
+			t.Errorf("wrong guide for %s: %+v", app, steps)
 		}
 	}
 }

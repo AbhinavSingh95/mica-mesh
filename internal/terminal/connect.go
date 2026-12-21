@@ -18,6 +18,8 @@ const (
 	enterKey
 	chooseModel
 	appSettings
+	chooseApp
+	appGuide
 )
 
 type connectJob struct {
@@ -38,6 +40,9 @@ type connectScreen struct {
 	base, key         string
 	models            []connect.Model
 	selection, scroll int
+	app               string
+	page              int
+	guide             []connect.Step
 	notice            string
 	result            connect.Result
 	jobs              chan connectJob
@@ -174,6 +179,17 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pending != nil || m.width < 40 || m.height < 12 || v.IsRepeat && key != "down" && key != "up" && key != "backspace" {
 			break
 		}
+		if m.step == appSettings || m.step == appGuide {
+			switch key {
+			case "pgdown":
+				_, last := m.content()
+				m.scroll = min(last, m.scroll+max(1, m.height-10))
+				return m, nil
+			case "pgup":
+				m.scroll = max(0, m.scroll-max(1, m.height-10))
+				return m, nil
+			}
+		}
 		switch m.step {
 		case enterBase, enterKey:
 			if key != "enter" {
@@ -220,11 +236,8 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch key {
 			case "t", "T":
 				m.start(m.models[m.selection].ID)
-			case "pgdown":
-				_, last := m.content()
-				m.scroll = min(last, m.scroll+max(1, m.height-10))
-			case "pgup":
-				m.scroll = max(0, m.scroll-max(1, m.height-10))
+			case "a", "A":
+				m.step, m.app, m.scroll, m.notice = chooseApp, "llm", 0, ""
 			default:
 				for _, field := range m.fields() {
 					if strings.EqualFold(key, field.key) {
@@ -232,6 +245,33 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.notice = "Copy requested · " + field.label
 						return m, tea.SetClipboard(field.value)
 					}
+				}
+			}
+		case chooseApp:
+			switch key {
+			case "up":
+				m.app = "llm"
+			case "down":
+				m.app = "aider"
+			case "enter":
+				guide, err := connect.Guide(m.app, m.base, m.models[m.selection].ID)
+				if err != nil {
+					m.step, m.notice = appSettings, err.Error()
+					break
+				}
+				m.step, m.guide, m.page = appGuide, guide, 0
+			}
+		case appGuide:
+			switch key {
+			case "c", "C":
+				m.scroll, m.notice = 0, "Copy requested"
+				return m, tea.SetClipboard(m.guide[m.page].Copy)
+			case "enter":
+				m.scroll, m.notice = 0, ""
+				if m.page+1 < len(m.guide) {
+					m.page++
+				} else {
+					m.step, m.guide = appSettings, nil
 				}
 			}
 		}
@@ -244,14 +284,23 @@ func (m *connectScreen) escape(exit bool) tea.Cmd {
 		notifyModel(m.pending)
 		return nil
 	}
-	m.notice, m.scroll, m.result = "", 0, connect.Result{}
+	m.notice, m.scroll = "", 0
 	if exit || m.step == enterBase {
 		m.key = ""
 		return tea.Quit
 	}
-	if m.step == appSettings {
-		m.step = chooseModel
-	} else {
+	switch m.step {
+	case appGuide:
+		if m.page > 0 {
+			m.page--
+		} else {
+			m.step, m.guide = chooseApp, nil
+		}
+	case chooseApp:
+		m.step = appSettings
+	case appSettings:
+		m.step, m.result = chooseModel, connect.Result{}
+	default:
 		m.key, m.models, m.step = "", nil, enterBase
 	}
 	return nil
@@ -366,15 +415,32 @@ func (m *connectScreen) content() (string, int) {
 			body += "\nRequest  " + m.result.RequestID
 		}
 		body += "\n\nT sends one short test prompt."
-		footer = "B/M/C Copy · T Test stream · Esc Back"
+		footer = "A App guides · T Test stream · B/M/C Copy · Esc Back"
+	case chooseApp:
+		body = m.heading("Choose an app", "Preview setup")
+		body += m.choice("LLM", "Register the model for text chat.", "Chat", m.app == "llm")
+		body += m.choice("Aider Ask", "Ask about code without editing files.", "Code", m.app == "aider")
+		footer = "↑/↓ Select · Enter Preview · Esc Back"
+	case appGuide:
+		step := m.guide[m.page]
+		body = m.heading(step.Title, fmt.Sprintf("%d of %d", m.page+1, len(m.guide)))
+		if m.roomy() {
+			body += "\n"
+		}
+		body += "\n" + step.Hint + "\n\n" + m.styles.accent.Render(step.Copy)
+		next := "Next"
+		if m.page+1 == len(m.guide) {
+			next = "Done"
+		}
+		footer = "C Copy · Enter " + next + " · Esc Back"
 	}
 	if m.notice != "" {
 		body = m.styles.waiting.Render(m.notice) + "\n" + body
 	}
-	if m.result.Total > 0 {
+	if m.step == appSettings && m.result.Total > 0 {
 		body = m.styles.ready.Render("✓ Stream verified") + fmt.Sprintf(" · First text %s · Total %s\n", duration(m.result.FirstText), duration(m.result.Total)) + body
 	}
-	if m.step == appSettings && lipgloss.Height(m.wrap(body))+lipgloss.Height(m.controlsView(footer)) > m.height-4 {
+	if (m.step == appSettings || m.step == appGuide) && lipgloss.Height(m.wrap(body))+lipgloss.Height(m.controlsView(footer)) > m.height-4 {
 		footer += " · PgUp/PgDn Scroll"
 	}
 	foot := m.controlsView(footer)

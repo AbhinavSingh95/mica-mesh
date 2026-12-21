@@ -87,15 +87,27 @@ Run `mica-mesh connect` on the device where you use your app. Connect needs no r
 
 **Esc** goes back. **Ctrl-C** exits Connect. During a network check, either key cancels the check and leaves Connect open. To try again, start a new test.
 
+### App guides
+
+Choose a model and press **A**. Select an installed app and press **Enter**. Review each step before you use it. **C** copies the displayed command or settings. **Enter** shows the next step. **Esc** goes back. Connect never runs the commands or copies your key.
+
+- **[LLM](https://llm.datasette.io/en/stable/other-models.html#openai-compatible-models)** (0.38). Run the setup commands in a second terminal. For HTTPS, `llm keys set` prompts for the owner key and saves it in LLM's `keys.json`. Skip this step if the key is already set. Register the model once. If the ID exists, check the URL and model with `llm openai endpoint list`. Use the last command to start each chat.
+- **[Aider Ask](https://aider.chat/docs/config/dotenv.html)** (0.86.2). Start in an empty folder. For HTTPS, supply `MICA_MESH_API_KEY` in the shell where you run Aider. The first command starts Ask mode. To reuse the settings, copy the second step into a new `mica-aider.env` file. Run the last command in that folder. Keep the key out of the file.
+
+The commands use zsh or Bash. Each app manages its own history and settings. For other apps, use **B**, **M** and **C** on the model settings screen.
+
 ### Connect from a script
 
 ```sh
 mica-mesh connect --plain
 mica-mesh connect --plain --test qwen2.5-0.5b-instruct-q4_k_m
+mica-mesh connect --plain --app aider --model qwen2.5-coder-7b-instruct-q4_k_m
 mica-mesh connect --plain --base-url https://mesh.example.org/v1
 ```
 
 Plain mode lists the models as a JSON array. An empty list prints `[]`. With `--test`, Connect looks up the exact ID and prints a single line with the model, stream result, timings and request ID. Discovery and refresh never start inference.
+
+With `--app llm` or `--app aider`, pass an exact listed model ID with `--model`. Connect prints a JSON array of steps. Each step has `title`, `hint` and `copy` fields. Review the output before use. You cannot combine `--app` with `--test`.
 
 For HTTPS in plain mode, supply `MICA_MESH_API_KEY` through your environment. Keep the key out of command arguments. Connect checks the certificate and refuses redirects.
 
@@ -245,6 +257,8 @@ Write an option as `--name value` or `--name=value`.
 | `--plain` | `controller`, `agent`, `connect` | Off | Run without the guided screen |
 | `--base-url URL` | `connect` | `http://127.0.0.1:8081/v1` | Controller application endpoint |
 | `--test MODEL_ID` | `connect --plain` | Off | Verify one stream for an exact model ID |
+| `--app NAME` | `connect --plain` | Off | Preview setup for `llm` or `aider` |
+| `--model ID` | `connect --plain --app NAME` | Required | Select an exact model from the Controller |
 | `--controller` | `start` | Off | Run the Controller service |
 | `--worker` | `start` | Off | Run the Agent service |
 | `--controller-address HOST:PORT` | `agent`, `start`, `status`, `run`, `doctor` | LAN discovery; `127.0.0.1:50051` with `--local` | Controller to use |
@@ -316,7 +330,7 @@ Flags override the file, and the file overrides the defaults. The exception is `
 | Output | Stream |
 | --- | --- |
 | Generated text from `run` | stdout |
-| `connect --plain` model list or test result | stdout |
+| `connect --plain` model list, app guide or test result | stdout |
 | `status` lines, help text and version text | stdout |
 | `run` request lines | stderr |
 | `setup` information, consent question and progress | stderr |

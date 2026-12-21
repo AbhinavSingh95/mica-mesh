@@ -33,8 +33,8 @@ func runGuided(ctx context.Context, args []string, console *terminal.Console) er
 		if err != nil {
 			return err
 		}
-		if c.testModel != "" {
-			return fmt.Errorf("use --plain with --test, or choose the model in Connect")
+		if c.connectModel != "" {
+			return fmt.Errorf("use --plain with --test or --app, or choose the model in Connect")
 		}
 		return terminal.Connect(ctx, c.baseURL, console)
 	}

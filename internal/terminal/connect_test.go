@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
@@ -112,4 +113,66 @@ func TestCompactConnectRefreshAndSettings(t *testing.T) {
 	if v := view(); strings.Contains(v, "Connected") || strings.Contains(v, "second") || !strings.Contains(v, "offline") || m.step != chooseModel {
 		t.Fatal(v)
 	}
+}
+
+func TestConnectAppGuidesKeepTheSessionAndNeverStartInference(t *testing.T) {
+	m := &connectScreen{
+		display: display{width: 40, height: 12}, step: appSettings,
+		base: "https://mesh.example/v1", key: "private-key",
+		models: []connect.Model{{ID: "small"}, {ID: "coder"}}, selection: 1,
+		result: connect.Result{Total: time.Second}, jobs: make(chan connectJob, 1),
+	}
+	m.setTheme(true)
+	press := func(code rune) tea.Cmd {
+		_, cmd := m.Update(tea.KeyPressMsg{Code: code})
+		if len(m.jobs) != 0 || strings.Contains(m.View().Content, m.key) {
+			t.Fatal("guide started a request or showed the session key")
+		}
+		return cmd
+	}
+	check := func(text string) {
+		t.Helper()
+		view := ansi.Strip(m.View().Content)
+		if !strings.Contains(view, text) || !strings.Contains(view, "Esc Back") {
+			t.Fatalf("missing %q or controls:\n%s", text, view)
+		}
+	}
+	copyStep := func(want string) {
+		t.Helper()
+		cmd := press('c')
+		if cmd == nil {
+			t.Fatal("missing copy command")
+		}
+		got := fmt.Sprint(cmd())
+		if !strings.Contains(got, want) || strings.Contains(got, m.key) || strings.Contains(got, "small") {
+			t.Fatalf("unexpected clipboard: %q", got)
+		}
+	}
+	check("App guides")
+	press('a')
+	check("LLM")
+	press(tea.KeyEnter)
+	check("Store the key")
+	copyStep("llm keys set mica-")
+	press(tea.KeyEnter)
+	copyStep("-m coder")
+	press(tea.KeyEscape)
+	press(tea.KeyEscape)
+	press(tea.KeyDown)
+	check("Aider Ask")
+	press(tea.KeyEnter)
+	check("Start Aider Ask")
+	for range 8 {
+		press(tea.KeyPgDown)
+	}
+	check("--no-git")
+	copyStep("--model openai/coder")
+	press(tea.KeyEnter)
+	check("Optional profile")
+	copyStep("AIDER_MODEL='openai/coder'")
+	press(tea.KeyEnter)
+	copyStep("--env-file ./mica-aider.env")
+	press(tea.KeyEnter)
+	check("Stream verified")
+	copyStep("/v1/chat/completions")
 }

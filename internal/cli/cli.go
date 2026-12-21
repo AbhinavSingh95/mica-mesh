@@ -170,12 +170,19 @@ func connectPlain(ctx context.Context, c command, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if c.testModel == "" {
+	if c.connectModel == "" {
 		return json.NewEncoder(out).Encode(models)
 	}
 	for _, model := range models {
-		if model.ID != c.testModel {
+		if model.ID != c.connectModel {
 			continue
+		}
+		if c.appName != "" {
+			steps, err := connect.Guide(c.appName, base, model.ID)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(out).Encode(steps)
 		}
 		result, err := client.Test(ctx, model.ID)
 		if err != nil {
@@ -258,6 +265,8 @@ var options = []option{
 	{"--plain", "Run without the guided screen", "controller agent connect"},
 	{"--base-url URL", "Controller app URL ending in /v1", "connect"},
 	{"--test MODEL_ID", "Test one stream with --plain", "connect"},
+	{"--app NAME", "Preview setup for llm or aider with --plain", "connect"},
+	{"--model ID", "Select a listed model for --app", "connect"},
 	{"--controller", "Run the Controller service", "start"},
 	{"--worker", "Run the Agent service", "start"},
 	{"--controller-address HOST:PORT", "Controller to use (default: LAN discovery)", "agent start status run doctor"},
@@ -288,12 +297,14 @@ var commandSummaries = map[string]string{
 	"revoke":    "Usage: mica-mesh revoke DIR ENROLMENT_ID\n\nWithdraw an invitation or invalidate an Agent credential.\n",
 	"owner-key": "Usage: mica-mesh owner-key [--rotate] DIR\n\nPrint the new owner API key once. Store it privately.\n",
 	"connect": `Usage: mica-mesh connect [--base-url URL] [--plain [--test MODEL_ID]]
+       mica-mesh connect [--base-url URL] --plain --app NAME --model ID
 
-Choose a model and copy settings for an OpenAI-compatible app.
+Choose a model. Press A for LLM or Aider Ask, or copy individual settings.
 Defaults to http://127.0.0.1:8081/v1. Remote connections need HTTPS.
 Enter the owner key at the hidden prompt. Connect does not save it.
 With --plain or redirected output, read MICA_MESH_API_KEY for HTTPS.
 Print the model list as JSON or send one short streaming test with --test.
+Use --app with --model to print setup steps as JSON. No commands run.
 `,
 	"controller": `Usage: mica-mesh controller [--local] [--plain] [options]
 

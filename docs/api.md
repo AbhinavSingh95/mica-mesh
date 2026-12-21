@@ -392,6 +392,8 @@ These checks cover text chat. An app may require a manual model ID or its own re
 
 ### Try a local client
 
+For guided setup, run `mica-mesh connect`, choose a model and press **A** for [app guides](cli.md#app-guides).
+
 With LLM installed, list models and send a prompt. Replace the example ID with one from the first command.
 
 ```sh

@@ -265,7 +265,7 @@ The mesh does not store conversations. Each request carries the context that the
 | `internal/cli/` | Command parsing, help text, and the plain commands |
 | `internal/client/` | Shared gRPC client that validates the inference stream |
 | `internal/config/` | Defaults, configuration file loading, and validation |
-| `internal/connect/` | HTTP model discovery and streaming checks for app setup |
+| `internal/connect/` | HTTP model discovery, streaming checks and app setup instructions |
 | `internal/controller/` | Registry, admission, health probes, and the request proxy |
 | `internal/discovery/` | mDNS advertisement and Controller resolution |
 | `internal/doctor/` | Local checks without repairs or outbound connections |

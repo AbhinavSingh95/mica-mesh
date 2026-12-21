@@ -113,7 +113,9 @@ You can also start with the Agent:
 
 ### Try the application API
 
-Run [`mica-mesh connect`](cli.md#connect) and choose a model. In your app, select **OpenAI-compatible Chat Completions**.
+Run [`mica-mesh connect`](cli.md#connect) and choose a model. For LLM or Aider Ask, press **A** for [app guides](cli.md#app-guides). Preview each step and use **C** to copy it.
+
+For other apps, select **OpenAI-compatible Chat Completions** in your app. Use these shortcuts on the model settings screen.
 
 1. Press **B** to copy the base URL ending in `/v1`. If the app asks for a full endpoint, press **C** to copy the URL ending in `/v1/chat/completions`.
 2. For local use, leave the API key blank. If the app requires a value, enter `local`. For a remote Controller, use the HTTPS URL and the owner key.

@@ -232,7 +232,7 @@ func (m *screen) pickerView(budget int) string {
 	return m.homeMenu(text, "↑/↓ Select · Enter Open · F1 Help · Ctrl-C or q Exit", budget)
 }
 
-func (m *screen) choice(name, detail, short string, selected bool) string {
+func (m *display) choice(name, detail, short string, selected bool) string {
 	prefix, style, border := "  ", m.styles.strong, m.styles.muted
 	if selected {
 		prefix, style, border = "› ", m.styles.selected.Bold(true), m.styles.accent
