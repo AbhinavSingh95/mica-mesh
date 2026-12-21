@@ -30,6 +30,22 @@ type workerConnection struct {
 	obsolete bool
 }
 
+// RequestCounts describes admitted requests since this Controller started.
+// Active counts reservations, not runtime slots still in cleanup.
+type RequestCounts struct {
+	Active, Peak                int
+	Completed, Canceled, Failed uint64
+}
+
+// Requests returns a copy without prompt data or request history.
+func (s *Service) Requests() RequestCounts {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	counts := s.counts
+	counts.Active = len(s.active)
+	return counts
+}
+
 // Service owns worker connections, bounded reverse probes and request cancellation.
 // The process owner calls Run once, Close to begin shutdown, and stops its RPC listeners.
 // Lock ordering is service mutex before registry mutex; network and cancellation
@@ -47,6 +63,7 @@ type Service struct {
 	running     bool
 	runDone     chan struct{}
 	active      map[Reservation]context.CancelFunc
+	counts      RequestCounts
 	idle        chan struct{}
 	connections map[connectionKey]*workerConnection
 	pending     map[string]bool
@@ -183,6 +200,7 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 	}
 	s.active[reservation] = cancel
 	concurrent := len(s.active)
+	s.counts.Peak = max(s.counts.Peak, concurrent)
 	usage := s.Usage
 	s.mu.Unlock()
 	var terminal *meshv1.Completed
@@ -200,6 +218,14 @@ func (s *Service) RunInference(req *meshv1.InferenceRequest, out grpc.ServerStre
 		var releaseUsage bool
 		s.mu.Lock()
 		delete(s.active, reservation)
+		switch status.Code(result) {
+		case codes.OK:
+			s.counts.Completed++
+		case codes.Canceled:
+			s.counts.Canceled++
+		default:
+			s.counts.Failed++
+		}
 		if s.registry.Release(reservation) {
 			s.enqueueLocked(reservation.WorkerID)
 		}

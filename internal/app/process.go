@@ -56,6 +56,7 @@ type Process struct {
 	advertiseErr                error // Why Agents cannot discover this Controller; nil when advertised.
 	apiBaseURL                  string
 	worker                      *worker.Service
+	controller                  *controller.Service
 	workerID                    string
 	contextTokens               int
 	startPressure               hardware.Pressure
@@ -65,6 +66,9 @@ type Process struct {
 	endpoint                    string
 	membership                  worker.MembershipStatus
 }
+
+// ControllerRequests reports session totals for a running Controller.
+func (p *Process) ControllerRequests() controller.RequestCounts { return p.controller.Requests() }
 
 // ControllerAddress is the endpoint for this process's own client.
 func (p *Process) ControllerAddress() string { return p.controllerAddress }
@@ -118,7 +122,7 @@ func (p *Process) Wait() error { <-p.done; return p.err }
 // Close is idempotent. It requests shutdown and joins all owned work.
 func (p *Process) Close() error { p.cancel(); return p.Wait() }
 
-func (p *Process) finish(ctx context.Context, results <-chan error, owners int, servers []*grpc.Server, listeners []net.Listener, svc *controller.Service, stopAdvertisement func(), stopAPI func() error) {
+func (p *Process) finish(ctx context.Context, results <-chan error, owners int, servers []*grpc.Server, listeners []net.Listener, stopAdvertisement func(), stopAPI func() error) {
 	var result error
 	select {
 	case <-ctx.Done():
@@ -151,8 +155,8 @@ func (p *Process) finish(ctx context.Context, results <-chan error, owners int, 
 	if stopAdvertisement != nil {
 		stopAdvertisement()
 	}
-	if svc != nil {
-		result = errors.Join(result, svc.Close())
+	if p.controller != nil {
+		result = errors.Join(result, p.controller.Close())
 	}
 	p.err = result
 	close(p.done)

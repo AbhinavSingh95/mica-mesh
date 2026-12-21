@@ -208,7 +208,6 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 		servers = append(servers, g)
 		return g
 	}
-	var controllerSvc *controller.Service
 	var stopAdvertisement func()
 	var stopAPI func() error
 	target := cfg.ControllerAddress
@@ -222,19 +221,19 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 		default:
 			registry = controller.NewRegistry(cfg.ModelDescriptor)
 		}
-		controllerSvc = controller.New(controllerID, registry)
-		controllerSvc.Usage = usage
+		p.controller = controller.New(controllerID, registry)
+		p.controller.Usage = usage
 		g := server()
-		meshv1.RegisterControllerServiceServer(g, controllerSvc)
+		meshv1.RegisterControllerServiceServer(g, p.controller)
 		launch(func() error { return serve(ctx, g, cl) })
-		launch(func() error { return controllerSvc.Run(ctx) })
+		launch(func() error { return p.controller.Run(ctx) })
 		p.controllerAddress = controllerEndpoint(cl.Addr())
 		p.advertisedControllerAddress = p.controllerAddress
 		target = p.controllerAddress
 		slog.Info("controller listening", "controller_id", controllerID, "controller_address", cl.Addr().String())
 		if sl != nil {
 			sessionServer := server(grpc.Creds(credentials.NewTLS(sessionTLS)))
-			meshv1.RegisterAgentSessionsServer(sessionServer, &controller.Sessions{Controller: controllerSvc, Authority: authority})
+			meshv1.RegisterAgentSessionsServer(sessionServer, &controller.Sessions{Controller: p.controller, Authority: authority})
 			launch(func() error { return serve(ctx, sessionServer, sl) })
 		}
 		if apiClient != nil {
@@ -296,7 +295,7 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 			slog.Info("Agent listening", "worker_id", id, "worker_address", wl.Addr().String())
 		}
 	}
-	go p.finish(ctx, results, owners, servers, []net.Listener{cl, wl, hl, sl}, controllerSvc, stopAdvertisement, stopAPI)
+	go p.finish(ctx, results, owners, servers, []net.Listener{cl, wl, hl, sl}, stopAdvertisement, stopAPI)
 	return p, nil
 }
 func joinWorker(ctx context.Context, svc *worker.Service, override, explicit string, listen net.Addr, local bool, resolve func(context.Context, string) (string, error), observe func(worker.MembershipStatus), endpointReady func(string), reconnect <-chan struct{}) error {

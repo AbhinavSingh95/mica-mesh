@@ -24,6 +24,7 @@ import (
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/client"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
 	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	mesh "github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	"github.com/AbhinavSingh95/mica-mesh/internal/testutil/fakeruntime"
@@ -573,6 +574,7 @@ func TestRemoteLargeContext(t *testing.T) {
 	withRemoteMesh(t, func(m *remoteMesh) {
 		mac, _ := m.enrol()
 		rt := fakeruntime.New()
+		rt.Events = []mesh.Event{{Kind: mesh.EventStarted}, {Kind: mesh.EventTextDelta, Text: "ready"}, {Kind: mesh.EventCompleted, FinishReason: "stop"}}
 		coder := config.ReleaseModels()[2]
 		m.cfg.ContextTokens = 32768
 		agent := m.startAgent(mac, coder.Model, rt)
@@ -599,6 +601,18 @@ func TestRemoteLargeContext(t *testing.T) {
 		}
 		if got := rt.Received(); len(got) != 1 || len(got[0].Messages) != 1 || got[0].Messages[0].Content != text {
 			t.Fatal("remote dispatch lost, truncated or duplicated message content")
+		}
+		c, err := connect.New(m.controller.APIBaseURL(), m.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		models, err := c.Models(m.ctx)
+		if err != nil || len(models) != 1 || models[0].ID != coder.ID || models[0].Context != 32768 || models[0].InputBytes != mesh.MaxInputBytes {
+			t.Fatalf("remote app settings: %+v, %v", models, err)
+		}
+		m.waitReady(agent, "")
+		if result, err := c.Test(m.ctx, coder.ID); err != nil || result.RequestID == "" || len(rt.Received()) != 2 {
+			t.Fatalf("remote stream check: %+v, %v", result, err)
 		}
 	})
 }
@@ -641,6 +655,9 @@ func TestRemoteModelRoutingAndRestart(t *testing.T) {
 		checkAPIModels(t, m.controller.APIBaseURL(), m.key, models[0].ID, models[1].ID)
 		post(m.ctx, models[0].ID, false, 429).Body.Close()
 		post(m.ctx, "unassigned", false, 404).Body.Close()
+		if counts := m.controller.ControllerRequests(); counts.Active != 2 || counts.Peak != 2 || counts.Failed != 0 {
+			t.Fatalf("admitted streams after busy and unknown-model rejections: %+v", counts)
+		}
 		cancel()
 		first.Body.Close()
 		close(gates[0])
@@ -671,6 +688,9 @@ func TestRemoteModelRoutingAndRestart(t *testing.T) {
 		waitForReadyAgent(t, m.controller)
 		checkAPIModels(t, m.controller.APIBaseURL(), m.key, models[1].ID)
 		post(m.ctx, models[0].ID, false, 503).Body.Close()
+		if counts := m.controller.ControllerRequests(); counts.Peak != 0 || counts.Failed != 0 {
+			t.Fatalf("restart retained session counts or counted a rejection: %+v", counts)
+		}
 		data, err := remote.UsageReport(m.dir)
 		if err != nil {
 			t.Fatal(err)

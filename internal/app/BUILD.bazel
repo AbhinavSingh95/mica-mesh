@@ -42,6 +42,7 @@ go_test(
     deps = [
         "//internal/client",
         "//internal/config",
+        "//internal/connect",
         "//internal/discovery",
         "//internal/protocol",
         "//internal/remote",
