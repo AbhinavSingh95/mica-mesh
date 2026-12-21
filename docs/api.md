@@ -128,7 +128,7 @@ The Agent applies the chat template and counts the tokens before generation. The
 
 For example, a 32,768-token window with 512 output tokens leaves 32,256 tokens for **all** input. Leave room for the template, system instructions and any files your app adds. Increasing a limit in your app cannot enlarge the Agent's window. See [Agent context selection](cli.md#release-models).
 
-When Agents serve the same model with different windows, the Controller uses the message size and requested output to select a compatible window. It can return 429 if the larger Agents are busy, even when a smaller Agent is idle.
+When Agents serve the same model with different windows, the Controller uses the message size and requested output to select a compatible window. It can return 429 if the larger Agents are busy, even when a smaller Agent is idle. Use `/agents` on the Controller to compare each Agent's limits and availability.
 
 If the request does not fit, the API returns 400 with code `invalid_request`. The mesh never truncates input. To fix the request, send fewer or shorter messages, or lower `max_completion_tokens`.
 

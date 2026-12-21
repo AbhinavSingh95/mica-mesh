@@ -151,6 +151,13 @@ type apiField struct {
 	label, key, value string
 }
 
+func contextLimits(tokens int) string {
+	if tokens <= 0 {
+		return "Unknown"
+	}
+	return fmt.Sprintf("%d tokens · %d KiB input", tokens, runtime.InputByteLimit(tokens)/1024)
+}
+
 // Display and copy the same values. Only the application endpoint belongs
 // here. The Agent session address and credentials must stay out of the list.
 func (s *sessionSnapshot) apiFields() []apiField {
@@ -180,7 +187,7 @@ func (s *sessionSnapshot) apiFields() []apiField {
 	for i, id := range ids {
 		title := "Model ID"
 		if tokens := s.modelContext(id); tokens > 0 {
-			title += fmt.Sprintf(" · %d tokens · %d KiB input", tokens, runtime.InputByteLimit(tokens)/1024)
+			title += " · " + contextLimits(tokens)
 		}
 		// A manually configured ID can contain terminal control characters.
 		// Never put hidden content or line breaks on the clipboard.
@@ -307,7 +314,13 @@ func (m *screen) agentsView() string {
 		}
 		label, action := m.workerStatus(w)
 		out += "\n\n" + m.styles.accent.Bold(true).Render(agentName(w.WorkerId)) + "  " + m.statusLabel(label)
-		out += "\n" + m.detailGroup("", [][2]string{{"Host", w.GetHardware().GetHostname()}, {"Endpoint", w.Endpoint}, {"Model", w.GetModel().GetId()}, {"Agent ID", w.WorkerId}})
+		out += "\n" + m.detailGroup("", [][2]string{
+			{"Host", w.GetHardware().GetHostname()},
+			{"Model", w.GetModel().GetId()},
+			{"Context", contextLimits(int(w.GetModel().GetContextTokens()))},
+			{"Endpoint", w.Endpoint},
+			{"Agent ID", w.WorkerId},
+		})
 		if detail := w.LastError; detail != "" {
 			out += "\n" + m.styles.failure.Render(cleanText(detail))
 		}

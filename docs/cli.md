@@ -173,10 +173,10 @@ mica-mesh status [--controller-address HOST:PORT] [--config PATH]
 
 ```text
 controller_id=ID
-worker_id="ID" hostname="HOST" architecture="ARCH" cpu="CPU" cpu_cores=N ram_bytes=N gpu="GPU" dedicated_gpu_memory_bytes=N unified_memory=BOOL endpoint="IP:PORT" state=STATE runtime_state=STATE active=BOOL active_request_id="ID" reserved_request_id="ID" capacity=1 model_id="ID" runtime_version="VERSION" heartbeat_age_ms=N error="TEXT"
+worker_id="ID" hostname="HOST" architecture="ARCH" cpu="CPU" cpu_cores=N ram_bytes=N gpu="GPU" dedicated_gpu_memory_bytes=N unified_memory=BOOL endpoint="ENDPOINT" state=STATE runtime_state=STATE active=BOOL active_request_id="ID" reserved_request_id="ID" capacity=1 model_id="ID" context_tokens=N runtime_version="VERSION" heartbeat_age_ms=N pause_reason="TEXT" error="TEXT"
 ```
 
-`state` is one of `WORKER_STATE_STARTING`, `WORKER_STATE_READY`, `WORKER_STATE_BUSY`, `WORKER_STATE_UNHEALTHY` or `WORKER_STATE_UNAVAILABLE`. Unknown hardware values show as `unknown`.
+`state` is one of `WORKER_STATE_STARTING`, `WORKER_STATE_READY`, `WORKER_STATE_BUSY`, `WORKER_STATE_PAUSED`, `WORKER_STATE_UNHEALTHY` or `WORKER_STATE_UNAVAILABLE`. Unknown hardware values show as `unknown`.
 
 ### run
 
@@ -316,7 +316,7 @@ In guided mode, type `/` to open the command menu. In the Controller, type `/` i
 | `/retry` | Both | Retry the operation that failed (same as **F5**). A setup retry does not start serving. |
 | `/roles` | Both | Stop this role and return to the role picker (same as **F3**) |
 | `/quit` | Both | Stop this role and exit |
-| `/agents` | Controller | Show Agent status, model, endpoint, identity and the command to connect an Agent. |
+| `/agents` | Controller | Show each Agent's status, model, context window, input limit, endpoint and ID. Get the command to connect an Agent. |
 | `/clear` | Controller | Clear completed test output. A cleanup warning stays. |
 | `/cancel` | Controller | Cancel the current request |
 | `/setup` | Agent | Check the model files and prepare them after your approval. The Agent stays stopped. |
