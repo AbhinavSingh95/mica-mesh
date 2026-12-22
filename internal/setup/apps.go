@@ -51,25 +51,43 @@ func (l Layout) AppProfile(app string) (_ connect.Profile, err error) {
 }
 
 func readAppProfile(dir *os.File, app string) (connect.Profile, error) {
-	file, err := openRegular(int(dir.Fd()), (connect.Profile{App: app}).Filename())
+	data, err := readAppFile(dir, (connect.Profile{App: app}).Filename())
 	if err != nil {
 		return connect.Profile{}, err
+	}
+	p, err := connect.ParseProfile(app, data)
+	if err != nil {
+		return connect.Profile{}, err
+	}
+	if p.App == "codex" {
+		catalog, err := readAppFile(dir, connect.CodexCatalog)
+		if err != nil || catalog != p.Catalog() {
+			return connect.Profile{}, errors.New("Codex catalog missing or changed. Check models.json.")
+		}
+	}
+	return p, nil
+}
+
+func readAppFile(dir *os.File, name string) (string, error) {
+	file, err := openRegular(int(dir.Fd()), name)
+	if err != nil {
+		return "", err
 	}
 	// The URL is bounded to 2048 bytes and the model ID to 256. Both may
 	// appear more than once. Reject unrelated or extended files.
 	const limit = 8 << 10
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err = errors.Join(err, file.Close()); err != nil {
-		return connect.Profile{}, err
+		return "", err
 	}
 	if len(data) > limit {
-		return connect.Profile{}, errors.New("App profile exceeds 8 KiB.")
+		return "", errors.New("App profile exceeds 8 KiB.")
 	}
-	return connect.ParseProfile(app, string(data))
+	return string(data), nil
 }
 
-// SaveAppProfile publishes one private file. A racing save or any existing
-// entry fails without replacing that entry.
+// SaveAppProfile publishes the profile last. The directory lock serializes
+// Mica saves and removals. Exclusive renames protect existing client files.
 func (l Layout) SaveAppProfile(p connect.Profile) (err error) {
 	data, err := p.Content()
 	if err != nil {
@@ -80,6 +98,25 @@ func (l Layout) SaveAppProfile(p connect.Profile) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, dir.Close()) }()
+	fd := int(dir.Fd())
+	if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return err
+	}
+	if p.App == "codex" {
+		if err = publishAppFile(dir, connect.CodexCatalog, p.Catalog()); err != nil {
+			return err
+		}
+	}
+	if err = publishAppFile(dir, p.Filename(), data); err != nil {
+		if p.App == "codex" {
+			err = errors.Join(err, unix.Unlinkat(fd, connect.CodexCatalog, 0))
+		}
+		return err
+	}
+	return dir.Sync()
+}
+
+func publishAppFile(dir *os.File, dest, data string) (err error) {
 	file, name, err := privateTemp(dir)
 	if err != nil {
 		return err
@@ -93,10 +130,7 @@ func (l Layout) SaveAppProfile(p connect.Profile) (err error) {
 		return err
 	}
 	fd := int(dir.Fd())
-	if err = renameExclusive(fd, name, fd, p.Filename()); err != nil {
-		return err
-	}
-	return dir.Sync()
+	return renameExclusive(fd, name, fd, dest)
 }
 
 // RemoveAppProfile rechecks the exact selection under the directory lock.
@@ -120,6 +154,11 @@ func (l Layout) RemoveAppProfile(p connect.Profile) (err error) {
 	}
 	if err = unix.Unlinkat(fd, p.Filename(), 0); err != nil {
 		return err
+	}
+	if p.App == "codex" {
+		if err = unix.Unlinkat(fd, connect.CodexCatalog, 0); err != nil {
+			return err
+		}
 	}
 	return dir.Sync()
 }

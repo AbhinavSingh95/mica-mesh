@@ -265,7 +265,7 @@ var options = []option{
 	{"--plain", "Run without the guided screen", "controller agent connect"},
 	{"--base-url URL", "Controller app URL ending in /v1", "connect"},
 	{"--test MODEL_ID", "Test one stream with --plain", "connect"},
-	{"--app NAME", "Preview setup for llm, aider, chat or curl with --plain", "connect"},
+	{"--app NAME", "Preview setup for codex, llm, aider, chat or curl with --plain", "connect"},
 	{"--model ID", "Select a listed model for --app", "connect"},
 	{"--controller", "Run the Controller service", "start"},
 	{"--worker", "Run the Agent service", "start"},
@@ -300,17 +300,17 @@ var commandSummaries = map[string]string{
        mica-mesh connect [--base-url URL] --plain --app NAME --model ID
 
 Choose this device or the Agent’s saved Controller (R).
-You can also paste a base URL or the full Chat Completions URL.
+Paste a base URL or the full Chat Completions or Responses URL.
 For HTTPS, paste the owner key or press Ctrl-K if a private key file is shown.
 Model availability updates every five seconds. Press R to refresh now.
 Press T to test the model or A to detect apps and preview setup.
-Save a separate profile for LLM or Aider Ask with S.
+Press S to save a separate profile for Codex, LLM or Aider Ask.
 On the Controller picker, press P to view or remove saved profiles.
 
 Plain mode defaults to http://127.0.0.1:8081/v1.
 For HTTPS with --plain or redirected output, set MICA_MESH_API_KEY.
 Print the model list as JSON or send one short streaming test with --test.
-Use --app llm, aider, chat or curl with --model to preview steps as JSON.
+Use --app codex, llm, aider, chat or curl with --model to preview steps as JSON.
 `,
 	"controller": `Usage: mica-mesh controller [--local] [--plain] [options]
 

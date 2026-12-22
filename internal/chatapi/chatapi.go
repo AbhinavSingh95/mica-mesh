@@ -1,5 +1,5 @@
-// Package chatapi serves the Controller's OpenAI-compatible Chat Completions
-// endpoint. Each HTTP request becomes one mesh request through the Controller's
+// Package chatapi serves the Controller's Chat Completions and Responses
+// endpoints. Each HTTP request becomes one mesh request through the Controller's
 // own gRPC service, so admission, Agent selection and cleanup stay unchanged.
 package chatapi
 
@@ -31,8 +31,9 @@ import (
 
 // Path is the Chat Completions route. ModelsPath lists the served models.
 const (
-	Path       = "/v1/chat/completions"
-	ModelsPath = "/v1/models"
+	Path          = "/v1/chat/completions"
+	ResponsesPath = "/v1/responses"
+	ModelsPath    = "/v1/models"
 )
 
 const (
@@ -166,16 +167,20 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.models(w, strings.TrimPrefix(r.URL.Path, ModelsPath))
 		return
-	case r.URL.Path != Path:
-		writeError(w, &apiError{http.StatusNotFound, "invalid_request_error", "not_found", "Use POST " + Path + " or GET " + ModelsPath + "."})
+	case r.URL.Path != Path && r.URL.Path != ResponsesPath:
+		writeError(w, &apiError{http.StatusNotFound, "invalid_request_error", "not_found", "Use POST " + Path + ", POST " + ResponsesPath + " or GET " + ModelsPath + "."})
 		return
 	case r.Method != http.MethodPost:
 		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, &apiError{http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "Use POST " + Path + "."})
+		writeError(w, &apiError{http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "Use POST " + r.URL.Path + "."})
 		return
 	}
 	id := uuid.NewString()
 	w.Header().Set("X-Request-Id", id)
+	if r.URL.Path == ResponsesPath {
+		h.responses(w, r, id)
+		return
+	}
 	in, req, includeUsage, apiErr := decode(w, r, id)
 	if apiErr != nil {
 		writeChatError(w, id, apiErr)
@@ -233,6 +238,7 @@ func (h *handler) models(w http.ResponseWriter, rest string) {
 		MaxInputBytes   int      `json:"max_input_bytes"`
 		MaxOutputTokens int      `json:"max_output_tokens"`
 		Capacity        capacity `json:"capacity"`
+		ResponseTools   bool     `json:"responses_tools,omitempty"`
 	}
 	// A cached list or 404 can hide a change in Agent membership.
 	w.Header().Set("Cache-Control", "no-store")
@@ -243,6 +249,7 @@ func (h *handler) models(w http.ResponseWriter, rest string) {
 			ID: m.ID, Object: "model", Created: h.created, OwnedBy: "mica-mesh",
 			ContextLength: m.ContextTokens, MaxInputBytes: runtime.InputByteLimit(m.ContextTokens),
 			MaxOutputTokens: runtime.MaxOutputTokens,
+			ResponseTools:   m.ResponseTools,
 			Capacity:        capacity{Ready: m.Ready, Busy: m.Busy, ReadyContext: m.ReadyContextTokens},
 		}
 		if rest == "/"+m.ID {
@@ -324,20 +331,25 @@ func (h *handler) stream(ctx context.Context, w http.ResponseWriter, req *meshv1
 
 var errAnswerTooLarge = errors.New("answer exceeds the JSON response bound")
 
-// decode reads one bounded JSON object and builds the mesh request. It checks
-// the HTTP form, the field names and types, and the conversions to the mesh
-// request. The mesh validates the messages, the ranges and the model.
-func decode(w http.ResponseWriter, r *http.Request, id string) (in chatRequest, req *meshv1.InferenceRequest, includeUsage bool, apiErr *apiError) {
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, *apiError) {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
-		return in, nil, false, &apiError{http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "The request body must be at most 256 KiB."}
+		return nil, &apiError{http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "The request body must be at most 256 KiB."}
 	}
 	if err != nil {
-		return in, nil, false, invalid("Could not read the request body. Send it again.")
+		return nil, invalid("Could not read the request body. Send it again.")
 	}
 	// encoding/json replaces invalid UTF-8; reject it so text reaches the model unchanged.
 	if !utf8.Valid(data) {
-		return in, nil, false, invalid("The request body must be UTF-8 JSON.")
+		return nil, invalid("The request body must be UTF-8 JSON.")
+	}
+	return data, nil
+}
+
+func decode(w http.ResponseWriter, r *http.Request, id string) (in chatRequest, req *meshv1.InferenceRequest, includeUsage bool, apiErr *apiError) {
+	data, apiErr := readBody(w, r)
+	if apiErr != nil {
+		return in, nil, false, apiErr
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	var fields map[string]json.RawMessage

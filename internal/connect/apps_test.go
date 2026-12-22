@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -69,7 +70,7 @@ func TestAiderUsesAskAndKeepsKeysOutOfProfile(t *testing.T) {
 }
 
 func TestGuideRejectsUnsafeCommandData(t *testing.T) {
-	for _, app := range []string{"llm", "aider", "chat", "curl"} {
+	for _, app := range []string{"llm", "aider", "chat", "curl", "codex"} {
 		for _, tc := range [][2]string{
 			{LocalURL, "--help"}, {LocalURL, "a;b"}, {LocalURL, "$(whoami)"}, {LocalURL, "a\nkey: x"},
 			{LocalURL, "a'quote"}, {LocalURL, "provider/model"}, {"https://a'b.example", "safe"},
@@ -137,7 +138,7 @@ func TestCurlUsesTheSelectedEndpointAndPromptsOnlyForHTTPS(t *testing.T) {
 func TestSavedAppProfiles(t *testing.T) {
 	for _, app := range []string{"aider", "llm"} {
 		for _, base := range []string{LocalURL, "https://mesh.example/v1"} {
-			p := Profile{app, base, "coder"}
+			p := Profile{App: app, Base: base, Model: "coder"}
 			data, err := p.Content()
 			if err != nil || !strings.Contains(data, base) || !strings.Contains(data, p.Model) {
 				t.Fatalf("profile: %s, %v", data, err)
@@ -168,9 +169,48 @@ func TestSavedAppProfiles(t *testing.T) {
 			}
 		}
 	}
-	for _, p := range []Profile{{"../llm", LocalURL, "coder"}, {"llm", "https://user:key@mesh.example/v1", "coder"}, {"aider", LocalURL, "$(echo unsafe)"}, {"llm", LocalURL, "a\\nb"}} {
+	for _, p := range []Profile{{"../llm", LocalURL, "coder", 0}, {"llm", "https://user:key@mesh.example/v1", "coder", 0}, {"aider", LocalURL, "$(echo unsafe)", 0}, {"llm", LocalURL, "a\\nb", 0}} {
 		if _, err := p.Content(); err == nil {
 			t.Fatalf("accepted %+v", p)
+		}
+	}
+}
+
+func TestCodexGuideRequiresCompatibleModelAndIsolatedProfile(t *testing.T) {
+	const id = "qwen2.5-coder-7b-instruct-q4_k_m"
+	for _, m := range []Model{
+		{ID: id, Context: 32768},
+		{ID: "other", Context: 32768, ResponseTools: true},
+		{ID: id, Context: 99999, ResponseTools: true},
+	} {
+		if _, err := Guide("codex", LocalURL, m); err == nil {
+			t.Fatal("offered unsupported model", m)
+		}
+	}
+	for _, base := range []string{LocalURL, "https://mesh.example/v1"} {
+		m := Model{ID: id, Context: 16384, ResponseTools: true}
+		steps, err := Guide("codex", base+"/responses", m)
+		if err != nil || len(steps) != 3 {
+			t.Fatalf("steps: %+v, %v", steps, err)
+		}
+		p, err := ParseProfile("codex", steps[0].Copy)
+		if err != nil || p.Model != id || p.Base != base || p.Context != m.Context {
+			t.Fatalf("profile: %+v, %v", p, err)
+		}
+		config, catalog, command := steps[0].Copy, steps[1].Copy, steps[2].Copy
+		firstRun := config + "\n[tui]\nscreen_reader_detection_done = true\n"
+		if got, err := ParseProfile("codex", firstRun); err != nil || got != p {
+			t.Fatalf("Codex first run prevented reconnect: %v", err)
+		}
+		if _, err := ParseProfile("codex", firstRun+"animations = false\n"); err == nil {
+			t.Fatal("accepted a customized Codex profile")
+		}
+		if !json.Valid([]byte(catalog)) || !strings.Contains(catalog, `"context_window": 16384`) || !strings.Contains(catalog, id) || !strings.Contains(config, `wire_api = "responses"`) || !strings.Contains(config, `sandbox_mode = "read-only"`) || !strings.Contains(command, "CODEX_HOME=") || !strings.Contains(command, "--profile mica --no-daemon") || !strings.Contains(command, p.header()) {
+			t.Fatal("missing profile, model or launch settings")
+		}
+		remote := strings.HasPrefix(base, "https:")
+		if strings.Contains(command, "read -rs") != remote || strings.Contains(config, `env_key = "MICA_MESH_API_KEY"`) != remote || strings.Contains(command, "--api-key") {
+			t.Fatal("incorrect key handling")
 		}
 	}
 }

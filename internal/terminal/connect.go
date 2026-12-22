@@ -13,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
 	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
@@ -30,6 +31,7 @@ const (
 	appGuide
 	chatFields
 	previewApp
+	previewFiles
 	savedApp
 	disconnectApp
 )
@@ -51,6 +53,7 @@ func (m *connectScreen) openApps() {
 	m.apps, m.unsupported = nil, nil
 	var missing []appChoice
 	for _, app := range []appChoice{
+		{"codex", "Codex CLI", "Experimental · Start in read-only mode.", "Detected", true},
 		{"llm", "LLM", "Save a separate text chat profile.", "Detected", true},
 		{"aider", "Aider Ask", "Save an Ask profile for code questions.", "Detected", true},
 		{"chat", "Chat apps", "Copy OpenAI-compatible settings.", "Manual setup", false},
@@ -58,6 +61,19 @@ func (m *connectScreen) openApps() {
 	} {
 		if m.models == nil {
 			if !app.managed {
+				continue
+			}
+		} else if app.id == "codex" {
+			if !found(app.id) {
+				continue
+			}
+			model := m.models[m.selection]
+			if model.ID != config.CoderID || !model.ResponseTools {
+				reason := "Choose Coder 7B"
+				if model.ID == config.CoderID {
+					reason = "Update the Controller"
+				}
+				m.unsupported = append(m.unsupported, "Codex CLI    "+reason)
 				continue
 			}
 		} else if app.id != "chat" && !found(app.id) {
@@ -79,7 +95,7 @@ func (m *connectScreen) openApps() {
 				}
 				continue
 			case !errors.Is(err, os.ErrNotExist):
-				app.status, app.detail = "Check file", "Open the manual guide or check the profile."
+				app.status, app.detail = "Check file", "Check the profile in Mica Mesh/Apps/"+app.id+"."
 			}
 		}
 		m.apps = append(m.apps, app)
@@ -88,9 +104,6 @@ func (m *connectScreen) openApps() {
 		return
 	}
 	m.apps = append(m.apps, missing...)
-	if found("codex") {
-		m.unsupported = append(m.unsupported, "Codex        Needs Responses API")
-	}
 	if found("claude") {
 		m.unsupported = append(m.unsupported, "Claude Code  Needs Claude API")
 	}
@@ -427,8 +440,8 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case previewApp, savedApp, disconnectApp:
-			m.profileKey(key)
-		case appGuide, chatFields:
+			return m, m.profileKey(key)
+		case appGuide, previewFiles, chatFields:
 			switch key {
 			case "up", "down":
 				if m.step == chatFields {
@@ -444,8 +457,10 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.SetClipboard(m.guide[m.page].Copy)
 			case "enter":
 				m.scroll, m.notice = 0, ""
-				if m.step == appGuide && m.page+1 < len(m.guide) {
+				if m.step != chatFields && m.page+1 < len(m.guide) {
 					m.page++
+				} else if m.step == previewFiles {
+					m.step, m.guide = previewApp, nil
 				} else {
 					m.step, m.guide = appSettings, nil
 					if m.models == nil {
@@ -542,9 +557,11 @@ func (m *connectScreen) escape(exit bool) tea.Cmd {
 		return tea.Quit
 	}
 	switch m.step {
-	case appGuide, chatFields:
-		if m.step == appGuide && m.page > 0 {
+	case appGuide, previewFiles, chatFields:
+		if m.step != chatFields && m.page > 0 {
 			m.page--
+		} else if m.step == previewFiles {
+			m.step, m.guide = previewApp, nil
 		} else {
 			m.step, m.guide = chooseApp, nil
 		}
@@ -684,7 +701,7 @@ func (m *connectScreen) settingsView() string {
 	} else if m.result.Total == 0 {
 		body += "\nT sends one short test prompt."
 	}
-	body += "\n\n" + m.styles.strong.Render("OpenAI-compatible") + " · Text only"
+	body += "\n\n" + m.styles.strong.Render("OpenAI-compatible") + " · Chat Completions"
 	for _, field := range m.fields() {
 		label := "[" + field.key + "] " + field.label
 		if m.roomy() && len(field.value)+23 <= m.contentWidth() {
@@ -726,7 +743,7 @@ func (m *connectScreen) chatFieldsView() string {
 
 func (m *connectScreen) scrollable() bool {
 	switch m.step {
-	case appSettings, appGuide, chatFields, previewApp, savedApp, disconnectApp:
+	case appSettings, appGuide, previewFiles, chatFields, previewApp, savedApp, disconnectApp:
 		return true
 	}
 	return false
@@ -749,7 +766,7 @@ func (m *connectScreen) content() (string, int) {
 		if len(value) > w-4 {
 			value = "…" + value[len(value)-w+5:]
 		}
-		body = m.heading("Controller URL", "App connection") + "\n\n› " + value + "▏\n\nUse the base URL or full chat endpoint."
+		body = m.heading("Controller URL", "App connection") + "\n\n› " + value + "▏\n\nUse the base URL or full endpoint."
 		footer = "Enter Continue · Ctrl-U Clear · Esc Back"
 	case enterKey:
 		body = m.heading("Owner API key", "Session only") + "\n" + m.styles.muted.Render(m.base)
@@ -822,7 +839,11 @@ func (m *connectScreen) content() (string, int) {
 			if m.roomy() {
 				label += "  ·  " + app.status
 			}
-			body += m.choice(label, app.detail, app.status, m.app == i)
+			row := m.choice(label, app.detail, app.status, m.app == i)
+			if m.roomy() && m.height < 28 && i > 0 {
+				row = strings.TrimPrefix(row, "\n")
+			}
+			body += row
 		}
 		if len(m.unsupported) > 0 {
 			if m.roomy() {
@@ -838,7 +859,7 @@ func (m *connectScreen) content() (string, int) {
 	case chatFields:
 		body = m.chatFieldsView()
 		footer = "↑/↓ Field · C Copy · Enter Done · Esc Back"
-	case appGuide:
+	case appGuide, previewFiles:
 		step := m.guide[m.page]
 		if len(m.guide) == 1 {
 			body = m.heading(step.Title, m.apps[m.app].title)

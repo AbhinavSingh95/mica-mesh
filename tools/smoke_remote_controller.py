@@ -63,12 +63,15 @@ def check(cli, state):
         status, detail = request("GET", "/v1/models/" + model, owner)
         assert status == 404 and detail["error"]["code"] == "model_not_found"
         for method, path in [("GET", "/v1/models"), ("GET", "/v1/models/" + model),
-                             ("POST", "/v1/chat/completions")]:
+                             ("POST", "/v1/chat/completions"), ("POST", "/v1/responses")]:
             for key in (None, "wrong"):
                 status, error = request(method, path, key, "{}")
                 assert status == 401 and error["error"]["code"] == "invalid_api_key"
         body = {"model": model, "messages": [{"role": "user", "content": "Hello"}]}
         status, error = request("POST", "/v1/chat/completions", owner, json.dumps(body))
+        assert status == 503 and error["error"]["code"] == "mesh_unavailable"
+        body = {"model": model, "input": "Hello", "store": False}
+        status, error = request("POST", "/v1/responses", owner, json.dumps(body))
         assert status == 503 and error["error"]["code"] == "mesh_unavailable"
     finally:
         process.send_signal(signal.SIGINT)

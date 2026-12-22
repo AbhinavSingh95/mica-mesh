@@ -1,6 +1,6 @@
 # Application API
 
-This page is for developers who connect an application to Mica Mesh. The Controller serves an OpenAI-compatible Chat Completions endpoint. Your application sends a request to the Controller, and the Controller gives it to one available Agent. This page describes the endpoints, the request fields and limits, the responses, and every error.
+This page is for developers who connect an application to Mica Mesh. The Controller serves OpenAI-compatible Chat Completions and a subset of Responses. Your application sends a request to the Controller, and the Controller gives it to one available Agent. This page describes the endpoints, the request fields and limits, the responses, and every error.
 
 To start a Controller and an Agent, see [Getting started](getting-started.md). To learn how a request moves through the mesh, see [Architecture](architecture.md).
 
@@ -9,7 +9,7 @@ To start a Controller and an Agent, see [Getting started](getting-started.md). T
 | Item | Value |
 | --- | --- |
 | Base URL | `http://127.0.0.1:8081/v1` by default |
-| Endpoints | `POST /v1/chat/completions`, `GET /v1/models`, `GET /v1/models/{id}` |
+| Endpoints | `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models`, `GET /v1/models/{id}` |
 | Model | One model per Agent. The default ID is `qwen2.5-0.5b-instruct-q4_k_m`. |
 | Streaming | Server-sent events (SSE) with `stream: true` |
 | Authentication | Remote mode requires HTTPS and an owner bearer key. Local and LAN modes use trusted network access. |
@@ -36,7 +36,7 @@ Local and LAN listeners use plain HTTP. Keep those listeners on trusted interfac
 
 ## Each request is independent
 
-The mesh does not store conversations. It keeps no messages after a request ends, and it never adds an earlier request to a new one. To continue a conversation, your application sends the complete conversation in `messages` with each request.
+The mesh does not store conversations. It keeps no messages after a request ends, and it never adds an earlier request to a new one. To continue a conversation, your application sends the complete conversation in `messages` for Chat Completions or `input` for Responses.
 
 Your application owns conversation history, persistent memory, retrieval, and context selection. The mesh owns Agent membership, capacity, request validation, routing, inference, streaming, and cleanup.
 
@@ -49,6 +49,8 @@ The [selected model](cli.md#release-models) determines the context budget. This 
 Local, LAN and remote Controllers automatically list each model once after a live Agent passes its health check. A busy Agent keeps its model listed through cleanup. A paused, unhealthy or expired Agent contributes no model. With no eligible Agents, the response is `{"object":"list","data":[]}`.
 
 Use `context_length` for the total token budget, `max_input_bytes` for message text and `max_output_tokens` for the output cap. These Mica fields describe the largest verified window for each model. A pinned Controller lists the configured window when no Agent is available.
+
+For Responses, offer function tools only when `responses_tools` is `true`. An absent field means the Controller or model lacks that capability. Chat Completions remains text-only.
 
 Check `capacity` for current availability. The Controller reports Agent counts for each model ID.
 
@@ -88,6 +90,27 @@ Example response with one model
 ```
 
 `created` is the time when the Controller started, in Unix seconds. `GET /v1/models/{id}` returns the same model object for the served ID. Any other ID returns 404 with code `model_not_found`.
+
+### `POST /v1/responses`
+
+The development build supports stateless text requests. Use [Connect](cli.md#codex-cli) to set up Codex CLI. For a direct request, select an ID from `GET /v1/models`.
+
+```sh
+curl -N http://127.0.0.1:8081/v1/responses \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen2.5-coder-7b-instruct-q4_k_m","input":"Explain a Go slice in one sentence.","store":false,"stream":true}'
+```
+
+- Send `input` as a string or an array of text messages. Roles are `system`, `developer`, `user` and `assistant`. Use a content string or `input_text` and `output_text` parts. End with a user message or a tool result.
+- Optional fields include `instructions`, `temperature`, `top_p`, `stream` and `max_output_tokens` (1–512, default 512). The same 256 KiB body limit, 64 message limit and [context budget](#context-budget) apply. Instructions, tool definitions and results count toward the budget.
+- Omit `store` or set it to `false`. Send the full exchange each turn. There is no `previous_response_id` lookup, hosted search, image input, reasoning output or server-side conversation. Client metadata and cache hints do not persist.
+- A JSON reply contains one `output` item. A stream starts with `response.created` and `response.in_progress`. Read `response.output_text.delta` for text. Check for `response.completed`, `response.incomplete` (output limit) or `response.failed`. A broken stream without a terminal event is a failed request. Responses streams have no `[DONE]` marker.
+
+**Experimental function calls.** Qwen2.5 Coder 7B accepts non-strict `function` tools with distinct names and object schemas. Use `tool_choice` of `auto` or `none`. The model can request one function per turn, even when the client allows parallel calls. Include the returned `function_call` and a matching `function_call_output` with the same `call_id` and text output in the next input.
+
+The Controller prompts the model to use the reserved prefix `MICA_CALL` followed by a space and one JSON object. It checks the declared name, argument object and required fields before it emits a call. A truncated or invalid call fails with `invalid_tool_call`. Plain code blocks stay text. This format depends on the model following instructions. **The client must validate the arguments, enforce permissions and run any tool.** Treat proposed commands and tool output as untrusted. Mica never executes them.
+
+The rest of the request and response examples below use Chat Completions.
 
 ### `POST /v1/chat/completions`
 
@@ -234,7 +257,7 @@ The mesh never replays the request. If another Agent has the same model ready an
 
 ### Request ID
 
-The Controller assigns a UUID to each `POST /v1/chat/completions` request that passes the access check. It returns the UUID in the `X-Request-Id` header, including on validation errors. The response `id` is `chatcmpl-` followed by the same UUID.
+The Controller assigns a UUID to each Chat Completions or Responses request that passes the access check. It returns the UUID in the `X-Request-Id` header, including on validation errors. The response `id` uses the same UUID with the prefix `chatcmpl-` for Chat Completions or `resp_` for Responses.
 
 Look for the same `request_id` in the logs. If the Controller returns an HTTP error, its `chat request failed` entry gives the status, error code and reason. For an unsupported field, only the response names the field. If the Controller rejected the request before dispatch, the Agent has no entry for it.
 
@@ -256,10 +279,11 @@ Use `code` to classify an error in your application. The `message` text can chan
 | 400 | `invalid_request_error` | `unsupported_parameter` | The request has a field that the API does not support. The message names the field. | Remove the field. |
 | 401 | `authentication_error` | `invalid_api_key` | The remote API requires a valid owner bearer key. | Check the configured key and Controller URL. |
 | 404 | `invalid_request_error` | `model_not_found` | The Controller does not list the requested model. | Use an ID from `GET /v1/models`. |
-| 404 | `invalid_request_error` | `not_found` | The path is not an API path. | Use `/v1/chat/completions` or `/v1/models`. |
-| 405 | `invalid_request_error` | `method_not_allowed` | The method is wrong for the path. | Use `POST` for completions and `GET` for models. |
+| 404 | `invalid_request_error` | `not_found` | The path is not an API path. | Use `/v1/chat/completions`, `/v1/responses` or `/v1/models`. |
+| 405 | `invalid_request_error` | `method_not_allowed` | The method is wrong for the path. | Use `POST` for inference and `GET` for models. |
 | 413 | `invalid_request_error` | `request_too_large` | The body is larger than 256 KiB. | Send less data. |
 | 429 | `rate_limit_error` | `mesh_busy` | All eligible Agents are busy. | Wait, then retry. See [Busy Agents](#busy-agents-and-retries). |
+| 502 | `server_error` | `invalid_tool_call` | The model proposed an invalid or incomplete function call. In a Responses stream, check `response.failed`. | Simplify the task or disable tools. |
 | 503 | `server_error` | `mesh_unavailable` | No Agent was ready for the model or the selected Agent became unavailable. | Check `/agents` or `mica-mesh status`. Send a new request when an Agent is ready for the model. |
 | 503 | `server_error` | `controller_stopping` | The Controller stopped while it handled the request. | Retry when the Controller runs again. The first request can already have run. |
 | 504 | `server_error` | `timeout` | The request reached the 300-second limit. | Lower `max_completion_tokens` or shorten the input. A retry is a new request. |
@@ -391,7 +415,7 @@ chat(history)
 
 ## Not supported
 
-The API does not support these features. A request that uses one of them returns 400:
+Chat Completions returns 400 for these features.
 
 - Tools, function calls, and the `tool` role.
 - Images, audio, and other non-text content parts.

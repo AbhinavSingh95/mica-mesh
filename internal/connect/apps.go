@@ -35,6 +35,20 @@ func Guide(app, base string, model Model) ([]Step, error) {
 		return nil, errors.New("Use the individual app settings for this URL or model ID.")
 	}
 	switch app {
+	case "codex":
+		if !model.ResponseTools {
+			return nil, errors.New("Codex needs a Controller and model with function calling.")
+		}
+		p := Profile{App: app, Base: base, Model: model.ID, Context: model.Context}
+		body, err := p.Content()
+		if err != nil {
+			return nil, err
+		}
+		return []Step{
+			{p.Filename(), "Save both files in ~/Library/Application Support/Mica Mesh/Apps/codex/.", body},
+			{CodexCatalog, "Model limits and instructions. Codex runs the tools.", p.Catalog()},
+			p.codexLaunch(),
+		}, nil
 	case "llm":
 		return llmGuide(base, model.ID), nil
 	case "aider":
@@ -44,7 +58,7 @@ func Guide(app, base string, model Model) ([]Step, error) {
 	case "curl":
 		return []Step{curlExample(base, model.ID)}, nil
 	default:
-		return nil, errors.New("choose --app llm, aider, chat or curl")
+		return nil, errors.New("choose --app codex, llm, aider, chat or curl")
 	}
 }
 

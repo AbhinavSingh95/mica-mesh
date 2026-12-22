@@ -452,7 +452,7 @@ func TestConnectChecksCommandsOnlyWhenAppsOpens(t *testing.T) {
 	press('a')
 	for _, size := range [][2]int{{80, 24}, {40, 12}} {
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		for _, want := range []string{"› Aider Ask", "Detected", "Guide only", "Chat apps", "Codex", "Needs Responses API", "Claude Code", "Needs Claude API", "Esc Back"} {
+		for _, want := range []string{"› Aider Ask", "Detected", "Guide only", "Chat apps", "Codex", "Choose Coder 7B", "Claude Code", "Needs Claude API", "Esc Back"} {
 			if v := view(); !strings.Contains(v, want) {
 				t.Fatalf("missing %q at %v:\n%s", want, size, v)
 			}
@@ -550,5 +550,59 @@ func TestConnectSaveAndDisconnectOffline(t *testing.T) {
 	}
 	if got, err := os.ReadFile(file); err != nil || string(got) != "manual edit" {
 		t.Fatal("removed a changed file")
+	}
+}
+
+func TestCodexPreviewSaveAndOfflineDisconnect(t *testing.T) {
+	apps := useAppHome(t)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	if err := os.WriteFile(filepath.Join(bin, "codex"), nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	m := &connectScreen{
+		display: display{width: 80, height: 24}, step: appSettings, jobs: make(chan connectJob, 1),
+		models: []connect.Model{{ID: "qwen2.5-coder-7b-instruct-q4_k_m", Context: 32768}},
+		base:   "https://mesh.example/v1", key: "session-secret",
+	}
+	m.setTheme(true)
+	press := func(want string, keys ...rune) {
+		t.Helper()
+		for _, k := range keys {
+			m.Update(tea.KeyPressMsg{Code: k})
+		}
+		v := m.View().Content
+		if !strings.Contains(v, want) || strings.Contains(v, "session-secret") || len(m.jobs) != 0 {
+			t.Fatalf("want %q, got %s", want, v)
+		}
+	}
+	press("Update the Controller", 'a')
+	press("Apps", tea.KeyEscape)
+	m.models[0].ResponseTools = true
+	press("› Codex CLI", 'a')
+	press("32K context", tea.KeyEnter)
+	press("mica.config.toml", 'g')
+	press("models.json", tea.KeyEnter)
+	press("S Save", tea.KeyEnter)
+	if _, err := os.Stat(apps); !os.IsNotExist(err) {
+		t.Fatal("preview wrote a file")
+	}
+	press("Profile saved", 's')
+	press("C Copy command")
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'c'})
+	if cmd == nil {
+		t.Fatal("missing launch command")
+	}
+	press("Copy requested")
+	press("Start Codex", tea.KeyEnter)
+	press("Apps", tea.KeyEscape, tea.KeyEscape)
+	m.models[0].Context = 8192
+	press("Different profile", 'a', tea.KeyEnter, tea.KeyEnter)
+	press("Saved apps", tea.KeyEscape, tea.KeyEscape, tea.KeyEscape, 'p')
+	press("No saved apps", tea.KeyEnter, 'd', 'y')
+	for _, file := range []string{"mica.config.toml", "models.json"} {
+		if _, err := os.Stat(filepath.Join(apps, "codex", file)); !os.IsNotExist(err) {
+			t.Fatal(file, "still exists")
+		}
 	}
 }

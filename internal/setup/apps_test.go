@@ -72,3 +72,41 @@ func TestAppProfileRefusesLinkedDirectory(t *testing.T) {
 		t.Fatal("saved outside the managed directory")
 	}
 }
+
+func TestCodexProfileProtectsBothFiles(t *testing.T) {
+	l := Layout{DataRoot: filepath.Join(canonicalTempDir(t), "data")}
+	p := connect.Profile{App: "codex", Base: connect.LocalURL, Model: "qwen2.5-coder-7b-instruct-q4_k_m", Context: 32768}
+	if err := l.SaveAppProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := l.AppProfile("codex"); err != nil || got != p {
+		t.Fatalf("saved %+v, %v", got, err)
+	}
+	dir := filepath.Join(l.DataRoot, "Apps", "codex")
+	catalog := filepath.Join(dir, connect.CodexCatalog)
+	profile := filepath.Join(dir, p.Filename())
+	if err := os.WriteFile(catalog, []byte("manual edit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.AppProfile("codex"); err == nil || l.RemoveAppProfile(p) == nil || l.SaveAppProfile(p) == nil {
+		t.Fatal("accepted a changed catalog")
+	}
+	if got, err := os.ReadFile(catalog); err != nil || string(got) != "manual edit" {
+		t.Fatal("changed catalog overwritten")
+	}
+	if err := os.Remove(catalog); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profile, []byte("unrelated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if l.SaveAppProfile(p) == nil {
+		t.Fatal("replaced another file")
+	}
+	if _, err := os.Stat(catalog); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("partial save left the catalog")
+	}
+	if data, err := os.ReadFile(profile); err != nil || string(data) != "unrelated" {
+		t.Fatal("overwrote user settings")
+	}
+}

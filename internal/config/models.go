@@ -2,6 +2,9 @@ package config
 
 import mesh "github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 
+// CoderID identifies the release tested with serial function calls.
+const CoderID = "qwen2.5-coder-7b-instruct-q4_k_m"
+
 // ReleaseModel pins the download and the descriptor an Agent may advertise.
 type ReleaseModel struct {
 	mesh.Model
@@ -62,7 +65,7 @@ func ReleaseModels() []ReleaseModel {
 			Name:    "Qwen2.5 Coder 7B",
 			Purpose: "Code and review",
 			Model: mesh.Model{
-				ID:            "qwen2.5-coder-7b-instruct-q4_k_m",
+				ID:            CoderID,
 				SHA256:        "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c",
 				ContextTokens: 8192,
 			},
