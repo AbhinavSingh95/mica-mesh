@@ -13,8 +13,8 @@ Applications use an OpenAI-compatible Chat Completions API. Local and LAN deploy
 
 ```mermaid
 flowchart LR
-    app["Application"] -- "Chat Completions (HTTP)" --> controller["Controller"]
-    cli["mica-mesh CLI"] -- "gRPC" --> controller
+    app["Application or mica-mesh connect"] -- "Chat Completions (HTTP)" --> controller["Controller"]
+    cli["mica-mesh run"] -- "gRPC" --> controller
     controller -- "gRPC" --> agent1["Agent on Mac 1"]
     controller -- "gRPC" --> agent2["Agent on Mac 2"]
     agent1 --> runtime1["llama.cpp with Metal"]
@@ -47,9 +47,9 @@ A maintainer provides the package. Install it, then open a new terminal.
 1. Run `mica-mesh` and select **Controller**. Press **Enter** on **This device only**. The Controller shows **Waiting for Agents**.
 2. In a second terminal, run `mica-mesh` and select **Agent**. Choose **Qwen2.5 0.5B**, then **This device only**.
 3. At **Review setup**, the Agent checks for a prepared model. If it needs preparation, press **D** for file details, **Esc** to return and **Y** to approve. Press **S** to start serving.
-4. When the Controller shows **1 ready**, type a prompt and press **Enter**. The answer streams in the Controller terminal.
+4. When the Controller shows **1 ready**, run [`mica-mesh connect`](docs/cli.md#connect) in a new terminal. Press **Enter** on **This device**. If several models appear, choose one. Press **T** to test it. **Stream verified** confirms that the app API returned a complete response.
 
-Keep both terminals open. In the Controller, use `/agents` for connection instructions and `/api` for the URLs and model IDs your app can use.
+Keep the Controller and Agent running. Connect can close after the test. Press **A** in the Controller for Agents, **U** for usage or **L** for logs.
 
 To join a remote Controller, select **Agent**, choose a model, then select **Remote Controller**. See [Join a remote Controller](docs/getting-started.md#join-a-remote-controller) for the invitation and app setup steps.
 

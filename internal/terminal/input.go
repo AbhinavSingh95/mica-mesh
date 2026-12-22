@@ -5,11 +5,9 @@ import (
 	"io"
 	"os"
 	"unicode/utf8"
-
-	"github.com/AbhinavSingh95/mica-mesh/internal/client"
 )
 
-const promptLimit = client.MaxPromptBytes
+const promptLimit = 16 * 1024
 const escapeLimit = 4 * 1024
 const pasteStart = "\x1b[200~"
 const pasteEnd = "\x1b[201~"

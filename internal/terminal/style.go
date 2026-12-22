@@ -13,10 +13,16 @@ import (
 type screenStyles struct {
 	accent, muted, ready, waiting, failure lipgloss.Style
 	border, selected, composer             lipgloss.Style
-	band, code, strong, glint              lipgloss.Style // Transcript and motion.
+	strong                                 lipgloss.Style
 }
 
-func (m *screen) setTheme(dark bool) {
+// display shares terminal sizing, colours and controls across the guided tools.
+type display struct {
+	width, height int
+	styles        screenStyles
+}
+
+func (m *display) setTheme(dark bool) {
 	choose := lipgloss.LightDark(dark)
 	accent := choose(lipgloss.Color("#00766C"), lipgloss.Color("#59DDC5"))
 	muted := choose(lipgloss.Color("#526B66"), lipgloss.Color("#9BB4AE"))
@@ -31,13 +37,15 @@ func (m *screen) setTheme(dark bool) {
 		border:   lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border),
 		selected: lipgloss.NewStyle().Foreground(accent).Background(choose(lipgloss.Color("#DFEFE9"), lipgloss.Color("#173A34"))),
 		composer: lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Background(surface),
-		band:     lipgloss.NewStyle().Foreground(accent).Background(surface).Bold(true),
-		code:     lipgloss.NewStyle().Foreground(choose(lipgloss.Color("#6F4A9E"), lipgloss.Color("#C7A6F2"))),
-		strong:   lipgloss.NewStyle().Bold(true),
-		glint:    lipgloss.NewStyle().Foreground(choose(lipgloss.Color("#003D38"), lipgloss.Color("#C9FFF4"))).Bold(true),
+
+		strong: lipgloss.NewStyle().Bold(true),
 	}
+}
+
+func (m *screen) setTheme(dark bool) {
+	m.display.setTheme(dark)
 	styles := textarea.DefaultStyles(dark)
-	styles.Focused.Base = lipgloss.NewStyle().Background(surface)
+	styles.Focused.Base = lipgloss.NewStyle().Background(m.styles.composer.GetBackground())
 	styles.Focused.CursorLine = lipgloss.NewStyle()
 	styles.Focused.Prompt = m.styles.accent
 	styles.Focused.Placeholder = m.styles.muted
@@ -48,16 +56,16 @@ func (m *screen) setTheme(dark bool) {
 	styles.Cursor.Color = nil
 	m.prompt.SetStyles(styles)
 	m.command.SetStyles(styles)
-	m.progress.FullColor, m.progress.EmptyColor = accent, border
+	m.progress.FullColor, m.progress.EmptyColor = m.styles.accent.GetForeground(), m.styles.border.GetBorderTopForeground()
 }
 
-func (m *screen) roomy() bool { return m.width >= 60 && m.height >= 24 }
+func (m *display) roomy() bool { return m.width >= 60 && m.height >= 24 }
 
 // All panels use the available width inside the two-cell side margins.
 // Wrapping and cursor placement share this coordinate system.
-func (m *screen) contentWidth() int { return max(1, m.width-4) }
+func (m *display) contentWidth() int { return max(1, m.width-4) }
 
-func (m *screen) section(label string) string {
+func (m *display) section(label string) string {
 	return m.styles.muted.Render(strings.ToUpper(label))
 }
 
@@ -77,23 +85,6 @@ func (m *screen) activity() string {
 	return frames[uint64(m.clock().UnixMilli()/int64(motionFrame/time.Millisecond))%uint64(len(frames))]
 }
 
-// shimmer sweeps a bright band across a short status word, so long work looks
-// alive between text updates. The word itself never changes.
-func (m *screen) shimmer(word string) string {
-	runes := []rune(word)
-	step := int(m.clock().UnixMilli() / int64(motionFrame/time.Millisecond))
-	at := step%(len(runes)+6) - 3 // Pause briefly off each end.
-	var b strings.Builder
-	for i, r := range runes {
-		style := m.styles.accent
-		if i >= at-1 && i <= at+1 {
-			style = m.styles.glint
-		}
-		b.WriteString(style.Render(string(r)))
-	}
-	return b.String()
-}
-
 func (m *screen) statusLabel(label string) string {
 	s := m.styles.waiting
 	switch label {
@@ -106,7 +97,7 @@ func (m *screen) statusLabel(label string) string {
 }
 
 // Share the mark's rows with the heading. Compact screens use one line.
-func (m *screen) heading(title, subtitle string) string {
+func (m *display) heading(title, subtitle string) string {
 	name := m.styles.accent.Bold(true).Render(title)
 	if !m.roomy() {
 		return name + m.styles.muted.Render(" · "+subtitle)

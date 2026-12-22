@@ -1,0 +1,554 @@
+package terminal
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
+	"github.com/charmbracelet/x/ansi"
+)
+
+func TestConnectKeepsKeysPrivateAndTestsOnlyOnRequest(t *testing.T) {
+	m := &connectScreen{display: display{width: 80, height: 24}, jobs: make(chan connectJob, 1)}
+	m.setTheme(true)
+	press := func(code rune) { m.Update(tea.KeyPressMsg{Code: code}) }
+	m.Update(tea.PasteMsg{Content: "https://mesh.example.org/v1/chat/completions"})
+	if m.base != "https://mesh.example.org/v1" || len(m.jobs) != 0 {
+		t.Fatal("pasting the full app endpoint must preview the base URL before connecting")
+	}
+	press(tea.KeyEnter)
+	m.Update(tea.PasteMsg{Content: "private-key"})
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Owner API key") || strings.Contains(view, "private-key") || len(m.jobs) != 0 {
+		t.Fatal(view)
+	}
+	press(tea.KeyEnter)
+	if len(m.jobs) != 1 || (<-m.jobs).model != "" {
+		t.Fatal("connecting must only list models")
+	}
+	a, b := connect.Model{ID: "first", Context: 2048}, connect.Model{ID: "second", Context: 8192}
+	m.Update(connectResult{models: []connect.Model{a, b}})
+	press(tea.KeyDown)
+	press('r')
+	if len(m.jobs) != 1 || (<-m.jobs).model != "" {
+		t.Fatal("refresh sent inference")
+	}
+	m.Update(connectResult{models: []connect.Model{b, a}})
+	press(tea.KeyEnter)
+	for key, want := range map[rune]string{'m': "second", 'b': m.base, 'c': m.base + "/chat/completions"} {
+		_, cmd := m.Update(tea.KeyPressMsg{Code: key, Text: string(key)})
+		if cmd == nil || fmt.Sprint(cmd()) != want {
+			t.Errorf("copy %c did not target %s", key, want)
+		}
+	}
+	if len(m.jobs) != 0 {
+		t.Fatal("copying settings ran inference")
+	}
+	press('t')
+	press('t')
+	if len(m.jobs) != 1 || (<-m.jobs).model != "second" {
+		t.Fatal("test changed model or ran twice")
+	}
+	press(tea.KeyEscape)
+	if len(m.pending) != 1 {
+		t.Fatal("test was not canceled")
+	}
+	m.Update(connectResult{})
+	press(tea.KeyEscape)
+	press(tea.KeyEscape)
+	if m.key != "" || m.step != chooseEndpoint {
+		t.Fatal("key retained across endpoints")
+	}
+}
+
+func TestCompactConnectRefreshAndSettings(t *testing.T) {
+	m := &connectScreen{display: display{width: 40, height: 12}, jobs: make(chan connectJob, 1)}
+	m.setTheme(true)
+	press := func(code rune) { m.Update(tea.KeyPressMsg{Code: code}) }
+	view := func() string { return ansi.Strip(m.View().Content) }
+	m.Update(tea.PasteMsg{Content: "https://mesh.example.org#secret"})
+	if m.base != "" || strings.Contains(view(), "secret") {
+		t.Fatal("invitation exposed in URL field")
+	}
+	m.Update(tea.PasteMsg{Content: "some-private-token"})
+	if strings.Contains(view(), "some-private-token") {
+		t.Fatal("a pasted key appeared in the URL field")
+	}
+	press(tea.KeyEnter)
+	if len(m.jobs) != 1 || (<-m.jobs).model != "" || m.base != connect.LocalURL {
+		t.Fatal("default did not select the local URL")
+	}
+	m.Update(connectResult{models: []connect.Model{}})
+	if !strings.Contains(view(), "Waiting for Agents") || !strings.Contains(view(), "R Refresh") {
+		t.Fatal(view())
+	}
+	press('r')
+	if len(m.jobs) != 1 {
+		t.Fatal("refresh did not start")
+	}
+	<-m.jobs
+	m.Update(connectResult{models: []connect.Model{{ID: "first"}, {ID: "second", Context: 8192}}})
+	press(tea.KeyDown)
+	if !strings.Contains(view(), "second") || !strings.Contains(view(), "8192 tokens") {
+		t.Fatal(view())
+	}
+	press(tea.KeyEnter)
+	if !strings.Contains(view(), "one short test") || !strings.Contains(view(), "A Apps") {
+		t.Fatal(view())
+	}
+	for range 15 {
+		press(tea.KeyPgDown)
+	}
+	if !strings.Contains(view(), "8192 tokens") || !strings.Contains(view(), "Esc Models (2)") {
+		t.Fatal(view())
+	}
+	press('m')
+	if !strings.Contains(view(), "Copy requested") {
+		t.Fatal(view())
+	}
+	press(tea.KeyEscape)
+	press('r')
+	if len(m.jobs) != 1 {
+		t.Fatal("refresh did not start")
+	}
+	<-m.jobs
+	m.Update(connectResult{err: fmt.Errorf("offline")})
+	press(tea.KeyEnter)
+	if v := view(); strings.Contains(v, "Connected") || strings.Contains(v, "second") || !strings.Contains(v, "offline") || m.step != chooseModel {
+		t.Fatal(v)
+	}
+}
+
+func useAppHome(t *testing.T) string {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	return filepath.Join(home, "Library", "Application Support", "Mica Mesh", "Apps")
+}
+
+func TestConnectAppGuidesKeepTheSessionAndNeverStartInference(t *testing.T) {
+	useAppHome(t)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for _, name := range []string{"llm", "aider", "curl"} {
+		if err := os.WriteFile(filepath.Join(bin, name), nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &connectScreen{
+		display: display{width: 40, height: 12}, step: appSettings,
+		base: "https://mesh.example/v1", key: "private-key",
+		models: []connect.Model{{ID: "small"}, {ID: "coder", Context: 32768, InputBytes: 131072, Output: 512}}, selection: 1,
+		result: connect.Result{Total: time.Second}, jobs: make(chan connectJob, 1),
+	}
+	m.setTheme(true)
+	press := func(code rune) tea.Cmd {
+		_, cmd := m.Update(tea.KeyPressMsg{Code: code})
+		if len(m.jobs) != 0 || strings.Contains(m.View().Content, m.key) {
+			t.Fatal("guide started a request or showed the session key")
+		}
+		return cmd
+	}
+	check := func(text string) {
+		t.Helper()
+		view := ansi.Strip(m.View().Content)
+		back := "Esc Back"
+		if m.step == appSettings {
+			back = "Esc Models (2)"
+		}
+		if !strings.Contains(view, text) || !strings.Contains(view, back) {
+			t.Fatalf("missing %q or controls:\n%s", text, view)
+		}
+	}
+	copyStep := func(want string) {
+		t.Helper()
+		cmd := press('c')
+		if cmd == nil {
+			t.Fatal("missing copy command")
+		}
+		got := fmt.Sprint(cmd())
+		if !strings.Contains(got, want) || strings.Contains(got, m.key) || strings.Contains(got, "small") {
+			t.Fatalf("unexpected clipboard: %q", got)
+		}
+	}
+	check("A Apps")
+	press('a')
+	check("LLM")
+	press(tea.KeyEnter)
+	check("Set up LLM")
+	press('g')
+	check("Store the key")
+	copyStep("llm keys set mica-")
+	press(tea.KeyEnter)
+	copyStep("-m coder")
+	press(tea.KeyEscape)
+	press(tea.KeyEscape)
+	press(tea.KeyDown)
+	check("Aider Ask")
+	press(tea.KeyEnter)
+	check("Set up Aider Ask")
+	press('g')
+	check("Set the key")
+	copyStep("read -rs MICA_MESH_API_KEY")
+	press(tea.KeyEnter)
+	check("Start Aider Ask")
+	for range 8 {
+		press(tea.KeyPgDown)
+	}
+	check("--no-git")
+	copyStep("--model openai/coder")
+	press(tea.KeyEnter)
+	check("Optional profile")
+	copyStep("AIDER_MODEL='openai/coder'")
+	press(tea.KeyEnter)
+	copyStep("--env-file ./mica-aider.env")
+	press(tea.KeyEnter)
+	check("Stream verified")
+	copyStep("/v1/chat/completions")
+
+	press('a')
+	press(tea.KeyDown)
+	press(tea.KeyDown)
+	check("Chat apps")
+	press(tea.KeyEnter)
+	check("Base URL")
+	copyStep(m.base)
+	press(tea.KeyDown)
+	copyStep(m.base + "/chat/completions")
+	press(tea.KeyDown)
+	copyStep("coder")
+	press(tea.KeyDown)
+	copyStep("32768")
+	press(tea.KeyDown)
+	check("Input tokens")
+	copyStep("32256")
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	check("131072-byte limit")
+	check("Context tokens")
+	press(tea.KeyDown)
+	copyStep("512")
+	press(tea.KeyEscape)
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	press(tea.KeyDown)
+	check("curl")
+	press(tea.KeyEnter)
+	check("Try curl")
+	copyStep(m.base + "/chat/completions")
+	copyStep(`"model":"coder"`)
+	press(tea.KeyEnter)
+	check("Stream verified")
+}
+
+func TestConnectSavedControllerRequiresExplicitKeyChoice(t *testing.T) {
+	const (
+		base = "https://mesh.example:8443/v1"
+		key  = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	)
+	dir := t.TempDir()
+	hostDir := filepath.Join(dir, "Controllers", "mesh.example")
+	if err := os.MkdirAll(hostDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(hostDir, "owner.key")
+	if err := os.WriteFile(file, []byte(key+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := &connectScreen{display: display{width: 80, height: 24}, jobs: make(chan connectJob, 1),
+		savedBase: base, keyFile: ownerKeyPath(dir, base)}
+	m.setTheme(true)
+	press := func(code rune) { m.Update(tea.KeyPressMsg{Code: code}) }
+	useFile := func() { m.Update(tea.KeyPressMsg{Code: 'k', Mod: tea.ModCtrl}) }
+	view := func() string { return ansi.Strip(m.View().Content) }
+	if !strings.Contains(view(), base) || !strings.Contains(view(), "[R]") {
+		t.Fatal(view())
+	}
+	press('r')
+	if m.key != "" || len(m.jobs) != 0 || !strings.Contains(view(), "Ctrl-K") || !strings.Contains(view(), base) {
+		t.Fatal("selecting the Agent endpoint must only offer the file")
+	}
+	useFile()
+	if m.key != key || m.base != base || len(m.jobs) != 1 || (<-m.jobs).model != "" {
+		t.Fatal("file shortcut did not start discovery on the saved Controller")
+	}
+	m.Update(connectResult{models: []connect.Model{{ID: "coder", Context: 32768, InputBytes: 131072, Output: 512}}})
+	if m.step != appSettings || strings.Contains(view(), key) || !strings.Contains(view(), "128 KiB") {
+		t.Fatal("single model should show its settings without exposing the key")
+	}
+	press('t')
+	if len(m.jobs) != 1 || (<-m.jobs).model != "coder" {
+		t.Fatal("test did not target the single listed model")
+	}
+	m.Update(connectResult{err: connect.ErrAccessDenied})
+	if m.key != "" || !strings.Contains(view(), "Key rejected") || len(m.jobs) != 0 {
+		t.Fatal("rejected key must be cleared without replay")
+	}
+	press(tea.KeyEscape)
+	m.Update(tea.PasteMsg{Content: "https://mesh.example:9443/v1"})
+	press(tea.KeyEnter)
+	useFile()
+	if m.key != "" || len(m.jobs) != 0 || strings.Contains(view(), "Ctrl-K") {
+		t.Fatal("key offered to a different endpoint on the same host")
+	}
+}
+
+func TestConnectRefreshNeverSubstitutesATestTarget(t *testing.T) {
+	m := &connectScreen{display: display{width: 40, height: 12}, jobs: make(chan connectJob, 1), base: connect.LocalURL}
+	m.setTheme(true)
+	m.Update(connectResult{models: []connect.Model{}})
+	waiting := ansi.Strip(m.View().Content)
+	m.Update(refreshModels{})
+	m.Update(refreshModels{})
+	if ansi.Strip(m.View().Content) != waiting {
+		t.Fatal("automatic discovery changed the waiting screen")
+	}
+	if len(m.jobs) != 1 || (<-m.jobs).model != "" {
+		t.Fatal("expected one discovery request")
+	}
+	coder := connect.Model{ID: "coder", Context: 32768, Capacity: &connect.Capacity{Ready: 1, ReadyContext: 32768}}
+	m.Update(connectResult{models: []connect.Model{coder}})
+	if m.step != appSettings {
+		t.Fatal("a single model should open on first discovery")
+	}
+	m.Update(connectResult{test: connect.Result{Total: time.Second}})
+	for _, models := range [][]connect.Model{{}, {}, {coder}} {
+		m.Update(connectResult{models: models})
+	}
+	if v := ansi.Strip(m.View().Content); m.step != appSettings || !strings.Contains(v, "coder") || strings.Contains(v, "Stream verified") || len(m.jobs) != 0 {
+		t.Fatalf("rejoining the same model should restore settings without a test: %s", v)
+	}
+	other := connect.Model{ID: "other", Context: 2048}
+	for _, models := range [][]connect.Model{{}, {other}, {other}} {
+		m.Update(refreshModels{})
+		if len(m.jobs) != 1 || (<-m.jobs).model != "" {
+			t.Fatal("refresh must only request the list")
+		}
+		m.Update(connectResult{models: models})
+		m.Update(tea.KeyPressMsg{Code: 't'})
+		if m.step != chooseModel || len(m.jobs) != 0 {
+			t.Fatal("refresh switched to a different model without a choice")
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m.Update(refreshModels{})
+	if m.step != chooseEndpoint || len(m.jobs) != 0 {
+		t.Fatal("stale timer started discovery after leaving the Controller")
+	}
+}
+
+func TestConnectShowsLiveCapacityAndKeepsTheSelectedModel(t *testing.T) {
+	m := &connectScreen{display: display{width: 80, height: 24}, jobs: make(chan connectJob, 1), base: connect.LocalURL}
+	m.setTheme(true)
+	view := func() string { return ansi.Strip(m.View().Content) }
+	model := connect.Model{ID: "coder", Context: 32768, Capacity: &connect.Capacity{Busy: 1}}
+	m.Update(connectResult{models: []connect.Model{model}})
+	if v := view(); !strings.Contains(v, "1 busy") || strings.Contains(v, "ready") {
+		t.Fatal(v)
+	}
+	refresh := func(models ...connect.Model) {
+		t.Helper()
+		m.Update(refreshModels{})
+		if len(m.jobs) != 1 || (<-m.jobs).model != "" {
+			t.Fatal("expected one discovery request")
+		}
+		m.Update(connectResult{models: models})
+	}
+	m.result = connect.Result{Total: time.Second, RequestID: "verified"}
+	model.Capacity = &connect.Capacity{Busy: 1, Ready: 1, ReadyContext: 8192}
+	refresh(connect.Model{ID: "another"}, model)
+	for _, want := range []string{"coder", "1 ready · 1 busy", "8192 tokens available now", "32768 tokens max", "Stream verified", "Esc Models (2)"} {
+		if v := view(); !strings.Contains(v, want) {
+			t.Fatalf("missing %q in %s", want, v)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	if v := view(); !strings.Contains(v, "8192 tokens") || !strings.Contains(v, "1 busy") {
+		t.Fatal(v)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	model.Capacity = &connect.Capacity{}
+	refresh(model)
+	if v := view(); !strings.Contains(v, "Offline") || strings.Contains(v, "ready") {
+		t.Fatal(v)
+	}
+	model.Capacity = nil
+	refresh(model)
+	if v := view(); !strings.Contains(v, "Listed") || strings.Contains(v, "Offline") || strings.Contains(v, "ready") {
+		t.Fatal(v)
+	}
+	m.Update(refreshModels{})
+	<-m.jobs
+	m.Update(connectResult{err: fmt.Errorf("unreachable")})
+	m.Update(refreshModels{})
+	if v := view(); !strings.Contains(v, "unreachable") || strings.Contains(v, "coder") || len(m.jobs) != 0 {
+		t.Fatal(v)
+	}
+}
+
+func TestConnectLateDiscoveryCannotInterruptAnAction(t *testing.T) {
+	m := &connectScreen{display: display{width: 80, height: 24}, jobs: make(chan connectJob, 1), base: connect.LocalURL}
+	m.setTheme(true)
+	m.Update(connectResult{models: []connect.Model{{ID: "coder"}}})
+	for _, key := range []rune{'t', 'a', tea.KeyEscape} {
+		m.Update(refreshModels{})
+		if len(m.jobs) != 1 {
+			t.Fatal("expected a refresh")
+		}
+		poll := <-m.jobs
+		m.Update(tea.KeyPressMsg{Code: key})
+		if len(poll.stop) != 1 {
+			t.Fatal("obsolete request was not canceled")
+		}
+		m.Update(connectResult{stop: poll.stop, err: fmt.Errorf("late error")})
+		m.Update(refreshModels{})
+		if m.notice != "" {
+			t.Fatal(m.notice)
+		}
+		switch key {
+		case 't':
+			if len(m.jobs) != 1 || (<-m.jobs).model != "coder" || !strings.Contains(m.View().Content, "Testing stream") {
+				t.Fatal("refresh interfered with the explicit test")
+			}
+			m.Update(connectResult{stop: m.pending, test: connect.Result{Total: time.Second}})
+		case 'a':
+			if len(m.jobs) != 0 || m.step != chooseApp {
+				t.Fatal("refresh interrupted the app picker")
+			}
+			m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		case tea.KeyEscape:
+			if len(m.jobs) != 0 || m.step != chooseEndpoint {
+				t.Fatal("refresh reopened the Controller")
+			}
+		}
+	}
+}
+
+func TestConnectChecksCommandsOnlyWhenAppsOpens(t *testing.T) {
+	useAppHome(t)
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	// Running a candidate would leave a marker. A name alone is insufficient.
+	script := []byte("#!/bin/sh\n: > \"$PATH/ran\"\n")
+	for _, name := range []string{"aider", "codex", "claude"} {
+		if err := os.WriteFile(filepath.Join(dir, name), script, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "llm"), script, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := &connectScreen{display: display{width: 80, height: 24}, step: appSettings, base: connect.LocalURL,
+		models: []connect.Model{{ID: "coder", Context: 8192, InputBytes: 16384, Output: 512}}, jobs: make(chan connectJob, 1)}
+	m.setTheme(true)
+	press := func(key rune) { m.Update(tea.KeyPressMsg{Code: key}) }
+	view := func() string { return ansi.Strip(m.View().Content) }
+	press('a')
+	for _, size := range [][2]int{{80, 24}, {40, 12}} {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		for _, want := range []string{"› Aider Ask", "Detected", "Guide only", "Chat apps", "Codex", "Needs Responses API", "Claude Code", "Needs Claude API", "Esc Back"} {
+			if v := view(); !strings.Contains(v, want) {
+				t.Fatalf("missing %q at %v:\n%s", want, size, v)
+			}
+		}
+	}
+	press(tea.KeyEnter)
+	if !strings.Contains(view(), "Set up Aider Ask") {
+		t.Fatal(view())
+	}
+	press(tea.KeyEscape)
+	for range 6 {
+		press(tea.KeyDown)
+	}
+	press(tea.KeyEnter)
+	if !strings.Contains(view(), "Try curl") {
+		t.Fatal("unsupported clients must have no setup action")
+	}
+	press(tea.KeyEscape)
+	press(tea.KeyEscape)
+	t.Setenv("PATH", t.TempDir())
+	press('a')
+	if v := view(); !strings.Contains(v, "› Chat apps") || strings.Contains(v, "Detected") || strings.Contains(v, "Codex") || strings.Contains(v, "Claude Code") {
+		t.Fatal(v)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); !os.IsNotExist(err) || len(m.jobs) > 0 {
+		t.Fatal("opening Apps ran a command or started a request")
+	}
+}
+
+func TestConnectSaveAndDisconnectOffline(t *testing.T) {
+	apps := useAppHome(t)
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if err := os.WriteFile(filepath.Join(dir, "llm"), nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(apps, "llm", "extra-openai-models.yaml")
+	m := &connectScreen{
+		display: display{width: 80, height: 24}, step: appSettings, jobs: make(chan connectJob, 1),
+		models: []connect.Model{{ID: "coder"}}, base: "https://mesh.example/v1", key: "private-key",
+	}
+	m.setTheme(true)
+	press := func(keys ...rune) string {
+		t.Helper()
+		for _, k := range keys {
+			m.Update(tea.KeyPressMsg{Code: k})
+			if len(m.jobs) != 0 || strings.Contains(m.View().Content, "private-key") {
+				t.Fatal("unexpected request or key exposure")
+			}
+		}
+		return ansi.Strip(m.View().Content)
+	}
+	if v := press('a', tea.KeyEnter); !strings.Contains(v, m.base) || !strings.Contains(v, "coder") || !strings.Contains(v, "S Save") {
+		t.Fatal(v)
+	}
+	press(tea.KeyEscape)
+	if _, err := os.Stat(apps); !os.IsNotExist(err) {
+		t.Fatal("preview wrote files")
+	}
+	if v := press(tea.KeyEnter, 's'); !strings.Contains(v, "Profile saved") {
+		t.Fatal(v)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || strings.Contains(string(data), "private-key") {
+		t.Fatal("profile missing or contains the key")
+	}
+	if v := press(tea.KeyEnter); !strings.Contains(v, "LLM_USER_PATH") {
+		t.Fatal(v)
+	}
+	press(tea.KeyEscape, tea.KeyEscape)
+	m.models[0].ID = "other"
+	if v := press('a', tea.KeyEnter, tea.KeyEnter); !strings.Contains(v, "Different profile") || strings.Contains(v, "Launch steps") {
+		t.Fatal(v)
+	}
+	press(tea.KeyEscape, tea.KeyEscape, tea.KeyEscape)
+	t.Setenv("PATH", "")
+	if v := press('p', tea.KeyEnter, 'd', tea.KeyEscape); !strings.Contains(v, "D Disconnect") {
+		t.Fatal(v)
+	}
+	if v := press('d', 'y', tea.KeyDown, tea.KeyEnter); !strings.Contains(v, "No saved apps") {
+		t.Fatal(v)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("profile not removed")
+	}
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	press(tea.KeyEscape, 'p', tea.KeyEnter, 'd')
+	if err := os.WriteFile(file, []byte("manual edit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if v := press('y'); !strings.Contains(v, "Could not disconnect") {
+		t.Fatal(v)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "manual edit" {
+		t.Fatal("removed a changed file")
+	}
+}

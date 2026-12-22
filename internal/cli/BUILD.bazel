@@ -16,6 +16,7 @@ go_library(
         "//internal/app",
         "//internal/client",
         "//internal/config",
+        "//internal/connect",
         "//internal/discovery",
         "//internal/doctor",
         "//internal/protocol",

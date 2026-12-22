@@ -413,6 +413,9 @@ func TestRemoteWorkspaceAndRequestDetails(t *testing.T) {
 	for _, size := range []tea.WindowSizeMsg{{Width: 40, Height: 12}, {Width: 60, Height: 24}, {Width: 80, Height: 24}} {
 		m.Update(size)
 		text := ansi.Strip(m.View().Content)
+		if strings.Contains(text, ":5443") || m.roomy() && !strings.Contains(text, "mica-mesh connect") {
+			t.Fatalf("unexpected app handoff:\n%s", text)
+		}
 		for _, want := range []string{"1 of 2 successful", "230 ms", "[A] API details", "/ Commands", "Ctrl-C Exit"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("%v: running Agent missing %q: %s", size, want, text)
@@ -573,7 +576,8 @@ func TestActivityChangesOnlyWhileWorkIsPending(t *testing.T) {
 
 func TestStyledEditorCursorTracksUnicodeAndResize(t *testing.T) {
 	for _, size := range [][2]int{{40, 12}, {52, 18}, {80, 24}, {110, 32}, {240, 60}} {
-		m := readyScreen()
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+		m.editing = true
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		m.prompt.SetValue("hello 世界")
 		v := m.View()
@@ -687,7 +691,8 @@ func TestRolePanelsFitSmallAndLargeTerminals(t *testing.T) {
 
 func TestEditorCursorFollowsWrappedAndMultilineText(t *testing.T) {
 	for _, value := range []string{strings.Repeat("世界", 50) + "END", "first line\nsecond line\nEND"} {
-		m := readyScreen()
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+		m.editing = true
 		m.Update(tea.PasteMsg{Content: value})
 		for _, size := range [][2]int{{80, 24}, {40, 12}, {110, 32}, {240, 60}} {
 			m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
@@ -705,31 +710,9 @@ func TestEditorCursorFollowsWrappedAndMultilineText(t *testing.T) {
 	}
 }
 
-func TestCompactControllerKeepsStreamingTextAndHistory(t *testing.T) {
-	m := readyScreen()
-	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
-	m.state.request = requestView{id: "stream"}
-	m.records = []record{{id: "stream", prompt: "ORIGINAL INPUT", response: "first text\nlatest text", worker: "Mac", total: time.Second}}
-	text := ansi.Strip(m.View().Content)
-	for _, want := range []string{"latest text", "Generating", "Ctrl-C", "History"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("compact stream missing %q:\n%s", want, text)
-		}
-	}
-	seen := text
-	for range 4 {
-		m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
-		seen += "\n" + ansi.Strip(m.View().Content)
-	}
-	for _, want := range []string{"first text", "Agent Mac", "ORIGINAL INPUT"} {
-		if !strings.Contains(seen, want) {
-			t.Fatalf("compact history skipped %q:\n%s", want, seen)
-		}
-	}
-}
-
 func TestComposerGrowsWithInputAndKeepsOnePromptMarker(t *testing.T) {
-	m := readyScreen()
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.editing = true
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
 	if m.prompt.Height() != 1 {
 		t.Fatalf("empty composer uses %d rows, want one", m.prompt.Height())
@@ -749,8 +732,8 @@ func TestComposerGrowsWithInputAndKeepsOnePromptMarker(t *testing.T) {
 	}
 	m.prompt.SelectAll()
 	m.Update(tea.PasteMsg{Content: "short"})
-	if m.prompt.Height() != 1 || !strings.Contains(ansi.Strip(m.View().Content), "Ctrl-J") {
-		t.Fatal("composer did not shrink or explain multiline input")
+	if m.prompt.Height() != 1 {
+		t.Fatal("editor did not shrink")
 	}
 	m.Update(tea.WindowSizeMsg{Width: 8, Height: 8})
 	m.prompt.SelectAll()
@@ -763,7 +746,8 @@ func TestComposerGrowsWithInputAndKeepsOnePromptMarker(t *testing.T) {
 
 func TestWideLayoutUsesAvailableWidth(t *testing.T) {
 	for _, width := range []int{160, 240} {
-		m := readyScreen()
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+		m.editing = true
 		m.Update(tea.WindowSizeMsg{Width: width, Height: 40})
 		m.Update(tea.PasteMsg{Content: "hello 世界"})
 		v := m.View()
@@ -829,24 +813,6 @@ func TestControlsStayOnOneLineWhenTheyFit(t *testing.T) {
 				t.Fatalf("footer controls missing: %s", text)
 			})
 		}
-	}
-}
-
-func TestTranscriptSeparatesIndependentRequests(t *testing.T) {
-	m := readyScreen()
-	m.Update(tea.WindowSizeMsg{Width: 110, Height: 40})
-	m.records = []record{{id: "one", prompt: "FIRST PROMPT", response: "FIRST ANSWER", done: true}, {id: "two", prompt: "SECOND PROMPT", response: "SECOND ANSWER", done: true}}
-	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
-	positions := map[string]int{}
-	for i, line := range lines {
-		for _, text := range []string{"FIRST PROMPT", "FIRST ANSWER", "SECOND PROMPT"} {
-			if strings.Contains(line, text) {
-				positions[text] = i
-			}
-		}
-	}
-	if len(positions) != 3 || positions["FIRST ANSWER"]-positions["FIRST PROMPT"] < 2 || positions["SECOND PROMPT"]-positions["FIRST ANSWER"] < 3 {
-		t.Fatalf("requests have no visual separation: %s", m.View().Content)
 	}
 }
 
@@ -1000,5 +966,126 @@ func TestAgentsShowEffectiveStateReasonAndNextAction(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMotionRunsOnlyWhileWorkIsVisible(t *testing.T) {
+	m := readyScreen()
+	if m.motion() != nil {
+		t.Fatal("an idle Controller scheduled animation")
+	}
+	m.state.phase = starting
+	if m.motion() == nil {
+		t.Fatal("startup has no animation")
+	}
+	if m.motion() != nil {
+		t.Fatal("a second tick was scheduled while one is pending")
+	}
+	if _, cmd := m.Update(motionMsg(time.Now())); cmd == nil {
+		t.Fatal("animation stopped during startup")
+	}
+	m.state.phase = running
+	if _, cmd := m.Update(motionMsg(time.Now())); cmd != nil {
+		t.Fatal("animation continued after startup")
+	}
+}
+
+func TestWindowTitleNamesTheRole(t *testing.T) {
+	if got := readyScreen().View().WindowTitle; got != "Mica Mesh · Controller" {
+		t.Fatalf("title = %q", got)
+	}
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	if got := m.View().WindowTitle; got != "Mica Mesh · Agent" {
+		t.Fatalf("title = %q", got)
+	}
+}
+
+func TestAgentCardSumsUpServingState(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.state.phase = running
+	m.state.agent.WorkerID = "00000000-0000-0000-0000-000000000001"
+	m.state.agent.Membership.ControllerAddress = "127.0.0.1:50051"
+	m.state.agent.Report = &meshv1.WorkerReport{RuntimeState: meshv1.RuntimeState_RUNTIME_STATE_READY}
+	for _, tc := range []struct {
+		registered, active bool
+		want               []string
+	}{
+		{true, false, []string{"● Serving", "Runtime  Ready", "Connected · 127.0.0.1:50051", "Qwen2.5 0.5B"}},
+		{false, false, []string{"● Waiting", "Connecting · 127.0.0.1:50051"}},
+		{true, true, []string{"● Busy"}},
+	} {
+		m.state.agent.Membership.Registered, m.state.agent.Report.Active = tc.registered, tc.active
+		text := ansi.Strip(m.View().Content)
+		for _, want := range tc.want {
+			if !strings.Contains(text, want) {
+				t.Errorf("registered=%v active=%v: missing %q:\n%s", tc.registered, tc.active, want, text)
+			}
+		}
+	}
+}
+
+// The card describes a runtime. File checks, setup, and failed steps leave no
+// runtime running, so the Agent stays in its stopped workspace for them.
+func TestAgentShowsTheCardOnlyForARuntime(t *testing.T) {
+	const failure = "Model setup failed: check prepared model: too many levels of symbolic links; move it aside, then run mica-mesh setup"
+	for _, tc := range []struct {
+		phase flow
+		want  []string
+	}{
+		{checking, []string{"Checking local files", "/cancel Cancel"}},
+		{preparing, []string{"Downloading · 25%", "/cancel Cancel"}},
+		{failed, []string{"✗ " + failure, "Use /retry, /doctor, or /roles.", "/retry · /doctor · /roles"}},
+		{starting, []string{"● Starting", "Runtime  Starting"}},
+	} {
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker})
+		m.Update(tea.WindowSizeMsg{Width: 180, Height: 40})
+		m.state.phase = tc.phase
+		m.state.operationBusy = tc.phase != failed
+		m.state.progress = setup.Progress{Phase: setup.Downloading, CompletedBytes: 25, TotalBytes: 100}
+		if tc.phase == failed {
+			m.state.notice = failure + "\nUse /retry, /doctor, or /roles."
+		}
+		text := ansi.Strip(m.View().Content)
+		for _, want := range tc.want {
+			if !strings.Contains(text, want) {
+				t.Errorf("%v: missing %q:\n%s", tc.phase, want, text)
+			}
+		}
+		if tc.phase == starting {
+			continue
+		}
+		stopped := false
+		for _, line := range strings.Split(text, "\n") {
+			stopped = stopped || strings.Join(strings.Fields(line), " ") == "Runtime Stopped"
+		}
+		if !strings.Contains(text, "Agent workspace") || !stopped {
+			t.Errorf("%v: left the stopped workspace:\n%s", tc.phase, text)
+		}
+		for _, reject := range []string{"Waiting for Controller", "Runtime  Failed", "● "} {
+			if strings.Contains(text, reject) {
+				t.Errorf("%v: shows runtime card text %q:\n%s", tc.phase, reject, text)
+			}
+		}
+		if strings.Count(text, "Model setup failed") > 1 {
+			t.Errorf("%v: repeats the failure:\n%s", tc.phase, text)
+		}
+	}
+}
+
+func TestDiagnosisMarksEachCheck(t *testing.T) {
+	m := readyScreen()
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.panelKind = diagnosisPanel
+	m.state.diagnosis = "configuration · passed\nConfiguration is valid.\n\nruntime port · failed\nPort 8080 is in use.\nUse --runtime-port.\nAgent files · not checked\nThis role needs no model.\n\nDiagnosis timed out. Use /doctor to retry."
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " ")
+	}
+	text := strings.Join(lines, "\n")
+	for _, want := range []string{"✓ configuration · passed\n    Configuration is valid.\n", "✗ runtime port · failed\n    Port 8080 is in use.\n    Use --runtime-port.\n", "– Agent files · not checked\n", "\n  Diagnosis timed out. Use /doctor to retry."} {
+		if !strings.Contains(text, want) {
+			t.Errorf("diagnosis missing %q:\n%s", want, text)
+		}
 	}
 }

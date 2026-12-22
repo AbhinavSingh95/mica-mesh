@@ -31,7 +31,7 @@ func SelectMode(args []string, terminalAvailable, termDumb bool) (Mode, error) {
 	if help {
 		return PlainMode, nil
 	}
-	if !plain && terminalAvailable && !termDumb && (command == "" || command == "ui" || command == "controller" || command == "agent") {
+	if !plain && terminalAvailable && !termDumb && (command == "" || command == "ui" || command == "controller" || command == "agent" || command == "connect") {
 		return GuidedMode, nil
 	}
 	return PlainMode, nil

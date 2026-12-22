@@ -12,8 +12,8 @@ The user interface says "Agent". Code, logs, and the wire protocol use the older
 
 ```mermaid
 flowchart LR
-    App[Application] -->|HTTP| API
-    CLI[mica-mesh CLI] -->|gRPC| CS
+    App[Application or mica-mesh connect] -->|HTTP| API
+    CLI[mica-mesh run] -->|gRPC| CS
     subgraph C[Controller process]
         API[Application API] -->|gRPC| CS[ControllerService]
     end
@@ -53,7 +53,7 @@ With `--local`, the Controller and Agent listeners change to `127.0.0.1:50051` a
 
 ## Request lifecycle
 
-The application API and the CLI use the same request path. The API calls the Controller's own gRPC service through the shared client. Thus HTTP requests and CLI prompts get the same validation, admission, and cleanup.
+Applications and `mica-mesh connect` use the HTTP API. It calls the Controller’s gRPC service through the shared client. `mica-mesh run` calls that service directly. Both paths share validation, admission and cleanup.
 
 ```mermaid
 sequenceDiagram
@@ -251,9 +251,9 @@ The receipt is a record of verified files. It is not a security identity. The Ag
 | Application | User interface, conversation history, persistent memory, retrieval, context selection, workflows, and retry policy |
 | Controller | Application API, Agent membership and health, request validation, admission, routing, response delivery, and cancellation |
 | Agent and runtime | Model loading, local admission, template and token checks, inference, streaming, runtime caches, and cleanup |
-| CLI | Guided setup, role operation, status, diagnosis, and independent test prompts |
+| CLI | Guided setup, role operation, status, diagnosis, app settings and stream checks |
 
-The mesh does not store conversations. Each request carries the complete context that the application selected. CLI prompts follow the same rule: each prompt is a new request with a fixed system message. Earlier prompts are never added.
+The mesh does not store conversations. Each request carries the context that the application selected. `run` sends one prompt with a fixed system message. Connect uses a fixed test message only when you request a test.
 
 ## Repository layout
 
@@ -265,6 +265,7 @@ The mesh does not store conversations. Each request carries the complete context
 | `internal/cli/` | Command parsing, help text, and the plain commands |
 | `internal/client/` | Shared gRPC client that validates the inference stream |
 | `internal/config/` | Defaults, configuration file loading, and validation |
+| `internal/connect/` | HTTP model discovery, streaming checks and app setup instructions |
 | `internal/controller/` | Registry, admission, health probes, and the request proxy |
 | `internal/discovery/` | mDNS advertisement and Controller resolution |
 | `internal/doctor/` | Local checks without repairs or outbound connections |
@@ -273,7 +274,7 @@ The mesh does not store conversations. Each request carries the complete context
 | `internal/runtime/` | Runtime interface and request limits |
 | `internal/runtime/llamacpp/` | Adapter that owns the `llama-server` child, with a model-free test server |
 | `internal/setup/` | Release verification, model download, setup receipt, and saved profile |
-| `internal/terminal/` | Guided terminal interface for both roles |
+| `internal/terminal/` | Guided terminal interface for both roles and Connect |
 | `internal/testutil/fakeruntime/` | Controllable fake runtime for tests |
 | `internal/worker/` | Agent slot, dispatch, membership, and runtime supervision |
 | `protocol/mesh/v1/` | Protobuf schema for the mesh protocol |

@@ -201,6 +201,8 @@ Wait, then send a new request. Add Agents to serve more requests at the same tim
 
 ## My app cannot find a model
 
+Run [`mica-mesh connect`](cli.md#connect) on the app device. Use the same URL and key as the app. Choose a model and press **T** to test the stream. If the test succeeds, press **A** and choose **Chat apps**. Compare the model ID, URL and token limits with your app. For a client under **No direct connection**, see [app compatibility](cli.md#app-guides).
+
 1. In the Controller, check `/agents`. Wait for a ready Agent. A busy model stays listed while it finishes work.
 2. In the app, select OpenAI-compatible Chat Completions. Use the Controller's base URL ending in `/v1`. For a remote connection, use the owner API key. A 401 means the Controller rejected the key.
 3. Refresh the app's model list. If `GET /v1/models` shows the model and the picker is still empty, enter the exact ID from `/api` in the app's model settings. Choose text chat and turn off tools and vision.
@@ -213,9 +215,9 @@ If your app hides the error or reports a different status, check the Controller'
 
 - **Input too long.** Check the [context budget](api.md#context-budget) for your model. It includes the formatted prompt and the full output allowance. A request that does not fit fails with `Input plus output limit exceeds the model context on the Agent. Shorten the input or lower the output limit.` Shorten the prompt, or lower `--max-output-tokens`. A CLI prompt has a 16 KiB limit including the system message. For apps, check `context_length` and `max_input_bytes` in `GET /v1/models`. If Coder 7B starts at 8,192 under memory pressure, close unused apps and restart the Agent.
 - **Partial answer.** If the Agent disconnects, check `/agents` on the Controller. You can send a new request as soon as another Agent has the same model ready and enough context. Leave the original Agent running so it can reconnect.
-- **Time limit.** Each test prompt has a time limit of 300 seconds or less (`--timeout`).
+- **Time limit.** Connect allows up to 300 seconds to check a stream. Use `--timeout` with `run` to set a shorter limit for a scripted prompt.
 - **Model not supported.** Check `/api` or `GET /v1/models` for the model ID. If the list is empty, use `/agents` to check Agent health. If you set `--model` on the Controller, check that the Agent serves that model.
-- **`Canceled · cleanup unconfirmed`.** After a cancel, the Controller waits up to 10 seconds for proof that the same Agent is idle again. Without that proof, it shows this warning, and the header shows `Cleanup unconfirmed`. The warning stays visible. Check `/agents`. A different ready Agent does not prove the cleanup. The cancelled request is never sent again.
+- **Agent still busy after cancellation.** Check `/agents` on the Controller. Runtime cleanup can outlast the client request. Wait for a ready Agent before sending a new request. Connect never repeats the canceled request.
 
 ## Version and protocol mismatch
 
@@ -245,10 +247,9 @@ For a separate start test, stop the Agent and run `mica-mesh doctor --probe`.
 | --- | --- |
 | `Resize to at least 40 × 12.` | Make the terminal window larger. |
 | Function keys do nothing | Press **Fn** with the function key, or use the slash command. |
-| **Shift-Enter** sends the prompt | Your terminal does not report extended keys. Use **Ctrl-J** to add a line. |
 | `guided mode needs terminal input, output, and errors; use --plain` | Run the command in a terminal without redirection, or add `--plain`. |
 | `ui needs terminal input and output; remove --plain and use TERM other than dumb` | Run `mica-mesh ui` in a normal terminal. |
-| `Input rejected. …` | A paste or prompt is larger than 16 KiB. Use shorter input. |
+| `Input rejected. …` | A paste is larger than 16 KiB. Use shorter input. |
 | `restore terminal: …; reset this terminal before retrying` | Run `reset`, or open a new terminal window. |
 | Colours are hard to read | Set `NO_COLOR=1` before you start the role. |
 

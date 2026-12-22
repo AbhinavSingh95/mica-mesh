@@ -11,6 +11,7 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/client"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/doctor"
 	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
@@ -25,13 +26,13 @@ type roleHandle struct {
 	apiBaseURL            string // Empty for Agent.
 	advertiseErr          error  // Why Agents cannot discover this Controller.
 	snapshot              func() (app.AgentStatus, bool)
+	requests              func() controller.RequestCounts
 	reconnect             func() // Ends an Agent's retry delay; nil when not supported.
 	wait, close           func() error
 }
 type controllerConnection struct {
-	generate func(context.Context, *meshv1.InferenceRequest, func(*meshv1.InferenceEvent) error) error
-	status   func(context.Context) (*meshv1.GetClusterStatusResponse, error)
-	close    func() error
+	status func(context.Context) (*meshv1.GetClusterStatusResponse, error)
+	close  func() error
 }
 type sessionEffects struct {
 	loadProfile func(context.Context, Options) (setup.HardwareProfile, string, error)
@@ -56,14 +57,19 @@ func productionEffects() sessionEffects {
 			if err != nil {
 				return nil, err
 			}
-			return &roleHandle{endpoint: p.AdvertisedControllerAddress(), dialAddress: p.ControllerAddress(), apiBaseURL: p.APIBaseURL(), advertiseErr: p.AdvertiseError(), snapshot: p.AgentStatus, reconnect: p.Reconnect, wait: p.Wait, close: p.Close}, nil
+			return &roleHandle{
+				endpoint: p.AdvertisedControllerAddress(), dialAddress: p.ControllerAddress(),
+				apiBaseURL: p.APIBaseURL(), advertiseErr: p.AdvertiseError(),
+				snapshot: p.AgentStatus, requests: p.ControllerRequests,
+				reconnect: p.Reconnect, wait: p.Wait, close: p.Close,
+			}, nil
 		},
 		connect: func(address string) (*controllerConnection, error) {
 			c, err := client.New(address)
 			if err != nil {
 				return nil, err
 			}
-			return &controllerConnection{generate: c.Generate, status: c.Status, close: c.Close}, nil
+			return &controllerConnection{status: c.Status, close: c.Close}, nil
 		},
 		interfaces: discovery.InterfaceAddresses, candidates: discovery.Candidates, diagnose: doctor.Run, now: time.Now,
 	}

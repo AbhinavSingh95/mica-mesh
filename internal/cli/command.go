@@ -26,6 +26,8 @@ import (
 
 type command struct {
 	name, prompt        string
+	baseURL, appName    string
+	connectModel        string
 	remoteDir           string
 	sessionListen       string
 	remoteAgent         bool
@@ -40,11 +42,38 @@ type command struct {
 
 func parse(args []string) (command, error) {
 	c := command{name: args[0]}
-	if !slices.Contains([]string{"controller", "agent", "start", "status", "run", "setup", "doctor", "owner-key", "invite", "revoke", "enrol", "usage"}, c.name) {
+	if !slices.Contains([]string{"controller", "agent", "connect", "start", "status", "run", "setup", "doctor", "owner-key", "invite", "revoke", "enrol", "usage"}, c.name) {
 		return c, unknownCommand(c.name)
 	}
 	f := flag.NewFlagSet(c.name, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
+	if c.name == "connect" {
+		f.StringVar(&c.baseURL, "base-url", "", "Controller app base URL")
+		test := f.String("test", "", "test one model ID")
+		f.StringVar(&c.appName, "app", "", "preview client setup")
+		f.StringVar(&c.connectModel, "model", "", "exact model ID for the app")
+		if err := f.Parse(args[1:]); err != nil {
+			return c, err
+		}
+		if f.NArg() != 0 {
+			return c, errors.New("use --base-url for the app URL. See mica-mesh connect --help")
+		}
+		var empty string
+		f.Visit(func(v *flag.Flag) {
+			if v.Value.String() == "" {
+				empty = v.Name
+			}
+		})
+		if empty != "" {
+			return c, fmt.Errorf("provide a value for --%s", empty)
+		}
+		if c.appName == "" && c.connectModel == "" {
+			c.connectModel = *test
+		} else if *test != "" || c.connectModel == "" || !slices.Contains([]string{"llm", "aider", "chat", "curl"}, c.appName) {
+			return c, errors.New("use --app llm, aider, chat or curl with --model ID. Run --test separately")
+		}
+		return c, nil
+	}
 	if c.name == "invite" || c.name == "revoke" || c.name == "enrol" {
 		if err := f.Parse(args[1:]); err != nil {
 			return c, err
@@ -302,7 +331,7 @@ func resolveWorkerConfig(ctx context.Context, c command) (config.Config, error) 
 // unknownCommand suggests the nearest command when the name looks like a typo.
 func unknownCommand(name string) error {
 	best, distance := "", 3 // Suggest only one or two edits away.
-	for _, known := range []string{"controller", "agent", "setup", "doctor", "start", "status", "run", "version"} {
+	for _, known := range []string{"controller", "agent", "connect", "setup", "doctor", "start", "status", "run", "version"} {
 		if d := editDistance(name, known); d < distance {
 			best, distance = known, d
 		}

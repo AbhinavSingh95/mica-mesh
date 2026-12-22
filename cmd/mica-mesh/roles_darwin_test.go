@@ -69,6 +69,25 @@ func TestFirstRemoteVisitFromRolePicker(t *testing.T) {
 	}
 }
 
+func connectToController(t *testing.T, controller *terminalChild, binary string, env []string) *terminalChild {
+	t.Helper()
+	controller.send("/api\r")
+	controller.await("Base URL")
+	base := regexp.MustCompile(`http://127\.0\.0\.1:[0-9]+/v1`).FindString(controller.view())
+	if base == "" {
+		t.Fatalf("missing HTTP endpoint: %s", controller.view())
+	}
+	controller.send("\x1b")
+	controller.await("1 ready")
+	c := startTerminal(t, binary, []string{"connect", "--base-url", base}, env)
+	c.await("Controller URL")
+	c.send("\r")
+	// A single listed model opens directly. Discovery must leave it idle.
+	c.await("Test model")
+	c.await("Model ID")
+	return c
+}
+
 func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 	for _, order := range []string{"agent-first", "controller-first"} {
 		t.Run(order, func(t *testing.T) {
@@ -107,44 +126,36 @@ func TestSeparateGuidedTerminalsPreserveRoleLifetimes(t *testing.T) {
 			if pid == 0 || f.launches.Load() != 1 {
 				t.Fatal("runtime readiness lacked one owned child")
 			}
-			controller.send("\x1b[200~" + strings.Repeat("x", 16385) + "\x1b[201~")
-			controller.await("at most 16 KiB")
-			prompt := "first line 🌏\nsecond line é"
-			controller.send("\x1b[200~" + prompt + "\x1b[201~\r")
+			check := connectToController(t, controller, binary, env)
+			check.send("t")
 			waitTerminalEvent(t, f.partial)
 			select {
 			case got := <-f.prompts:
-				if got != prompt {
-					t.Fatalf("prompt changed: %q", got)
+				if got != "Reply with the word ready." {
+					t.Fatal("unexpected test request")
 				}
 			case <-time.After(time.Second):
 				t.Fatal("prompt not observed")
 			}
-			controller.await("partial 🌏")
-			if text := controller.text(); strings.Contains(text, "\x1b]52;c;hostile") || strings.Contains(text, "hostilepayload") || strings.Contains(text, "\x1b[31m") {
-				t.Fatal("model controls reached display")
-			}
-			controller.resize(30, 8)
-			controller.await("Resize")
-			controller.send("\x03")
+			check.await("Testing stream")
+			controller.await("1 busy")
+			controller.await("1 active")
+			check.resize(30, 8)
+			check.await("Resize")
+			check.send("\x03")
 			waitTerminalEvent(t, f.canceled)
-			controller.resize(120, 40)
-			// F1 follows Ctrl-C in the same input stream. Its rendered panel
-			// proves the second interrupt was accepted while cleanup was held.
-			controller.send("\x03\x1bOP")
-			controller.await("Run one role in each terminal.")
-			f.processing.Store(false)
-			controller.send("\x1bOP")
-			controller.await("cleanup confirmed")
-			if f.pid.Load() != pid || f.launches.Load() != 1 {
-				t.Fatal("request cancellation restarted runtime")
+			check.resize(120, 40)
+			check.await("Canceled")
+			if strings.Contains(check.text(), "hostile") || strings.Contains(check.text(), "partial 🌏") {
+				t.Fatal("generated text reached the test display")
 			}
-			controller.clear()
-			controller.send("second request\r")
-			controller.await("reused answer 🌏")
-			controller.await("Complete")
-			if f.streams.Load() != 2 {
-				t.Fatal("canceled request replayed or fresh request missing")
+			f.processing.Store(false)
+			controller.await("1 ready")
+			check.send("t")
+			check.await("Stream verified")
+			check.finish(nil, "\x03")
+			if f.pid.Load() != pid || f.launches.Load() != 1 || f.streams.Load() != 2 {
+				t.Fatal("cancel restarted runtime or replayed test")
 			}
 			for _, output := range []string{"pipe", "file"} {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -222,9 +233,10 @@ func TestGuidedSIGTERMDuringGenerationJoinsRequestOnly(t *testing.T) {
 	agent.await("Runtime  Ready")
 	controller := startTerminal(t, binary, []string{"controller", "--local", "--config", f.config, "--controller-listen", f.address, "--http-listen", "127.0.0.1:0"}, env)
 	controller.await("1 ready")
-	controller.send("interrupt this request\r")
+	check := connectToController(t, controller, binary, env)
+	check.send("t")
 	waitTerminalEvent(t, f.partial)
-	controller.await("partial 🌏")
+	check.await("Testing stream")
 	pid := int(f.pid.Load())
 	if err := controller.child.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
@@ -232,6 +244,8 @@ func TestGuidedSIGTERMDuringGenerationJoinsRequestOnly(t *testing.T) {
 	waitTerminalEvent(t, f.canceled)
 	f.processing.Store(false)
 	controller.finish(nil, "")
+	check.await("Stream incomplete")
+	check.finish(nil, "\x03")
 	if err := unix.Kill(pid, 0); err != nil || f.launches.Load() != 1 {
 		t.Fatalf("request shutdown stopped runtime: %v", err)
 	}
@@ -381,22 +395,36 @@ func TestGuidedSlashNavigationPreservesRequestAndRoleLifetimes(t *testing.T) {
 	controller.await(name)
 	controller.await("Agent ID")
 	controller.send("\x1b")
-	controller.await("Enter a prompt")
-	controller.send("first request\r")
+	controller.await("A Agents")
+	check := connectToController(t, controller, binary, append(env, "PATH="+t.TempDir()))
+	check.send("a")
+	check.await("Choose an app")
+	check.await("› Chat apps")
+	check.send("\x1b[B\r")
+	check.await("llm openai endpoint add")
+	check.send("\r")
+	check.await("llm chat -m")
+	check.send("\r")
+	check.await("Test model")
+	check.send("t")
 	waitTerminalEvent(t, f.partial)
-	controller.await("partial 🌏")
 	controller.send("/logs\r")
 	controller.await("LOGS")
-	controller.send("\x03")
+	check.send("\x1b")
 	waitTerminalEvent(t, f.canceled)
+	check.await("Canceled")
 	f.processing.Store(false)
 	controller.send("\x1b")
-	controller.await("cleanup confirmed")
-	controller.send("second request\r")
-	controller.await("reused answer 🌏")
-	controller.await("Complete")
-	controller.send("/clear\r")
-	controller.await("Name three colours.")
+	controller.await("1 ready")
+	check.send("t")
+	check.await("Stream verified")
+	controller.await("1 completed")
+	controller.send("u")
+	controller.await("REQUESTS SINCE START")
+	controller.await("Canceled             1")
+	controller.send("\x1b")
+	controller.await("A Agents")
+	check.finish(nil, "\x03")
 	if strings.Contains(controller.view(), "reused answer") || f.streams.Load() != 2 || int(f.pid.Load()) != pid || f.launches.Load() != 1 {
 		t.Fatal("view commands changed inference or runtime ownership")
 	}

@@ -8,100 +8,14 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 )
 
-func TestTextQueueBackpressureAndCancellation(t *testing.T) {
-	wake := make(chan struct{}, 1)
-	q := newTextQueue(wake)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	for range 8 {
-		if err := q.put(ctx, strings.Repeat("a", 4096)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	q.mu.Lock()
-	n := q.n
-	q.mu.Unlock()
-	if n != 32768 {
-		t.Fatalf("accepted bytes %d", n)
-	}
-	done := make(chan error, 1)
-	go func() { done <- q.put(ctx, "b") }()
-	select {
-	case err := <-done:
-		t.Fatalf("full queue did not block: %v", err)
-	default:
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatal(err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("producer did not join")
-	}
-	if got := q.drain(); len(got) != 32768 || strings.Contains(got, "b") {
-		t.Fatalf("partial text not retained: %d", len(got))
-	}
-}
 func TestStatusCapacityExpires(t *testing.T) {
 	now := time.Now()
 	if !capacityFresh(now, now.Add(2999*time.Millisecond)) || capacityFresh(now, now.Add(3*time.Second)) {
 		t.Fatal("status expiry boundary")
-	}
-}
-func TestControllerPromptIsIndependentAndFrozenWhileBusy(t *testing.T) {
-	now := time.Now()
-	m := newScreen(Options{Config: config.Default(), Role: config.RoleController})
-	w := idleWorker()
-	w.Model.Id = m.state.cfg.Model
-	m.state.phase = running
-	m.state.status = &meshv1.GetClusterStatusResponse{Workers: []*meshv1.WorkerInfo{w}}
-	m.state.statusAt = now
-	m.state.now = now
-	m.prompt.SetValue("first")
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	a := <-m.controls.actions
-	if a.kind != submit || a.value != "first" {
-		t.Fatalf("submission %+v", a)
-	}
-	m.Update(tea.PasteMsg{Content: "hidden"})
-	if m.prompt.Value() != "first" {
-		t.Fatal("edit admitted while busy")
-	}
-	m.state.request = requestView{id: "first", joined: true}
-	m.records = []record{{id: "first", prompt: "first", response: "answer", done: true}}
-	m.prompt.SetValue("second")
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	a = <-m.controls.actions
-	if a.value != "second" {
-		t.Fatal("history became context")
-	}
-}
-func TestHistoryBoundsKeepCleanupAndUTF8(t *testing.T) {
-	m := readyScreen()
-	for i := 0; i < 40; i++ {
-		m.records = append(m.records, record{prompt: strings.Repeat("p", 100), response: strings.Repeat("界", 400), done: true, cleanup: cleanupUnconfirmed})
-		m.trimHistory()
-	}
-	if len(m.records) > 32 || !m.forgottenCleanup {
-		t.Fatal("record limit erased cleanup")
-	}
-	m.records = append(m.records, record{prompt: strings.Repeat("p", 16384), response: strings.Repeat("界", 20000)})
-	m.trimHistory()
-	n := 0
-	for _, r := range m.records {
-		n += len(r.prompt) + len(r.response)
-		if r.omitted {
-			n += len(omission)
-		}
-	}
-	if n > 32768 || !strings.Contains(m.View().Content, "Cleanup unconfirmed") {
-		t.Fatalf("history bound/notice lost: %d", n)
 	}
 }
 func TestTinyViewKeepsCancelAndExit(t *testing.T) {
@@ -116,4 +30,55 @@ func TestTinyViewKeepsCancelAndExit(t *testing.T) {
 	default:
 		t.Fatal("tiny view lost cancellation")
 	}
+}
+
+func awaitSignal(t *testing.T, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(3 * time.Second):
+		t.Fatal("effect barrier timed out")
+	}
+}
+func TestPollStartsAtMostOncePerSecondAndKeepsOneOwner(t *testing.T) {
+	base := time.Now()
+	now := base
+	e := testEffects()
+	e.now = func() time.Time { return now }
+	s := newSession(Options{}, e, newControls(), newMailbox())
+	s.state.phase = running
+	s.roleCtx = context.Background()
+	gate := make(chan struct{})
+	calls := make(chan time.Time, 4)
+	s.process = &roleHandle{requests: func() controller.RequestCounts { return controller.RequestCounts{} }}
+	s.client = &controllerConnection{status: func(ctx context.Context) (*meshv1.GetClusterStatusResponse, error) {
+		deadline, _ := ctx.Deadline()
+		calls <- deadline
+		<-gate
+		return nil, errors.New("offline")
+	}}
+	s.startPoll()
+	deadline := <-calls
+	if !deadline.Equal(base.Add(2 * time.Second)) {
+		t.Fatal("wrong status budget")
+	}
+	now = base.Add(2 * time.Second)
+	s.startPoll()
+	select {
+	case <-calls:
+		t.Fatal("overlapping status calls")
+	default:
+	}
+	close(gate)
+	<-s.poll
+	s.poll = nil
+	now = base.Add(500 * time.Millisecond)
+	s.startPoll()
+	if s.poll != nil {
+		t.Fatal("early second poll")
+	}
+	now = base.Add(2 * time.Second)
+	s.startPoll()
+	<-calls
+	<-s.poll
 }

@@ -26,6 +26,7 @@ filegroup(
         "//internal/cli:format_srcs",
         "//internal/client:format_srcs",
         "//internal/config:format_srcs",
+        "//internal/connect:format_srcs",
         "//internal/controller:format_srcs",
         "//internal/discovery:format_srcs",
         "//internal/doctor:format_srcs",

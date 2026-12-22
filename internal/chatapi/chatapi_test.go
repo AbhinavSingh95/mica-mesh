@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/client"
+	meshcontroller "github.com/AbhinavSingh95/mica-mesh/internal/controller"
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
-	"github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
@@ -57,7 +57,9 @@ func serve(t *testing.T, c *controller) (string, context.CancelFunc) {
 		t.Fatal(err)
 	}
 	base, cancel := context.WithCancel(context.Background())
-	api := NewServer(base, mesh, func() []runtime.Model { return []runtime.Model{{ID: model, ContextTokens: 32768}} })
+	api := NewServer(base, mesh, func() []meshcontroller.ModelStatus {
+		return []meshcontroller.ModelStatus{{ID: model, ContextTokens: 32768, Ready: 1, Busy: 2, ReadyContextTokens: 8192}}
+	})
 	served := make(chan struct{})
 	go func() { defer close(served); _ = api.Serve(httpListener) }()
 	t.Cleanup(func() {
@@ -573,7 +575,15 @@ func TestModels(t *testing.T) {
 	if m := list.Data[0]; m.Context != 32768 || m.InputBytes != 128*1024 || m.Output != 512 {
 		t.Fatalf("model limits = %+v", m)
 	}
-	if r, body := get(ModelsPath + "/" + model); r.StatusCode != 200 || !strings.Contains(body, `"id":"test-model"`) {
+	r, body = get(ModelsPath + "/" + model)
+	var item struct {
+		ID       string
+		Capacity struct {
+			Ready, Busy int
+			Context     int `json:"ready_context_length"`
+		}
+	}
+	if json.Unmarshal([]byte(body), &item) != nil || r.StatusCode != 200 || item.ID != model || item.Capacity.Ready != 1 || item.Capacity.Busy != 2 || item.Capacity.Context != 8192 {
 		t.Fatalf("model: status=%d body=%s", r.StatusCode, body)
 	}
 	if r, body := get(ModelsPath + "/other"); r.StatusCode != 404 || !strings.Contains(body, "model_not_found") {

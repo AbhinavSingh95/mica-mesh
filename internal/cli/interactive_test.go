@@ -59,7 +59,11 @@ func TestControllerOnlyPinsExplicitModels(t *testing.T) {
 
 func TestGuidedDirectRolePreservesLocalAndAssets(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	o, err := guidedOptions([]string{"--verbose", "agent", "--local", "--runtime-binary", "/manual/runtime", "--model-path", "/manual/model"})
+	args, _, _, _, err := commonFlags([]string{"--verbose", "agent", "--local", "--runtime-binary", "/manual/runtime", "--model-path", "/manual/model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := guidedOptions(args)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -137,6 +137,21 @@ func TestAgentModelsRequireLiveVerifiedMembership(t *testing.T) {
 	check()
 }
 
+func TestPinnedModelDoesNotImplyCapacity(t *testing.T) {
+	r := newRegistry()
+	want := controller.ModelStatus{ID: model().ID, ContextTokens: model().ContextTokens}
+	checkOffline := func() {
+		t.Helper()
+		if got := r.Models(); len(got) != 1 || got[0] != want {
+			t.Fatalf("offline pinned model = %+v", got)
+		}
+	}
+	checkOffline()
+	code(t, r.Register(registration(1), time.Now().Add(-time.Minute)), codes.OK)
+	probe(t, r, 1, report())
+	checkOffline()
+}
+
 func TestRouteToVerifiedContext(t *testing.T) {
 	r := controller.NewAgentRegistry()
 	now := time.Now()
@@ -151,9 +166,14 @@ func TestRouteToVerifiedContext(t *testing.T) {
 		code(t, r.Register(info, now), codes.OK)
 		probe(t, r, i+1, report())
 	}
-	if models := r.Models(); len(models) != 1 || models[0].ContextTokens != 32768 {
-		t.Fatalf("advertised %+v", models)
+	check := func(context, readyContext, ready, busy int) {
+		t.Helper()
+		want := controller.ModelStatus{ID: coder.ID, ContextTokens: context, ReadyContextTokens: readyContext, Ready: ready, Busy: busy}
+		if models := r.Models(); len(models) != 1 || models[0] != want {
+			t.Fatalf("advertised %+v, want %+v", models, want)
+		}
 	}
+	check(32768, 32768, 2, 0)
 	reserve := func(n, size int, want codes.Code) controller.Reservation {
 		t.Helper()
 		req := runtime.Request{ID: id(n), ModelID: coder.ID, MaxOutputTokens: 512,
@@ -166,17 +186,20 @@ func TestRouteToVerifiedContext(t *testing.T) {
 	if long.WorkerID != id(2) {
 		t.Fatal("long request sent to small window")
 	}
+	check(32768, 8192, 1, 1)
 	reserve(102, 45455, codes.ResourceExhausted)
 	if short := reserve(103, 100, codes.OK); short.WorkerID != id(1) {
 		t.Fatal("small window left unused")
 	}
+	check(32768, 0, 0, 2)
 	r.Release(long)
+	check(32768, 0, 0, 2) // Cleanup still needs a fresh idle probe.
+	probe(t, r, 2, report())
+	check(32768, 32768, 1, 1)
 	paused := report()
 	paused.PauseReason = "On battery"
 	code(t, r.Heartbeat(id(2), paused, now), codes.OK)
-	if models := r.Models(); len(models) != 1 || models[0].ContextTokens != 8192 {
-		t.Fatalf("paused Agent inflated context: %+v", models)
-	}
+	check(8192, 0, 0, 1)
 	reserve(104, 16385, codes.InvalidArgument)
 }
 

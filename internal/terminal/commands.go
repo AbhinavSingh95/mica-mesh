@@ -20,6 +20,7 @@ const (
 	apiPanel
 	filesPanel
 	agentsPanel
+	usagePanel
 	logsPanel
 	diagnosisPanel
 	profilePanel
@@ -40,7 +41,9 @@ func (m *screen) commands() []menuCommand {
 		menuCommand{"doctor", "Check local configuration and files", ""},
 		menuCommand{"help", "Show commands and keyboard controls", ""})
 	if m.state.role == config.RoleController {
-		commands = append(commands, menuCommand{"agents", "View Agents and how to connect one", ""}, menuCommand{"clear", "Clear completed test output", ""}, menuCommand{"cancel", "Cancel the current inference request", ""})
+		commands = append(commands,
+			menuCommand{"agents", "View Agents and how to connect one", ""},
+			menuCommand{"usage", "View request counts since startup", ""})
 	}
 	if m.state.role == config.RoleWorker && m.state.step != connectionStep {
 		commands = append(commands, menuCommand{"profile", "Save a hardware profile to estimate model fit", ""})
@@ -72,10 +75,6 @@ func (m *screen) commands() []menuCommand {
 			if m.state.role == 0 {
 				c.unavailable = "Choose a role first."
 			}
-		case "clear":
-			if m.requestBusy() {
-				c.unavailable = "Wait for request cleanup before clearing output."
-			}
 		case "profile":
 			if m.state.phase == running {
 				c.description = "View the saved hardware profile"
@@ -97,14 +96,8 @@ func (m *screen) commands() []menuCommand {
 				c.unavailable = "The Agent is already stopped."
 			}
 		case "cancel":
-			if m.state.role == config.RoleWorker {
-				if m.state.phase == running || !m.state.operationBusy && m.state.phase != awaitingConsent && m.state.phase != choosingNetwork {
-					c.unavailable = "No operation to cancel. Use /stop to stop serving."
-				}
-			} else if !m.requestBusy() {
-				c.unavailable = "There is no active request."
-			} else if m.state.request.cleanup == cleanupChecking {
-				c.unavailable = cleanupInProgress
+			if m.state.phase == running || !m.state.operationBusy && m.state.phase != awaitingConsent && m.state.phase != choosingNetwork {
+				c.unavailable = "No operation to cancel. Use /stop to stop serving."
 			}
 		case "retry":
 			r := m.state.agent.Report
@@ -192,19 +185,10 @@ func (m *screen) activateCommand(name string) {
 	case "doctor":
 		m.openPanel(diagnosisPanel)
 		m.send(action{kind: diagnose})
-	case "clear":
-		if m.hasUnconfirmedCleanup() {
-			m.forgottenCleanup = true
-		}
-		m.records = nil
-		// A completed snapshot can be delivered again after clearing the view.
-		m.clearedRequest = m.state.request.id
+	case "usage":
+		m.openPanel(usagePanel)
 	case "cancel":
-		if m.state.role == config.RoleWorker {
-			m.send(action{kind: cancelOperation})
-		} else {
-			notifyModel(m.controls.cancelRequest)
-		}
+		m.send(action{kind: cancelOperation})
 	case "roles":
 		m.send(action{kind: returnToPicker})
 	case "quit":
@@ -350,13 +334,6 @@ func (m *screen) menuKey(v tea.KeyPressMsg) {
 	case "enter":
 		if len(matches) > 0 {
 			m.activateCommand(matches[min(m.menuSelection, len(matches)-1)].name)
-		}
-	case "/":
-		if m.command.Value() == "" && m.canEdit() && m.panelKind == homePanel && !m.requestBusy() {
-			// A second slash starts a literal prompt, without command parsing.
-			m.menu = false
-			m.prompt.SetValue("/")
-			m.prompt.CursorEnd()
 		}
 	default:
 		m.updateCommand(v)

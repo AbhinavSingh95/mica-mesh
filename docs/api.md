@@ -16,6 +16,8 @@ To start a Controller and an Agent, see [Getting started](getting-started.md). T
 | State | None. Each request is independent. |
 | Queue | None. When all Agents are busy, the API returns 429 at once. |
 
+To check a connection from your app device, run [`mica-mesh connect`](cli.md#connect). Choose a model for its exact ID and limits. Press **T** to verify one stream.
+
 ## Base URL and listener
 
 Only the Controller serves the API. An Agent does not. The Controller listens on `127.0.0.1:8081` by default, so only applications on the same device can connect.
@@ -48,7 +50,17 @@ Local, LAN and remote Controllers automatically list each model once after a liv
 
 Use `context_length` for the total token budget, `max_input_bytes` for message text and `max_output_tokens` for the output cap. These Mica fields describe the largest verified window for each model. A pinned Controller lists the configured window when no Agent is available.
 
-Both model endpoints send `Cache-Control: no-store`. Refresh the model list in your app after an Agent connects or changes models. Some apps keep manually saved IDs.
+Check `capacity` for current availability. The Controller reports Agent counts for each model ID.
+
+| Field | Meaning |
+| --- | --- |
+| `ready` | Agents that can accept a request now |
+| `busy` | Agents with a reservation, a running request or cleanup in progress |
+| `ready_context_length` | Largest context window in tokens on a ready Agent. Zero if none are ready. |
+
+For example, when the 32K Agent is busy and the 8K Agent is free, `context_length` is 32768 and `capacity.ready_context_length` is 8192. A pinned model with no active Agents has zero in all three capacity fields. Older Controllers can omit `capacity`. Treat availability as unknown in that case.
+
+Discovery reserves no capacity. Another request can take the last slot before your app sends a prompt. Both model endpoints send `Cache-Control: no-store`. Refresh the model list in your app after an Agent connects or changes models. Some apps keep manually saved IDs.
 
 The following rules apply when an Agent is offline.
 
@@ -58,7 +70,21 @@ The following rules apply when an Agent is offline.
 Example response with one model
 
 ```json
-{"object":"list","data":[{"id":"qwen2.5-0.5b-instruct-q4_k_m","object":"model","created":1765200000,"owned_by":"mica-mesh","context_length":2048,"max_input_bytes":16384,"max_output_tokens":512}]}
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "qwen2.5-0.5b-instruct-q4_k_m",
+      "object": "model",
+      "created": 1765200000,
+      "owned_by": "mica-mesh",
+      "context_length": 2048,
+      "max_input_bytes": 16384,
+      "max_output_tokens": 512,
+      "capacity": {"ready": 1, "busy": 0, "ready_context_length": 2048}
+    }
+  ]
+}
 ```
 
 `created` is the time when the Controller started, in Unix seconds. `GET /v1/models/{id}` returns the same model object for the served ID. Any other ID returns 404 with code `model_not_found`.
@@ -389,6 +415,8 @@ On 17 December 2026, the following clients ran on one Apple silicon Mac. Each us
 These checks cover text chat. An app may require a manual model ID or its own refresh step. Check the model picker in your app.
 
 ### Try a local client
+
+For guided setup, run `mica-mesh connect`, choose a model and press **A** for [app guides](cli.md#app-guides).
 
 With LLM installed, list models and send a prompt. Replace the example ID with one from the first command.
 
