@@ -47,7 +47,7 @@ A maintainer provides the package. Install it, then open a new terminal.
 1. Run `mica-mesh` and select **Controller**. Press **Enter** on **This device only**. The Controller shows **Waiting for Agents**.
 2. In a second terminal, run `mica-mesh` and select **Agent**. Choose **Qwen2.5 0.5B**, then **This device only**.
 3. At **Review setup**, the Agent checks for a prepared model. If it needs preparation, press **D** for file details, **Esc** to return and **Y** to approve. Press **S** to start serving.
-4. When the Controller shows **1 ready**, run [`mica-mesh connect`](docs/cli.md#connect) in a new terminal. Accept the local URL, choose a model and press **T**. **Stream verified** confirms that the app API returned a complete response.
+4. When the Controller shows **1 ready**, run [`mica-mesh connect`](docs/cli.md#connect) in a new terminal. Press **Enter** on **This device**. If several models appear, choose one. Press **T** to test it. **Stream verified** confirms that the app API returned a complete response.
 
 Keep the Controller and Agent running. Connect can close after the test. Press **A** in the Controller for Agents, **U** for usage or **L** for logs.
 

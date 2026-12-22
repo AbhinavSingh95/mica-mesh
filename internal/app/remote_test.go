@@ -606,11 +606,14 @@ func TestRemoteLargeContext(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		m.waitReady(agent, "")
 		models, err := c.Models(m.ctx)
 		if err != nil || len(models) != 1 || models[0].ID != coder.ID || models[0].Context != 32768 || models[0].InputBytes != mesh.MaxInputBytes {
 			t.Fatalf("remote app settings: %+v, %v", models, err)
 		}
-		m.waitReady(agent, "")
+		if got := models[0].Capacity; got == nil || *got != (connect.Capacity{Ready: 1, ReadyContext: 32768}) {
+			t.Fatalf("remote capacity = %+v", got)
+		}
 		if result, err := c.Test(m.ctx, coder.ID); err != nil || result.RequestID == "" || len(rt.Received()) != 2 {
 			t.Fatalf("remote stream check: %+v, %v", result, err)
 		}
@@ -652,7 +655,19 @@ func TestRemoteModelRoutingAndRestart(t *testing.T) {
 		defer cancel()
 		first := post(firstCtx, models[0].ID, true, 200)
 		second := post(m.ctx, models[1].ID, true, 200)
-		checkAPIModels(t, m.controller.APIBaseURL(), m.key, models[0].ID, models[1].ID)
+		c, err := connect.New(m.controller.APIBaseURL(), m.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := c.Models(m.ctx)
+		if err != nil || len(list) != 2 {
+			t.Fatalf("busy model list = %+v, %v", list, err)
+		}
+		for i, item := range list {
+			if item.ID != models[i].ID || item.Capacity == nil || *item.Capacity != (connect.Capacity{Busy: 1}) {
+				t.Fatalf("busy model = %+v, capacity = %+v", item, item.Capacity)
+			}
+		}
 		post(m.ctx, models[0].ID, false, 429).Body.Close()
 		post(m.ctx, "unassigned", false, 404).Body.Close()
 		if counts := m.controller.ControllerRequests(); counts.Active != 2 || counts.Peak != 2 || counts.Failed != 0 {

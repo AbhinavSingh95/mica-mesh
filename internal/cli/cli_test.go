@@ -142,12 +142,18 @@ func TestConnectPlainAppGuide(t *testing.T) {
 		io.WriteString(w, `{"object":"list","data":[{"id":"small","context_length":2048,"max_input_bytes":16384,"max_output_tokens":512},{"id":"coder","context_length":32768,"max_input_bytes":65536,"max_output_tokens":512}]}`)
 	}))
 	defer server.Close()
-	for _, app := range []string{"llm", "aider"} {
+	for _, app := range []string{"llm", "aider", "chat", "curl"} {
 		var out, diag bytes.Buffer
 		code := cli.Main(t.Context(), []string{"connect", "--base-url", server.URL, "--app", app, "--model", "coder", "--plain"}, nil, &out, &diag)
 		var steps []struct{ Title, Hint, Copy string }
 		if code != 0 || diag.Len() != 0 || json.Unmarshal(out.Bytes(), &steps) != nil || len(steps) == 0 || strings.Contains(out.String(), "private-key") {
 			t.Fatalf("%s: exit %d: %s %s", app, code, &out, &diag)
+		}
+		if app == "chat" {
+			if !strings.Contains(out.String(), server.URL+"/v1") || !strings.Contains(out.String(), "coder") || !strings.Contains(out.String(), "32256") {
+				t.Fatalf("missing selected app settings: %s", &out)
+			}
+			continue
 		}
 		first := steps[0]
 		if first.Title == "" || first.Hint == "" || !strings.Contains(first.Copy, server.URL+"/v1") || !strings.Contains(first.Copy, "coder") || strings.Contains(first.Copy, "small") {

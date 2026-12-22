@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "apps.go",
         "connect.go",
+        "profile.go",
     ],
     importpath = "github.com/AbhinavSingh95/mica-mesh/internal/connect",
     visibility = ["//:__subpackages__"],

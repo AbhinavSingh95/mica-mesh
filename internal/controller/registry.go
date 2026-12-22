@@ -97,29 +97,45 @@ func NewRemoteRegistry(model runtime.Model, authority *remote.Authority) *Regist
 	return r
 }
 
-// Models reports the largest verified context per ID, including busy Agents.
-// A pinned Controller still lists its configured model while offline.
-func (r *Registry) Models() []runtime.Model {
+// ModelStatus describes a verified model pool at one instant. ReadyContextTokens
+// can be smaller than ContextTokens when only the wider Agents are busy.
+type ModelStatus struct {
+	ID                                string
+	ContextTokens, ReadyContextTokens int
+	Ready, Busy                       int
+}
+
+// Models includes busy Agents through cleanup. A pinned Controller still lists
+// its configured model with zero capacity while offline.
+func (r *Registry) Models() []ModelStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now()
-	var models []runtime.Model
+	var models []ModelStatus
 	if !r.agentModels {
-		models = append(models, r.model)
+		models = append(models, ModelStatus{ID: r.model.ID, ContextTokens: r.model.ContextTokens})
 	}
 	for _, w := range r.workers {
 		if !w.advertised(now) {
 			continue
 		}
 		m := w.info.Model
-		i := slices.IndexFunc(models, func(v runtime.Model) bool { return v.ID == m.Id })
+		i := slices.IndexFunc(models, func(v ModelStatus) bool { return v.ID == m.Id })
 		if i < 0 {
-			models = append(models, runtime.Model{ID: m.Id, SHA256: m.Sha256, ContextTokens: int(m.ContextTokens)})
+			i = len(models)
+			models = append(models, ModelStatus{ID: m.Id})
+		}
+		pool := &models[i]
+		tokens := int(m.ContextTokens)
+		pool.ContextTokens = max(pool.ContextTokens, tokens)
+		if w.state(now) == meshv1.WorkerState_WORKER_STATE_READY {
+			pool.Ready++
+			pool.ReadyContextTokens = max(pool.ReadyContextTokens, tokens)
 		} else {
-			models[i].ContextTokens = max(models[i].ContextTokens, int(m.ContextTokens))
+			pool.Busy++
 		}
 	}
-	slices.SortFunc(models, func(a, b runtime.Model) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(models, func(a, b ModelStatus) int { return strings.Compare(a.ID, b.ID) })
 	return models
 }
 
@@ -133,7 +149,7 @@ func (w *worker) advertised(now time.Time) bool {
 // Saved assignments distinguish offline from unknown without advertising either.
 func (r *Registry) assigned(modelID string) (bool, error) {
 	if r.authority == nil {
-		return slices.ContainsFunc(r.Models(), func(m runtime.Model) bool { return m.ID == modelID }), nil
+		return slices.ContainsFunc(r.Models(), func(m ModelStatus) bool { return m.ID == modelID }), nil
 	}
 	return r.authority.HasAssignment(modelID, r.model.ID)
 }

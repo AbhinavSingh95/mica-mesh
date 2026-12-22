@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"strings"
 
@@ -414,9 +415,9 @@ func (m *screen) peerCommand() string {
 	return cmd
 }
 
-// Peer commands contain only short ASCII arguments. Break between them so a
-// copied command still runs in the shell, even in a narrow terminal.
-func (m *screen) commandExample(command string) string {
+// Commands here have ASCII arguments without embedded spaces. Wrap between
+// arguments so selecting several lines still gives a shell command.
+func (m *display) commandExample(command string) string {
 	var out strings.Builder
 	width := m.contentWidth()
 	for len(command) > width {
@@ -550,6 +551,12 @@ func (m *screen) agentStatusView() string {
 	}
 	memberLine := m.statusLabel(membership)
 	if address := m.agentController(); address != "" {
+		if m.state.network == app.Remote && m.state.agent.Membership.Registered {
+			// The session port is for the Agent. Keep it in /status.
+			if host, _, err := net.SplitHostPort(address); err == nil {
+				address = host
+			}
+		}
 		memberLine += m.styles.muted.Render(" · " + cleanText(address))
 	}
 	if m.state.phase == running && membership != "Connected" {
@@ -627,7 +634,7 @@ func (m *screen) workspaceView(budget int) string {
 	return m.homeMenu(out, footer, budget)
 }
 
-func (m *screen) shortcut(key, label string) string {
+func (m *display) shortcut(key, label string) string {
 	return m.styles.accent.Bold(true).Render("["+key+"]") + " " + m.styles.accent.Render(label)
 }
 
@@ -866,7 +873,11 @@ func (m *screen) liveAgentView(budget int) string {
 		}
 		switch {
 		case m.state.agent.Membership.Registered && m.roomy():
-			out += "\n\n" + m.styles.muted.Render("Leave this terminal open. Use /status for details or /stop to stop serving.")
+			if m.state.network == app.Local || m.state.network == app.Remote && m.state.enrolment.info.APIBaseURL != "" {
+				out += "\n\n" + m.styles.muted.Render("New terminal  ") + m.styles.accent.Render("mica-mesh connect")
+			} else {
+				out += "\n\n" + m.styles.muted.Render("Leave this terminal open. Use /status for details or /stop to stop serving.")
+			}
 		case !m.state.agent.Membership.Registered && len(m.state.candidates) == 0:
 			if command := m.peerCommand(); command != "" {
 				where := "On the Controller device, run"

@@ -413,6 +413,9 @@ func TestRemoteWorkspaceAndRequestDetails(t *testing.T) {
 	for _, size := range []tea.WindowSizeMsg{{Width: 40, Height: 12}, {Width: 60, Height: 24}, {Width: 80, Height: 24}} {
 		m.Update(size)
 		text := ansi.Strip(m.View().Content)
+		if strings.Contains(text, ":5443") || m.roomy() && !strings.Contains(text, "mica-mesh connect") {
+			t.Fatalf("unexpected app handoff:\n%s", text)
+		}
 		for _, want := range []string{"1 of 2 successful", "230 ms", "[A] API details", "/ Commands", "Ctrl-C Exit"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("%v: running Agent missing %q: %s", size, want, text)

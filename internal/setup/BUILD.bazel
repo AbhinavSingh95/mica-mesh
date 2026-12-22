@@ -3,6 +3,7 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "setup",
     srcs = [
+        "apps.go",
         "download.go",
         "manager.go",
         "profile.go",
@@ -16,6 +17,7 @@ go_library(
     visibility = ["//:__subpackages__"],
     deps = [
         "//internal/config",
+        "//internal/connect",
         "//protocol/mesh/v1:mesh",
         "@org_golang_x_sys//unix",
     ],
@@ -25,6 +27,7 @@ go_test(
     name = "setup_test",
     size = "small",
     srcs = [
+        "apps_test.go",
         "manager_test.go",
         "mixed_assets_test.go",
         "profile_test.go",
@@ -35,6 +38,7 @@ go_test(
     embed = [":setup"],
     deps = [
         "//internal/config",
+        "//internal/connect",
         "//protocol/mesh/v1:mesh",
         "@org_golang_x_sys//unix",
     ],

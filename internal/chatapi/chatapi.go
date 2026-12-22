@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/client"
+	meshcontroller "github.com/AbhinavSingh95/mica-mesh/internal/controller"
 	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
@@ -46,7 +47,7 @@ const (
 // derives from base, so canceling base cancels in-flight generations and
 // reports 503 to clients that are still connected. The caller serves it,
 // shuts it down, and then closes c.
-func NewServer(base context.Context, c *client.Client, modelsForApp func() []runtime.Model) *http.Server {
+func NewServer(base context.Context, c *client.Client, modelsForApp func() []meshcontroller.ModelStatus) *http.Server {
 	return &http.Server{
 		Handler:           &handler{client: c, modelsForApp: modelsForApp, created: time.Now().Unix(), base: base},
 		BaseContext:       func(net.Listener) context.Context { return base },
@@ -73,7 +74,7 @@ func RequireOwner(next http.Handler, key remote.OwnerKey) http.Handler {
 
 type handler struct {
 	client       *client.Client
-	modelsForApp func() []runtime.Model
+	modelsForApp func() []meshcontroller.ModelStatus
 	created      int64           // Unix time the server started; reported as the model's creation time.
 	base         context.Context // Canceled when the API shuts down.
 }
@@ -218,14 +219,20 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // models answers GET /v1/models and GET /v1/models/{id} for served models.
 func (h *handler) models(w http.ResponseWriter, rest string) {
+	type capacity struct {
+		Ready        int `json:"ready"`
+		Busy         int `json:"busy"`
+		ReadyContext int `json:"ready_context_length"`
+	}
 	type model struct {
-		ID              string `json:"id"`
-		Object          string `json:"object"`
-		Created         int64  `json:"created"`
-		OwnedBy         string `json:"owned_by"`
-		ContextLength   int    `json:"context_length"`
-		MaxInputBytes   int    `json:"max_input_bytes"`
-		MaxOutputTokens int    `json:"max_output_tokens"`
+		ID              string   `json:"id"`
+		Object          string   `json:"object"`
+		Created         int64    `json:"created"`
+		OwnedBy         string   `json:"owned_by"`
+		ContextLength   int      `json:"context_length"`
+		MaxInputBytes   int      `json:"max_input_bytes"`
+		MaxOutputTokens int      `json:"max_output_tokens"`
+		Capacity        capacity `json:"capacity"`
 	}
 	// A cached list or 404 can hide a change in Agent membership.
 	w.Header().Set("Cache-Control", "no-store")
@@ -236,6 +243,7 @@ func (h *handler) models(w http.ResponseWriter, rest string) {
 			ID: m.ID, Object: "model", Created: h.created, OwnedBy: "mica-mesh",
 			ContextLength: m.ContextTokens, MaxInputBytes: runtime.InputByteLimit(m.ContextTokens),
 			MaxOutputTokens: runtime.MaxOutputTokens,
+			Capacity:        capacity{Ready: m.Ready, Busy: m.Busy, ReadyContext: m.ReadyContextTokens},
 		}
 		if rest == "/"+m.ID {
 			writeJSON(w, http.StatusOK, entry)

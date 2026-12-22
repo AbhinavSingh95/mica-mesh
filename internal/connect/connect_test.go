@@ -15,13 +15,15 @@ import (
 
 func TestControllerURL(t *testing.T) {
 	for _, raw := range []string{"http://127.0.0.1:8081", "http://[::1]:8081", "http://192.168.1.10:8081", "https://mesh.example.org"} {
-		for _, suffix := range []string{"", "/", "/v1", "/v1/"} {
+		for _, suffix := range []string{"", "/", "/v1", "/v1/", "/v1/chat/completions", "/v1/chat/completions/"} {
 			if got, err := BaseURL(raw + suffix); err != nil || got != raw+"/v1" {
 				t.Errorf("base=%q err=%v", got, err)
 			}
 		}
 	}
-	for _, raw := range []string{"http://mesh.example.org", "http://192.0.2.10:8081", "https://mesh:0", "https://mesh:65536", "https://mesh/v1/chat/completions", "https://mesh#secret", "https://secret@mesh", "https://mesh/?key=secret", "//mesh", ""} {
+	for _, raw := range []string{"http://mesh.example.org", "http://192.0.2.10:8081", "https://mesh:0", "https://mesh:65536", "https://mesh/v1/chat/completions/extra",
+		"https://mesh/v1/chat/completions?api_key=secret", "https://mesh/v1%2Fchat/completions",
+		"https://mesh/v2/chat/completions", "https://mesh/v1//", "https://mesh#secret", "https://secret@mesh", "https://mesh/?key=secret", "//mesh", ""} {
 		if _, err := BaseURL(raw); err == nil || strings.Contains(err.Error(), "secret") {
 			t.Errorf("rejected URL: %v", err)
 		}
@@ -70,7 +72,7 @@ func TestAuthenticatedDiscoveryAndTest(t *testing.T) {
 	}
 	c.http.Transport = server.Client().Transport
 	models, err := c.Models(t.Context())
-	if err != nil || len(models) != 1 || models[0] != (Model{"test-model", 8192, 16384, 512}) {
+	if err != nil || len(models) != 1 || models[0] != (Model{ID: "test-model", Context: 8192, InputBytes: 16384, Output: 512}) {
 		t.Fatalf("discovery=%v err=%v", models, err)
 	}
 	result, err := c.Test(t.Context(), models[0].ID)
@@ -84,7 +86,10 @@ func TestDiscoveryErrors(t *testing.T) {
 		code       int
 		body, want string
 	}{
-		{401, "secret", "API key"}, {429, "secret", "busy"}, {503, "secret", "Agent"}, {302, "secret", "302"},
+		{401, "secret", "API key"}, {403, "secret", "API key"}, {429, "secret", "busy"}, {503, "secret", "Agent"}, {302, "secret", "302"},
+		{200, strings.Replace(list, `"id"`, `"capacity":{"ready":1,"ready_context_length":16384},"id"`, 1), "Invalid"},
+		{200, strings.Replace(list, `"id"`, `"capacity":{"busy":-1},"id"`, 1), "Invalid"},
+		{200, strings.Replace(list, `"id"`, `"capacity":{"ready":1},"id"`, 1), "Invalid"},
 		{200, strings.Replace(list, "test-model", `bad\u001b`, 1), "Invalid"},
 		{200, list + strings.Repeat(" ", responseLimit), "Invalid"}, {200, `{"data":null}`, "Invalid"},
 	} {
@@ -99,7 +104,8 @@ func TestDiscoveryErrors(t *testing.T) {
 			}))
 			defer server.Close()
 			c, _ := New(server.URL, "")
-			if _, err := c.Models(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "secret") {
+			_, err := c.Models(t.Context())
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "secret") || errors.Is(err, ErrAccessDenied) != (tc.code == 401 || tc.code == 403) {
 				t.Fatalf("unsafe or unclear error: %v", err)
 			}
 		})

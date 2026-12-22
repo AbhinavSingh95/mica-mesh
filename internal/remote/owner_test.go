@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -118,4 +119,42 @@ func TestControllerStateHasOneWriter(t *testing.T) {
 	if err := restart.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestReadOwnerKeyFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "controller")
+	key, err := IssueOwnerKey(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "owner.key")
+	if err := os.WriteFile(file, []byte(key+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadOwnerKeyFile(file); err != nil || got != key {
+		t.Fatal("cannot use private copy of issued key")
+	}
+	link := file + ".link"
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	reject := func(path string) {
+		t.Helper()
+		got, err := ReadOwnerKeyFile(path)
+		if got != "" || err == nil || strings.Contains(err.Error(), key) || strings.Contains(err.Error(), path) {
+			t.Fatal("unsafe credential accepted or exposed")
+		}
+	}
+	reject(link)
+	if err := os.Chmod(file, 0644); err != nil {
+		t.Fatal(err)
+	}
+	reject(file)
+	if err := os.Chmod(file, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("https://mesh.example/#"+key), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reject(file)
 }

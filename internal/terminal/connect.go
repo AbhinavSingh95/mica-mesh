@@ -4,23 +4,97 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
+	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
+	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 )
 
 type connectStep uint8
 
 const (
-	enterBase connectStep = iota
+	chooseEndpoint connectStep = iota
+	enterBase
 	enterKey
 	chooseModel
 	appSettings
 	chooseApp
 	appGuide
+	chatFields
+	previewApp
+	savedApp
+	disconnectApp
 )
+
+type appChoice struct {
+	id, title, detail, status string
+	managed                   bool
+}
+
+// Look up commands only when Apps opens. Never run a discovered program or
+// inspect its configuration. A guide can also be used on another device.
+func (m *connectScreen) openApps() {
+	found := func(command string) bool {
+		path, err := exec.LookPath(command)
+		return err == nil && filepath.IsAbs(path)
+	}
+	m.stopPoll()
+	m.step, m.app, m.scroll, m.notice = chooseApp, 0, 0, ""
+	m.apps, m.unsupported = nil, nil
+	var missing []appChoice
+	for _, app := range []appChoice{
+		{"llm", "LLM", "Save a separate text chat profile.", "Detected", true},
+		{"aider", "Aider Ask", "Save an Ask profile for code questions.", "Detected", true},
+		{"chat", "Chat apps", "Copy OpenAI-compatible settings.", "Manual setup", false},
+		{"curl", "curl", "Try a request in another terminal.", "Detected", false},
+	} {
+		if m.models == nil {
+			if !app.managed {
+				continue
+			}
+		} else if app.id != "chat" && !found(app.id) {
+			app.status, app.detail, app.managed = "Guide only", "View manual setup instructions.", false
+			missing = append(missing, app)
+			continue
+		}
+		if app.managed {
+			p, err := (setup.Layout{}).AppProfile(app.id)
+			switch {
+			case err == nil:
+				app.status, app.detail = "Saved", "View launch steps or disconnect."
+				if m.differentProfile(p) {
+					app.status, app.detail = "Other profile", "Review the saved model and Controller."
+				}
+			case m.models == nil:
+				if !errors.Is(err, os.ErrNotExist) {
+					m.notice = "Check the file in Mica Mesh/Apps/" + app.id + "."
+				}
+				continue
+			case !errors.Is(err, os.ErrNotExist):
+				app.status, app.detail = "Check file", "Open the manual guide or check the profile."
+			}
+		}
+		m.apps = append(m.apps, app)
+	}
+	if m.models == nil {
+		return
+	}
+	m.apps = append(m.apps, missing...)
+	if found("codex") {
+		m.unsupported = append(m.unsupported, "Codex        Needs Responses API")
+	}
+	if found("claude") {
+		m.unsupported = append(m.unsupported, "Claude Code  Needs Claude API")
+	}
+}
 
 type connectJob struct {
 	client *connect.Client
@@ -29,48 +103,90 @@ type connectJob struct {
 }
 
 type connectResult struct {
+	stop   chan struct{} // Identifies the request even if a canceled refresh finishes late.
 	models []connect.Model
 	test   connect.Result
 	err    error
 }
 
+const modelRefreshInterval = 5 * time.Second
+
+type refreshModels struct{}
+
 type connectScreen struct {
 	display
-	step              connectStep
-	base, key         string
-	models            []connect.Model
-	selection, scroll int
-	app               string
-	page              int
-	guide             []connect.Step
-	notice            string
-	result            connect.Result
-	jobs              chan connectJob
-	pending           chan struct{}
+	step               connectStep
+	base, key          string
+	savedBase, keyFile string
+	endpoint           int
+	models             []connect.Model
+	lastOpened         string
+	selection, scroll  int
+	apps               []appChoice
+	unsupported        []string
+	app                int
+	profile            connect.Profile
+	page               int
+	guide              []connect.Step
+	notice             string
+	result             connect.Result
+	jobs               chan connectJob
+	pending, poll      chan struct{}
 }
 
 // Connect is a short-lived app client. It owns no mesh role or saved credential.
 func Connect(ctx context.Context, base string, c *Console) error {
+	// A foreground request can supersede one queued refresh.
+	m := &connectScreen{display: display{width: 80, height: 24}, jobs: make(chan connectJob, 2)}
+	m.setTheme(true)
 	if base != "" {
-		var err error
-		base, err = connect.BaseURL(base)
+		u, err := connect.BaseURL(base)
 		if err != nil {
 			return err
 		}
+		m.base, m.step = u, enterBase
+		if strings.HasPrefix(u, "https://") {
+			m.step = enterKey
+		}
 	}
-	jobs := make(chan connectJob, 1)
-	m := &connectScreen{display: display{width: 80, height: 24}, base: base, jobs: jobs}
-	m.setTheme(true)
+	if dir, err := (setup.Layout{}).ManagedDataRoot(); err == nil {
+		// A missing or older Agent credential leaves manual URL entry available.
+		if u, err := connect.BaseURL(checkEnrolment(dir).info.APIBaseURL); err == nil {
+			m.savedBase, m.keyFile = u, ownerKeyPath(dir, u)
+		}
+	}
 	return c.run(ctx, m, func(ctx context.Context, p *tea.Program) error {
+		refresh := time.NewTicker(modelRefreshInterval)
+		defer refresh.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return nil
-			case job := <-jobs:
-				p.Send(job.run(ctx))
+			case <-refresh.C:
+				p.Send(refreshModels{})
+			case job := <-m.jobs:
+				result := job.run(ctx)
+				result.stop = job.stop
+				refresh.Reset(modelRefreshInterval)
+				p.Send(result)
 			}
 		}
 	})
+}
+
+// Only offer an existing private file for the enrolled Controller. Inspect
+// metadata here. Reading the key requires a separate, explicit action.
+func ownerKeyPath(dir, base string) string {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "https" || !filepath.IsLocal(u.Hostname()) || u.Hostname() == "." {
+		return ""
+	}
+	path := filepath.Join(dir, "Controllers", u.Hostname(), "owner.key")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		return ""
+	}
+	return path
 }
 
 // The owner joins the HTTP call on both Esc and terminal shutdown.
@@ -101,15 +217,40 @@ func (job connectJob) run(parent context.Context) connectResult {
 
 func (m *connectScreen) Init() tea.Cmd { return tea.RequestBackgroundColor }
 
-func (m *connectScreen) start(model string) {
+func (m *connectScreen) request(model string) chan struct{} {
 	client, err := connect.New(m.base, m.key)
 	if err != nil {
 		m.notice = err.Error()
-		return
+		return nil
 	}
+	stop := make(chan struct{}, 1)
+	select {
+	case m.jobs <- connectJob{client, model, stop}:
+		return stop
+	default:
+		// Never block terminal input while the owner drains canceled checks.
+		m.notice = "Canceling the previous check. Try again."
+		return nil
+	}
+}
+
+func (m *connectScreen) stopPoll() {
+	if m.poll != nil {
+		notifyModel(m.poll)
+		m.poll = nil
+	}
+}
+
+func (m *connectScreen) start(model string) {
+	m.stopPoll()
 	m.notice, m.scroll, m.result = "", 0, connect.Result{}
-	m.pending = make(chan struct{}, 1)
-	m.jobs <- connectJob{client, model, m.pending}
+	m.pending = m.request(model)
+}
+
+func (m *connectScreen) refresh() {
+	if m.pending == nil && m.poll == nil && (m.step == chooseModel || m.step == appSettings) {
+		m.poll = m.request("")
+	}
 }
 
 func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -122,53 +263,56 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.escape(true)
 	case diagnosticsMsg:
 		m.notice = "Input too long. Paste a single value."
+	case refreshModels:
+		if m.models != nil {
+			m.refresh()
+		}
 	case connectResult:
-		m.pending = nil
-		m.result = v.test
-		if v.err != nil {
-			switch {
-			case errors.Is(v.err, context.Canceled):
-				m.notice = "Canceled. No retry."
-			case errors.Is(v.err, context.DeadlineExceeded):
-				m.notice = "Timed out. Check the Controller."
-			default:
-				m.notice = v.err.Error()
+		if v.stop != nil && v.stop != m.pending && v.stop != m.poll {
+			break
+		}
+		refresh := m.poll != nil
+		m.pending, m.poll = nil, nil
+		if v.err == nil {
+			if v.models != nil {
+				m.showModels(v.models)
+			} else {
+				m.result = v.test
 			}
-			if m.step == enterKey {
-				m.key = ""
-			}
-			if m.step == chooseModel {
-				m.models = nil
-				m.selection = 0
-			}
-		} else if v.models != nil {
-			// Preserve the selected ID when the Controller reorders its list.
-			var selected string
-			if len(m.models) > 0 {
-				selected = m.models[m.selection].ID
-			}
-			m.models, m.selection, m.step = v.models, 0, chooseModel
-			for i, model := range m.models {
-				if model.ID == selected {
-					m.selection = i
-					break
-				}
-			}
+			break
+		}
+		if refresh {
+			m.step, m.models, m.selection = chooseModel, nil, 0
+			m.scroll, m.result = 0, connect.Result{}
+		} else if m.step == appSettings {
+			m.models[m.selection].Capacity = nil
+		}
+		switch {
+		case errors.Is(v.err, context.Canceled):
+			m.notice = "Canceled."
+		case errors.Is(v.err, context.DeadlineExceeded):
+			m.notice = "Timed out. Check the Controller."
+		case errors.Is(v.err, connect.ErrAccessDenied) && strings.HasPrefix(m.base, "https://"):
+			m.key, m.models, m.step = "", nil, enterKey
+			m.notice = "Key rejected. Enter a new key."
+		default:
+			m.notice = v.err.Error()
 		}
 	case tea.PasteMsg:
 		if m.pending != nil {
 			break
 		}
 		value := strings.TrimSpace(v.Content)
-		if m.step == enterBase {
+		if m.step == chooseEndpoint || m.step == enterBase {
 			// A mistaken key or invitation paste must never reach the display.
 			base, err := connect.BaseURL(value)
 			if err != nil {
 				m.notice = err.Error()
 				break
 			}
-			m.base, m.notice = base, ""
+			m.base, m.notice, m.step = base, "", enterBase
 		} else if m.step == enterKey {
+			m.key = ""
 			m.edit("", value)
 		}
 	case tea.KeyPressMsg:
@@ -179,7 +323,7 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pending != nil || m.width < 40 || m.height < 12 || v.IsRepeat && key != "down" && key != "up" && key != "backspace" {
 			break
 		}
-		if m.step == appSettings || m.step == appGuide {
+		if m.scrollable() {
 			switch key {
 			case "pgdown":
 				_, last := m.content()
@@ -190,37 +334,55 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+		if (m.step == chooseModel || m.step == appSettings) && strings.EqualFold(key, "r") {
+			m.scroll, m.notice = 0, ""
+			if m.models == nil {
+				m.notice = "Refreshing…"
+			}
+			m.refresh()
+			break
+		}
 		switch m.step {
-		case enterBase, enterKey:
+		case chooseEndpoint:
+			if strings.EqualFold(key, "p") {
+				m.openApps()
+			} else {
+				m.endpointKey(key)
+			}
+		case enterBase:
 			if key != "enter" {
 				m.edit(key, v.Text)
 				break
 			}
-			if m.step == enterBase {
-				base := m.base
-				if base == "" {
-					base = connect.LocalURL
-				}
-				u, err := connect.BaseURL(base)
+			base, err := connect.BaseURL(m.base)
+			if err != nil {
+				m.notice = err.Error()
+				break
+			}
+			m.base, m.notice = base, ""
+			if strings.HasPrefix(base, "https://") {
+				m.step = enterKey
+			} else {
+				m.start("")
+			}
+		case enterKey:
+			if key == "ctrl+k" && m.canUseFile() {
+				value, err := remote.ReadOwnerKeyFile(m.keyFile)
 				if err != nil {
 					m.notice = err.Error()
 					break
 				}
-				m.base, m.notice = u, ""
-				if strings.HasPrefix(u, "https://") {
-					m.step = enterKey
-					break
-				}
-			} else if m.key == "" {
+				m.key = value
+			} else if key != "enter" {
+				m.edit(key, v.Text)
+				break
+			}
+			if m.key == "" {
 				m.notice = "Enter the owner API key."
 				break
 			}
 			m.start("")
 		case chooseModel:
-			if strings.EqualFold(key, "r") {
-				m.start("")
-				break
-			}
 			if len(m.models) == 0 {
 				break
 			}
@@ -230,14 +392,14 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "down":
 				m.selection = min(len(m.models)-1, m.selection+1)
 			case "enter":
-				m.step, m.notice = appSettings, ""
+				m.openModel()
 			}
 		case appSettings:
 			switch key {
 			case "t", "T":
 				m.start(m.models[m.selection].ID)
 			case "a", "A":
-				m.step, m.app, m.scroll, m.notice = chooseApp, "llm", 0, ""
+				m.openApps()
 			default:
 				for _, field := range m.fields() {
 					if strings.EqualFold(key, field.key) {
@@ -248,30 +410,47 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case chooseApp:
+			if len(m.apps) == 0 {
+				break
+			}
 			switch key {
 			case "up":
-				m.app = "llm"
+				m.app = max(0, m.app-1)
 			case "down":
-				m.app = "aider"
+				m.app = min(len(m.apps)-1, m.app+1)
 			case "enter":
-				guide, err := connect.Guide(m.app, m.base, m.models[m.selection].ID)
-				if err != nil {
-					m.step, m.notice = appSettings, err.Error()
-					break
+				app := m.apps[m.app]
+				if app.managed {
+					m.previewProfile(app.id)
+				} else {
+					m.openGuide(app.id)
 				}
-				m.step, m.guide, m.page = appGuide, guide, 0
 			}
-		case appGuide:
+		case previewApp, savedApp, disconnectApp:
+			m.profileKey(key)
+		case appGuide, chatFields:
 			switch key {
+			case "up", "down":
+				if m.step == chatFields {
+					m.scroll, m.notice = 0, ""
+					if key == "up" {
+						m.page = max(0, m.page-1)
+					} else {
+						m.page = min(len(m.guide)-1, m.page+1)
+					}
+				}
 			case "c", "C":
 				m.scroll, m.notice = 0, "Copy requested"
 				return m, tea.SetClipboard(m.guide[m.page].Copy)
 			case "enter":
 				m.scroll, m.notice = 0, ""
-				if m.page+1 < len(m.guide) {
+				if m.step == appGuide && m.page+1 < len(m.guide) {
 					m.page++
 				} else {
 					m.step, m.guide = appSettings, nil
+					if m.models == nil {
+						m.step = chooseApp
+					}
 				}
 			}
 		}
@@ -279,29 +458,115 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *connectScreen) canUseFile() bool {
+	return m.keyFile != "" && m.base == m.savedBase && m.key == ""
+}
+
+// The empty address opens manual entry. Only show the saved option when
+// the Agent recorded a separate HTTPS app address.
+func (m *connectScreen) endpoints() []string {
+	if m.savedBase == "" {
+		return []string{connect.LocalURL, ""}
+	}
+	return []string{connect.LocalURL, m.savedBase, ""}
+}
+
+func (m *connectScreen) endpointKey(key string) {
+	m.notice = ""
+	choices := m.endpoints()
+	switch key {
+	case "up":
+		m.endpoint = max(0, m.endpoint-1)
+	case "down":
+		m.endpoint = min(len(choices)-1, m.endpoint+1)
+	case "r", "R":
+		if m.savedBase == "" {
+			return
+		}
+		m.endpoint = 1
+		fallthrough
+	case "enter":
+		m.base = choices[m.endpoint]
+		switch m.base {
+		case connect.LocalURL:
+			m.start("")
+		case "":
+			m.step = enterBase
+		default:
+			m.step = enterKey
+		}
+	}
+}
+
+func (m *connectScreen) openModel() {
+	m.lastOpened = m.models[m.selection].ID
+	m.step, m.notice = appSettings, ""
+}
+
+func (m *connectScreen) showModels(models []connect.Model) {
+	// Keep the last open ID across empty lists. A returning model can
+	// restore its settings, but a replacement needs an explicit choice.
+	var selected connect.Model
+	if len(m.models) > 0 {
+		selected = m.models[m.selection]
+	}
+	m.models, m.selection = models, 0
+	if selected.ID == "" {
+		m.notice, m.step = "", chooseModel
+		if len(models) == 1 && (m.lastOpened == "" || models[0].ID == m.lastOpened) {
+			m.openModel()
+		}
+		return
+	}
+	for i, model := range models {
+		if model.ID == selected.ID {
+			m.selection = i
+			if model.Context != selected.Context {
+				m.result, m.scroll, m.notice = connect.Result{}, 0, ""
+			}
+			return
+		}
+	}
+	m.step, m.result, m.scroll, m.notice = chooseModel, connect.Result{}, 0, ""
+}
+
 func (m *connectScreen) escape(exit bool) tea.Cmd {
+	m.stopPoll()
 	if m.pending != nil {
 		notifyModel(m.pending)
 		return nil
 	}
 	m.notice, m.scroll = "", 0
-	if exit || m.step == enterBase {
+	if exit || m.step == chooseEndpoint {
 		m.key = ""
 		return tea.Quit
 	}
 	switch m.step {
-	case appGuide:
-		if m.page > 0 {
+	case appGuide, chatFields:
+		if m.step == appGuide && m.page > 0 {
 			m.page--
 		} else {
 			m.step, m.guide = chooseApp, nil
 		}
+	case disconnectApp:
+		m.step = savedApp
+	case previewApp, savedApp:
+		m.step = chooseApp
 	case chooseApp:
 		m.step = appSettings
+		if m.models == nil {
+			m.step = chooseEndpoint
+		}
 	case appSettings:
-		m.step, m.result = chooseModel, connect.Result{}
+		m.result = connect.Result{}
+		if len(m.models) > 1 {
+			m.step = chooseModel
+			break
+		}
+		fallthrough
 	default:
-		m.key, m.models, m.step = "", nil, enterBase
+		m.key, m.models, m.selection, m.step = "", nil, 0, chooseEndpoint
+		m.lastOpened = ""
 	}
 	return nil
 }
@@ -345,33 +610,157 @@ func (m *connectScreen) View() tea.View {
 		return frame("Resize to at least 40 × 12.")
 	}
 	if m.pending != nil {
-		action := "Checking the Controller…"
+		action := "Looking for models…"
+		detail := m.base
 		if m.step == appSettings {
 			action = "Testing stream…"
+			detail = modelName(m.models[m.selection].ID)
 		}
-		return frame(m.styles.accent.Render(action) + "\n\nEsc Cancel")
+		return frame(m.styles.accent.Bold(true).Render(action) + "\n" + m.styles.muted.Render(detail) + "\n\nEsc Cancel")
 	}
 	body, _ := m.content()
 	return frame(body)
+}
+
+func (m *connectScreen) availability(c *connect.Capacity) string {
+	switch {
+	case c == nil:
+		return m.styles.muted.Render("Listed")
+	case c.Ready > 0:
+		label := fmt.Sprintf("%d ready", c.Ready)
+		if c.Busy > 0 {
+			label += fmt.Sprintf(" · %d busy", c.Busy)
+		}
+		return m.styles.ready.Render(label)
+	case c.Busy > 0:
+		return m.styles.waiting.Render(fmt.Sprintf("%d busy", c.Busy))
+	default:
+		return m.styles.waiting.Render("Offline")
+	}
+}
+
+func (m *connectScreen) settingsView() string {
+	model := m.models[m.selection]
+	name := m.styles.accent.Bold(true).Render(modelName(model.ID))
+	status := m.availability(model.Capacity)
+	if m.roomy() && model.Capacity != nil {
+		status = m.styles.muted.Render("Agents  ") + status
+	}
+	body := spread(name, status, min(m.contentWidth(), 72))
+	if body == name {
+		body += "\n" + status
+	}
+	if c := model.Capacity; c != nil && c.Ready > 0 && c.ReadyContext < model.Context {
+		body += "\n" + m.styles.waiting.Render(fmt.Sprintf("%d tokens available now", c.ReadyContext))
+	}
+	input := fmt.Sprintf("%d bytes", model.InputBytes)
+	if model.InputBytes%1024 == 0 {
+		input = fmt.Sprintf("%d KiB", model.InputBytes/1024)
+	}
+	limits := fmt.Sprintf("%d tokens max · %s input · %d output tokens", model.Context, input, model.Output)
+	if m.roomy() {
+		body += "\n" + m.styles.muted.Render(limits)
+	}
+	if m.result.Total > 0 {
+		body += "\n" + m.styles.ready.Render("✓ Stream verified") + fmt.Sprintf(" · First text %s · Total %s", duration(m.result.FirstText), duration(m.result.Total))
+	}
+	hint := "Send one short prompt."
+	if c := model.Capacity; c != nil && c.Ready == 0 {
+		hint = "Start an Agent first."
+		if c.Busy > 0 {
+			hint = "Wait for a free Agent."
+		}
+	}
+	if m.roomy() {
+		body = m.styles.border.Width(min(m.contentWidth(), 76)).Padding(0, 1).Render(body)
+		action := "Test model"
+		if m.result.Total > 0 {
+			action = "Test again"
+		}
+		test := m.shortcut("T", action) + m.styles.muted.Render("  "+hint)
+		body += "\n\n" + test + "\n" + m.shortcut("A", "Apps") + m.styles.muted.Render("  Check compatibility and setup.")
+	} else if c := model.Capacity; c != nil && c.Ready == 0 {
+		body += "\n" + hint
+	} else if m.result.Total == 0 {
+		body += "\nT sends one short test prompt."
+	}
+	body += "\n\n" + m.styles.strong.Render("OpenAI-compatible") + " · Text only"
+	for _, field := range m.fields() {
+		label := "[" + field.key + "] " + field.label
+		if m.roomy() && len(field.value)+23 <= m.contentWidth() {
+			body += "\n" + m.styles.accent.Render(fmt.Sprintf("%-23s", label)) + field.value
+		} else {
+			body += "\n" + m.styles.accent.Render(label) + "\n" + field.value
+		}
+	}
+	if m.key != "" {
+		body += "\n" + m.styles.muted.Render("    API key            Owner key")
+	}
+	if !m.roomy() {
+		body += "\n" + limits
+	}
+	if m.result.RequestID != "" {
+		body += "\n" + m.styles.muted.Render("Request  "+m.result.RequestID)
+	}
+	return body
+}
+
+func (m *connectScreen) chatFieldsView() string {
+	field := m.guide[m.page]
+	if !m.roomy() {
+		return m.heading(field.Title, fmt.Sprintf("%d of %d", m.page+1, len(m.guide))) +
+			"\n" + m.styles.accent.Render(field.Copy) + "\n\n" + field.Hint
+	}
+	body := m.heading("Chat apps", "OpenAI-compatible Chat Completions") + "\n"
+	for i, item := range m.guide {
+		label := fmt.Sprintf("%-16s", item.Title)
+		if m.page == i {
+			body += "\n" + m.styles.selected.Bold(true).Render("› "+label)
+		} else {
+			body += "\n  " + m.styles.muted.Render(label)
+		}
+		body += item.Copy
+	}
+	return body + "\n\n" + field.Hint
+}
+
+func (m *connectScreen) scrollable() bool {
+	switch m.step {
+	case appSettings, appGuide, chatFields, previewApp, savedApp, disconnectApp:
+		return true
+	}
+	return false
 }
 
 func (m *connectScreen) content() (string, int) {
 	w := m.contentWidth()
 	var body, footer string
 	switch m.step {
+	case chooseEndpoint:
+		body = m.heading("Choose a Controller", "Find models")
+		body += m.choice("This device", connect.LocalURL, "", m.endpoint == 0)
+		if m.savedBase != "" {
+			body += m.choice("Remote Controller  [R]", m.savedBase, "", m.endpoint == 1)
+		}
+		body += m.choice("Enter a URL", "Paste a base URL or full endpoint.", "", m.endpoint == len(m.endpoints())-1)
+		footer = "↑/↓ Select · Enter Continue · P Saved apps · Esc Exit"
 	case enterBase:
 		value := m.base
-		if value == "" {
-			value = m.styles.muted.Render(connect.LocalURL)
-		} else if len(value) > w-4 {
+		if len(value) > w-4 {
 			value = "…" + value[len(value)-w+5:]
 		}
-		body = m.heading("Controller URL", "App access") + "\n\n› " + value + "▏\n\nUse the base URL from /api."
-		footer = "Enter Continue · Ctrl-U Clear · Esc Exit"
+		body = m.heading("Controller URL", "App connection") + "\n\n› " + value + "▏\n\nUse the base URL or full chat endpoint."
+		footer = "Enter Continue · Ctrl-U Clear · Esc Back"
 	case enterKey:
-		body = m.styles.accent.Bold(true).Render("Owner API key") + "\n" + lipgloss.NewStyle().MaxHeight(2).Width(w).Render(m.base)
-		body += "\n› " + strings.Repeat("•", min(len(m.key), w-4)) + "▏\nKey stays in this session."
+		body = m.heading("Owner API key", "Session only") + "\n" + m.styles.muted.Render(m.base)
+		if m.roomy() {
+			body += "\n\nPaste the key from the Controller owner."
+		}
+		body += "\n› " + strings.Repeat("•", min(len(m.key), w-4)) + "▏"
 		footer = "Enter Connect · Ctrl-U Clear · Esc Back"
+		if m.canUseFile() {
+			body += "\n" + m.shortcut("Ctrl-K", "Use saved key") + m.styles.muted.Render("  owner.key")
+		}
 	case chooseModel:
 		footer = "R Refresh · Esc Back"
 		if m.models == nil {
@@ -379,7 +768,12 @@ func (m *connectScreen) content() (string, int) {
 		}
 		body = spread(m.styles.ready.Render("● Connected"), m.styles.muted.Render(m.base), min(w, 76)) + "\n\n"
 		if len(m.models) == 0 {
-			body += "No models listed.\nStart an Agent, then refresh."
+			body += m.styles.waiting.Render("Waiting for Agents")
+			if m.lastOpened == "" {
+				body += "\nStart an Agent to see its models."
+			} else {
+				body += "\n" + modelName(m.lastOpened) + " went offline."
+			}
 			break
 		}
 		footer = "↑/↓ Select · Enter Settings · " + footer
@@ -397,37 +791,69 @@ func (m *connectScreen) content() (string, int) {
 			} else {
 				body += "  " + name
 			}
-			body += "\n  " + m.styles.muted.Render(fmt.Sprintf("%d tokens", model.Context)) + "\n"
+			tokens := model.Context
+			if c := model.Capacity; c != nil && c.Ready > 0 {
+				tokens = c.ReadyContext
+			}
+			body += "\n  " + m.availability(model.Capacity) + m.styles.muted.Render(fmt.Sprintf(" · %d tokens", tokens)) + "\n"
 		}
 	case appSettings:
-		model := m.models[m.selection]
-		body = m.styles.accent.Bold(true).Render("OpenAI-compatible · Text only")
-		for _, f := range m.fields() {
-			body += "\n" + m.styles.accent.Render("["+f.key+"] "+f.label) + "\n" + f.value
+		body = m.settingsView()
+		back := "Esc Back"
+		if len(m.models) > 1 {
+			back = fmt.Sprintf("Esc Models (%d)", len(m.models))
 		}
-		body += fmt.Sprintf("\n\nContext  %d tokens\nInput    %d bytes\nOutput   %d tokens", model.Context, model.InputBytes, model.Output)
-		if m.key != "" {
-			body += "\nAPI key  Use the owner key in your app."
-		} else {
-			body += "\nAPI key  Not required."
+		footer = "B/M/C Copy · R Refresh · " + back + " · Ctrl-C Exit"
+		if !m.roomy() {
+			footer = "T Test model · A Apps · R Refresh · " + back
 		}
-		if m.result.RequestID != "" {
-			body += "\nRequest  " + m.result.RequestID
-		}
-		body += "\n\nT sends one short test prompt."
-		footer = "A App guides · T Test stream · B/M/C Copy · Esc Back"
 	case chooseApp:
-		body = m.heading("Choose an app", "Preview setup")
-		body += m.choice("LLM", "Register the model for text chat.", "Chat", m.app == "llm")
-		body += m.choice("Aider Ask", "Ask about code without editing files.", "Code", m.app == "aider")
-		footer = "↑/↓ Select · Enter Preview · Esc Back"
+		body = m.heading("Choose an app", "Setup and guides")
+		if m.models == nil {
+			body = m.heading("Saved apps", "This device")
+			if len(m.apps) == 0 {
+				body += "\nNo saved apps available.\nChoose a model, then open Apps."
+				footer = "Esc Back"
+				break
+			}
+		}
+		for i, app := range m.apps {
+			label := app.title
+			if m.roomy() {
+				label += "  ·  " + app.status
+			}
+			body += m.choice(label, app.detail, app.status, m.app == i)
+		}
+		if len(m.unsupported) > 0 {
+			if m.roomy() {
+				body += "\n\n" + m.styles.muted.Render("Also detected · No direct connection")
+			}
+			for _, item := range m.unsupported {
+				body += "\n" + m.styles.muted.Render("  "+item)
+			}
+		}
+		footer = "↑/↓ Select · Enter Open · Esc Back"
+	case previewApp, savedApp, disconnectApp:
+		body, footer = m.profileContent()
+	case chatFields:
+		body = m.chatFieldsView()
+		footer = "↑/↓ Field · C Copy · Enter Done · Esc Back"
 	case appGuide:
 		step := m.guide[m.page]
-		body = m.heading(step.Title, fmt.Sprintf("%d of %d", m.page+1, len(m.guide)))
-		if m.roomy() {
-			body += "\n"
+		if len(m.guide) == 1 {
+			body = m.heading(step.Title, m.apps[m.app].title)
+		} else {
+			body = m.heading(step.Title, fmt.Sprintf("%d of %d", m.page+1, len(m.guide)))
+			if m.roomy() {
+				body += "\n"
+			}
 		}
-		body += "\n" + step.Hint + "\n\n" + m.styles.accent.Render(step.Copy)
+		body += "\n" + step.Hint + "\n\n"
+		if strings.Contains(step.Copy, "\n") {
+			body += m.styles.accent.Render(step.Copy)
+		} else {
+			body += m.commandExample(step.Copy)
+		}
 		next := "Next"
 		if m.page+1 == len(m.guide) {
 			next = "Done"
@@ -437,10 +863,7 @@ func (m *connectScreen) content() (string, int) {
 	if m.notice != "" {
 		body = m.styles.waiting.Render(m.notice) + "\n" + body
 	}
-	if m.step == appSettings && m.result.Total > 0 {
-		body = m.styles.ready.Render("✓ Stream verified") + fmt.Sprintf(" · First text %s · Total %s\n", duration(m.result.FirstText), duration(m.result.Total)) + body
-	}
-	if (m.step == appSettings || m.step == appGuide) && lipgloss.Height(m.wrap(body))+lipgloss.Height(m.controlsView(footer)) > m.height-4 {
+	if m.scrollable() && lipgloss.Height(m.wrap(body))+lipgloss.Height(m.controlsView(footer)) > m.height-4 {
 		footer += " · PgUp/PgDn Scroll"
 	}
 	foot := m.controlsView(footer)

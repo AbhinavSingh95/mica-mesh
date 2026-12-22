@@ -94,11 +94,11 @@ You can also start the Controller directly with `mica-mesh controller --local`.
 ### Check the connection
 
 1. Wait for **1 ready** on the Controller. Keep both roles running.
-2. Open another terminal and run `mica-mesh connect`. Press **Enter** to use the local URL. For a different port, paste the base URL from `/api`.
-3. Choose a model and press **Enter** to see its app settings. Press **T** to send one short test. **Stream verified** shows the time to first text and the total time.
+2. Open another terminal and run `mica-mesh connect`. Press **Enter** on **This device**. For a different port, paste the base URL from `/api`.
+3. If several models appear, choose one and press **Enter**. Press **T** to send one short test. **Stream verified** shows the time to first text and the total time.
 4. Press **Ctrl-C** to exit Connect. The Controller and Agent keep running.
 
-During a test, **Esc** or **Ctrl-C** cancels only the test. Wait for an Agent to become ready before testing again. Connect never repeats a request on its own.
+During a test, **Esc** or **Ctrl-C** cancels only the test. Wait for an Agent to become ready before testing again. Connect never repeats a test on its own.
 
 ### Start the Agent first
 
@@ -113,9 +113,11 @@ You can also start with the Agent:
 
 ### Try the application API
 
-Run [`mica-mesh connect`](cli.md#connect) and choose a model. For LLM or Aider Ask, press **A** for [app guides](cli.md#app-guides). Preview each step and use **C** to copy it.
+Run [`mica-mesh connect`](cli.md#connect) and choose a model. Press **A** to [check for apps](cli.md#app-guides). If Connect detects **LLM** or **Aider Ask**, select it and review the model and URL. Press **S** to [save a separate profile](cli.md#save-a-profile), then **Enter** for launch steps. Press **P** on the Controller picker to find or remove saved profiles.
 
-For other apps, select **OpenAI-compatible Chat Completions** in your app. Use these shortcuts on the model settings screen.
+Choose **Chat apps** to copy individual settings or **curl** for a test command. Press **C** to copy the selected value or command.
+
+For manual setup, select **OpenAI-compatible Chat Completions** in your app. Use these shortcuts on the model settings screen.
 
 1. Press **B** to copy the base URL ending in `/v1`. If the app asks for a full endpoint, press **C** to copy the URL ending in `/v1/chat/completions`.
 2. For local use, leave the API key blank. If the app requires a value, enter `local`. For a remote Controller, use the HTTPS URL and the owner key.
@@ -163,11 +165,11 @@ Use a build with remote support. The earlier `0.1.0-rc.15` package does not have
 3. At **Review setup**, check the Controller address. If you see **Join a Controller**, ask the owner for a fresh invitation file. Press **Enter**, drag the file into the terminal and press **Enter** again. You can also paste the file path. The invitation works once and expires after ten minutes.
 4. The Agent checks its local files. **Prepared** means you can go straight to step 5. **Local copy found** means this version needs to verify your copy. **Download needed** means the model is missing. Press **D** for the source, exact size and destination. Press **Esc** to return, then **Y** to approve preparation.
 5. Press **S** and wait for **Serving**. Leave this terminal open. The Agent connects out to the Controller.
-6. Press **A** for **API details**. In your app, select OpenAI-compatible Chat Completions. Copy the **Model ID** and **Base URL**. If the app asks for the complete Chat Completions endpoint, use **Chat completions** instead. Ask the owner for the private **API key**. The invitation only enrols the Agent.
+6. In a new terminal, run `mica-mesh connect`. On the enrolled Mac, press **R** for **Remote Controller**. On another device, paste the **Base URL** from the Agent’s **A** menu. The **Agent link** uses a separate port.
+7. Check the HTTPS address. Enter the owner API key or press **Ctrl-K** if a [private key file](cli.md#connect) is available. The invitation only enrols the Agent.
+8. If several models appear, choose one and press **Enter**. Press **T** to verify a stream. Press **A** for [app guides](cli.md#app-guides) or copy the settings for your app.
 
-The **Agent link** carries traffic between the Agent and Controller. Apps use the Controller's HTTPS port. If an older connection lacks that port, ask the owner for the base URL ending in `/v1`.
-
-To test from the app device, run `mica-mesh connect`. Paste the HTTPS base URL and enter the owner API key at the hidden prompt. Choose a model and press **T**.
+If an older connection lacks the app URL, ask the owner for the HTTPS base URL ending in `/v1`.
 
 Send a short prompt from your app. Check `/status` for the last request ID on this Mac. If several Agents serve the same model, another Agent can receive the request. See [Test a remote request](api.md#test-a-remote-request) for a command-line check.
 
@@ -235,6 +237,7 @@ Do this only on a trusted LAN. The LAN API accepts requests from anyone who can 
 | `/Library/Application Support/Mica Mesh/VERSION/` | The installed release: `bin/mica-mesh`, the runtime, licence notices and `release.json`. Each installed version has its own folder. | Installer |
 | `/usr/local/bin/mica-mesh` | A link to the active version of the command | Installer |
 | `~/Library/Application Support/Mica Mesh/` | Agent data: the model, setup records and the optional hardware profile | Agent |
+| `~/Library/Application Support/Mica Mesh/Apps/` | Optional profiles. LLM can also store its own key and history here. | Connect and your apps |
 | `~/.config/mica-mesh/config.json` | Optional configuration file. Mica Mesh reads it but never writes it. | You |
 
 The Agent data folder has this layout:

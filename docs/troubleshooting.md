@@ -201,7 +201,7 @@ Wait, then send a new request. Add Agents to serve more requests at the same tim
 
 ## My app cannot find a model
 
-Run [`mica-mesh connect`](cli.md#connect) on the app device. Use the same URL and key as the app. Choose a model and press **T** to test the stream. If the test succeeds, check the app’s model ID, token limits and text chat settings.
+Run [`mica-mesh connect`](cli.md#connect) on the app device. Use the same URL and key as the app. Choose a model and press **T** to test the stream. If the test succeeds, press **A** and choose **Chat apps**. Compare the model ID, URL and token limits with your app. For a client under **No direct connection**, see [app compatibility](cli.md#app-guides).
 
 1. In the Controller, check `/agents`. Wait for a ready Agent. A busy model stays listed while it finishes work.
 2. In the app, select OpenAI-compatible Chat Completions. Use the Controller's base URL ending in `/v1`. For a remote connection, use the owner API key. A 401 means the Controller rejected the key.

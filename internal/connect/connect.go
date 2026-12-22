@@ -22,13 +22,18 @@ import (
 // LocalURL is the default loopback application endpoint.
 const LocalURL = "http://127.0.0.1:8081/v1"
 
-// BaseURL accepts only a Controller origin or its /v1 base. Never echo rejected
-// input, which may be an invitation link or contain credentials.
+// BaseURL normalizes a Controller origin, API base or Chat Completions URL.
+// Never echo rejected input. It may contain an invitation or credentials.
 func BaseURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || len(raw) > 2048 || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#") ||
-		u.RawPath != "" || (u.Path != "" && u.Path != "/" && u.Path != "/v1" && u.Path != "/v1/") {
-		return "", errors.New("Enter the app base URL ending in /v1. Leave out keys and invitations.")
+		u.RawPath != "" {
+		return "", errors.New("Enter the Controller URL. Leave out keys and invitations.")
+	}
+	switch strings.TrimSuffix(u.Path, "/") {
+	case "", "/v1", "/v1/chat/completions":
+	default:
+		return "", errors.New("Use the base URL ending in /v1 or the full /v1/chat/completions URL.")
 	}
 	port, err := strconv.ParseUint(u.Port(), 10, 16)
 	if strings.HasSuffix(u.Host, ":") || u.Port() != "" && (err != nil || port == 0) {
@@ -41,6 +46,9 @@ func BaseURL(raw string) (string, error) {
 	u.Path = "/v1"
 	return u.String(), nil
 }
+
+// ErrAccessDenied lets guided clients request a new key without retrying inference.
+var ErrAccessDenied = errors.New("Access denied. Check the owner API key.")
 
 // Client binds a key to one validated base URL. It never follows redirects.
 type Client struct {
@@ -60,12 +68,20 @@ func New(raw, key string) (*Client, error) {
 	return &Client{base: base, key: key, http: http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
+// Capacity is a snapshot, not a reservation. Older Controllers omit it.
+type Capacity struct {
+	Ready        int `json:"ready"`
+	Busy         int `json:"busy"`
+	ReadyContext int `json:"ready_context_length"`
+}
+
 // Model contains the exact app settings advertised by the Controller.
 type Model struct {
-	ID         string `json:"id"`
-	Context    int    `json:"context_length"`
-	InputBytes int    `json:"max_input_bytes"`
-	Output     int    `json:"max_output_tokens"`
+	ID         string    `json:"id"`
+	Context    int       `json:"context_length"`
+	InputBytes int       `json:"max_input_bytes"`
+	Output     int       `json:"max_output_tokens"`
+	Capacity   *Capacity `json:"capacity,omitempty"`
 }
 
 const responseLimit = 1 << 20
@@ -94,6 +110,11 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 	for _, m := range list.Data {
 		if !printable(m.ID) || seen[m.ID] || m.Context <= 0 || m.InputBytes <= 0 || m.Output <= 0 {
 			return nil, errors.New("Invalid model settings. Check the Controller version.")
+		}
+		if c := m.Capacity; c != nil {
+			if c.Ready < 0 || c.Busy < 0 || c.ReadyContext < 0 || c.ReadyContext > m.Context || (c.Ready == 0) != (c.ReadyContext == 0) {
+				return nil, errors.New("Invalid model capacity. Check the Controller version.")
+			}
 		}
 		seen[m.ID] = true
 	}
@@ -134,7 +155,7 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (*
 	resp.Body.Close()
 	switch resp.StatusCode {
 	case 401, 403:
-		return nil, errors.New("Access denied. Check the owner API key.")
+		return nil, ErrAccessDenied
 	case 404:
 		if method == http.MethodPost {
 			return nil, errors.New("Model unavailable. Refresh the model list.")

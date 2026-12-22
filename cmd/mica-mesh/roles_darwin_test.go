@@ -82,9 +82,9 @@ func connectToController(t *testing.T, controller *terminalChild, binary string,
 	c := startTerminal(t, binary, []string{"connect", "--base-url", base}, env)
 	c.await("Controller URL")
 	c.send("\r")
-	c.await("Choose a model")
-	c.send("\r")
-	c.await("Test stream")
+	// A single listed model opens directly. Discovery must leave it idle.
+	c.await("Test model")
+	c.await("Model ID")
 	return c
 }
 
@@ -396,15 +396,16 @@ func TestGuidedSlashNavigationPreservesRequestAndRoleLifetimes(t *testing.T) {
 	controller.await("Agent ID")
 	controller.send("\x1b")
 	controller.await("A Agents")
-	check := connectToController(t, controller, binary, env)
+	check := connectToController(t, controller, binary, append(env, "PATH="+t.TempDir()))
 	check.send("a")
 	check.await("Choose an app")
-	check.send("\r")
+	check.await("› Chat apps")
+	check.send("\x1b[B\r")
 	check.await("llm openai endpoint add")
 	check.send("\r")
 	check.await("llm chat -m")
 	check.send("\r")
-	check.await("Test stream")
+	check.await("Test model")
 	check.send("t")
 	waitTerminalEvent(t, f.partial)
 	controller.send("/logs\r")

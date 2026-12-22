@@ -69,8 +69,8 @@ func parse(args []string) (command, error) {
 		}
 		if c.appName == "" && c.connectModel == "" {
 			c.connectModel = *test
-		} else if *test != "" || c.connectModel == "" || (c.appName != "llm" && c.appName != "aider") {
-			return c, errors.New("use --app llm or --app aider with --model ID. Run --test separately")
+		} else if *test != "" || c.connectModel == "" || !slices.Contains([]string{"llm", "aider", "chat", "curl"}, c.appName) {
+			return c, errors.New("use --app llm, aider, chat or curl with --model ID. Run --test separately")
 		}
 		return c, nil
 	}

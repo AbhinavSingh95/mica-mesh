@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // OwnerKey holds only the SHA-256 verifier of a randomly generated bearer key.
@@ -46,5 +47,21 @@ func LoadOwnerKey(dir string) (OwnerKey, error) {
 		return key, errors.New("invalid owner key verifier. Use owner-key --rotate")
 	}
 	copy(key[:], data)
+	return key, nil
+}
+
+// ReadOwnerKeyFile reads a private client copy of the key issued by IssueOwnerKey.
+// Never include the key or its path in a diagnostic.
+func ReadOwnerKeyFile(path string) (string, error) {
+	data, err := readRecord(path)
+	if err != nil {
+		return "", errors.New("Cannot read owner.key. Check file permissions or paste the key.")
+	}
+	key := strings.TrimSpace(string(data))
+	// rand.Text uses the unpadded base32 alphabet. Reject invitations and
+	// other credentials before sending any file contents to a Controller.
+	if len(key) < 26 || len(key) > 256 || strings.Trim(key, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") != "" {
+		return "", errors.New("Invalid owner.key. Paste the owner API key.")
+	}
 	return key, nil
 }
