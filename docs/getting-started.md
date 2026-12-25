@@ -95,7 +95,7 @@ You can also start the Controller directly with `mica-mesh controller --local`.
 
 1. Wait for **1 ready** on the Controller. Keep both roles running.
 2. Open another terminal and run `mica-mesh connect`. Press **Enter** on **This device**. For a different port, paste the base URL from `/api`.
-3. If several models appear, choose one and press **Enter**. Press **T** to send one short test. **Stream verified** shows the time to first text and the total time.
+3. Press **M** for models. If several appear, choose one and press **Enter**. Press **T** to send one short test. **Stream verified** shows the time to first text and the total time.
 4. Press **Ctrl-C** to exit Connect. The Controller and Agent keep running.
 
 During a test, **Esc** or **Ctrl-C** cancels only the test. Wait for an Agent to become ready before testing again. Connect never repeats a test on its own.
@@ -113,13 +113,13 @@ You can also start with the Agent:
 
 ### Try the application API
 
-For [Codex CLI](cli.md#codex-cli), use the development build and Qwen2.5 Coder 7B. The steps below are for text chat apps.
+For [Codex CLI](cli.md#codex-cli), use the development build and start an Agent with Qwen2.5 Coder 7B. Run `mica-mesh connect`. Choose the Controller and **Codex CLI**. Review the settings and press **S**. In a trusted project, run `mica-mesh open codex`.
 
-Run [`mica-mesh connect`](cli.md#connect) and choose a model. Press **A** to [check for apps](cli.md#app-guides). If Connect detects **LLM** or **Aider Ask**, select it and review the model and URL. Press **S** to [save a separate profile](cli.md#save-a-profile), then **Enter** for launch steps. Press **P** on the Controller picker to find or remove saved profiles.
+For text chat, run [`mica-mesh connect`](cli.md#connect). Choose the Controller, then [select your app](cli.md#app-guides). If Connect detects **LLM** or **Aider Ask**, select it and review the model and URL. Press **S** to [save a separate profile](cli.md#save-a-profile), then **Enter** for launch steps. Press **P** on the Controller picker to find or remove saved profiles.
 
 Choose **Chat apps** to copy individual settings or **curl** for a test command. Press **C** to copy the selected value or command.
 
-For manual setup, select **OpenAI-compatible Chat Completions** in your app. Use these shortcuts on the model settings screen.
+For manual setup, select **OpenAI-compatible Chat Completions** in your app. From **Applications**, press **M**. Choose a model if prompted. Use these shortcuts on the model settings screen.
 
 1. Press **B** to copy the base URL ending in `/v1`. If the app asks for a full endpoint, press **C** to copy the URL ending in `/v1/chat/completions`.
 2. For local use, leave the API key blank. If the app requires a value, enter `local`. For a remote Controller, use the HTTPS URL and the owner key.
@@ -169,7 +169,7 @@ Use a build with remote support. The earlier `0.1.0-rc.15` package does not have
 5. Press **S** and wait for **Serving**. Leave this terminal open. The Agent connects out to the Controller.
 6. In a new terminal, run `mica-mesh connect`. On the enrolled Mac, press **R** for **Remote Controller**. On another device, paste the **Base URL** from the Agent’s **A** menu. The **Agent link** uses a separate port.
 7. Check the HTTPS address. Enter the owner API key or press **Ctrl-K** if a [private key file](cli.md#connect) is available. The invitation only enrols the Agent.
-8. If several models appear, choose one and press **Enter**. Press **T** to verify a stream. Press **A** for [app guides](cli.md#app-guides) or copy the settings for your app.
+8. Select your app for [setup instructions](cli.md#app-guides). To test the connection, press **M** from **Applications**, choose a model if prompted and press **T**.
 
 If an older connection lacks the app URL, ask the owner for the HTTPS base URL ending in `/v1`.
 

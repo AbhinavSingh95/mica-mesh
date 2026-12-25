@@ -205,12 +205,32 @@ func TestCodexGuideRequiresCompatibleModelAndIsolatedProfile(t *testing.T) {
 		if _, err := ParseProfile("codex", firstRun+"animations = false\n"); err == nil {
 			t.Fatal("accepted a customized Codex profile")
 		}
-		if !json.Valid([]byte(catalog)) || !strings.Contains(catalog, `"context_window": 16384`) || !strings.Contains(catalog, id) || !strings.Contains(config, `wire_api = "responses"`) || !strings.Contains(config, `sandbox_mode = "read-only"`) || !strings.Contains(command, "CODEX_HOME=") || !strings.Contains(command, "--profile mica --no-daemon") || !strings.Contains(command, p.header()) {
+		if !json.Valid([]byte(catalog)) || !strings.Contains(catalog, `"context_window": 16384`) || !strings.Contains(catalog, id) || !strings.Contains(config, `wire_api = "responses"`) || !strings.Contains(config, `sandbox_mode = "read-only"`) || command != "mica-mesh open codex" {
 			t.Fatal("missing profile, model or launch settings")
 		}
 		remote := strings.HasPrefix(base, "https:")
-		if strings.Contains(command, "read -rs") != remote || strings.Contains(config, `env_key = "MICA_MESH_API_KEY"`) != remote || strings.Contains(command, "--api-key") {
+		if strings.Contains(config, `env_key = "MICA_MESH_API_KEY"`) != remote {
 			t.Fatal("incorrect key handling")
+		}
+	}
+}
+
+func TestCodexLaunchRequiresMatchingReadyCapacity(t *testing.T) {
+	p := Profile{App: "codex", Model: "qwen2.5-coder-7b-instruct-q4_k_m", Context: 16384}
+	for _, tc := range []struct {
+		model Model
+		want  string
+	}{
+		{Model{ID: "different", ResponseTools: true, Context: 32768, Capacity: &Capacity{Ready: 1, ReadyContext: 32768}}, "offline"},
+		{Model{ID: p.Model, Context: 32768}, "function calls"},
+		{Model{ID: p.Model, ResponseTools: true, Context: 8192}, "16K"},
+		{Model{ID: p.Model, ResponseTools: true, Context: 32768}, "availability"},
+		{Model{ID: p.Model, ResponseTools: true, Context: 32768, Capacity: &Capacity{Ready: 1, Busy: 1, ReadyContext: 8192}}, "busy"},
+		{Model{ID: p.Model, ResponseTools: true, Context: 32768, Capacity: &Capacity{Ready: 1, ReadyContext: 16384}}, ""},
+	} {
+		err := p.CheckCodex([]Model{tc.model})
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Fatalf("want %q, got %v", tc.want, err)
 		}
 	}
 }

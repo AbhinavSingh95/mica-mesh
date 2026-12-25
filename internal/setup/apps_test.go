@@ -41,7 +41,16 @@ func TestAppProfileLifecycle(t *testing.T) {
 		if err := os.WriteFile(keys, []byte("client data"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := l.RemoveAppProfile(p); err != nil {
+		if err := l.UpdateAppProfile(p, other); err != nil {
+			t.Fatal(err)
+		}
+		if l.UpdateAppProfile(p, p) == nil {
+			t.Fatal("accepted a stale selection")
+		}
+		if got, err := l.AppProfile(app); err != nil || got != other {
+			t.Fatalf("after update: %+v, %v", got, err)
+		}
+		if err := l.RemoveAppProfile(other); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
@@ -82,13 +91,22 @@ func TestCodexProfileProtectsBothFiles(t *testing.T) {
 	if got, err := l.AppProfile("codex"); err != nil || got != p {
 		t.Fatalf("saved %+v, %v", got, err)
 	}
+	next := p
+	next.Context = 8192
+	next.Base = "https://mesh.example/v1"
+	if err := l.UpdateAppProfile(p, next); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := l.AppProfile("codex"); err != nil || got != next {
+		t.Fatalf("updated %+v, %v", got, err)
+	}
 	dir := filepath.Join(l.DataRoot, "Apps", "codex")
 	catalog := filepath.Join(dir, connect.CodexCatalog)
 	profile := filepath.Join(dir, p.Filename())
 	if err := os.WriteFile(catalog, []byte("manual edit"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.AppProfile("codex"); err == nil || l.RemoveAppProfile(p) == nil || l.SaveAppProfile(p) == nil {
+	if _, err := l.AppProfile("codex"); err == nil || l.UpdateAppProfile(next, p) == nil || l.RemoveAppProfile(next) == nil || l.SaveAppProfile(p) == nil {
 		t.Fatal("accepted a changed catalog")
 	}
 	if got, err := os.ReadFile(catalog); err != nil || string(got) != "manual edit" {

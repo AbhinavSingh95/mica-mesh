@@ -47,7 +47,7 @@ A maintainer provides the package. Install it, then open a new terminal.
 1. Run `mica-mesh` and select **Controller**. Press **Enter** on **This device only**. The Controller shows **Waiting for Agents**.
 2. In a second terminal, run `mica-mesh` and select **Agent**. Choose **Qwen2.5 0.5B**, then **This device only**.
 3. At **Review setup**, the Agent checks for a prepared model. If it needs preparation, press **D** for file details, **Esc** to return and **Y** to approve. Press **S** to start serving.
-4. When the Controller shows **1 ready**, run [`mica-mesh connect`](docs/cli.md#connect) in a new terminal. Press **Enter** on **This device**. If several models appear, choose one. Press **T** to test it. **Stream verified** confirms that the app API returned a complete response.
+4. When the Controller shows **1 ready**, run [`mica-mesh connect`](docs/cli.md#connect) in a new terminal. Press **Enter** on **This device**. Press **M** for models. Choose one if prompted. Press **T** to test it. **Stream verified** confirms that the app API returned a complete response.
 
 Keep the Controller and Agent running. Connect can close after the test. Press **A** in the Controller for Agents, **U** for usage or **L** for logs.
 
@@ -84,7 +84,7 @@ To connect a chat or coding app, follow the [app setup steps](docs/getting-start
 | --- | --- |
 | Guided Controller and Agent screens, plain commands for scripts | Implemented and tested |
 | Managed setup: package, pinned model download after consent, `doctor` | Implemented and tested |
-| [Codex CLI](docs/cli.md#codex-cli) | Experimental in the development build. Use Qwen2.5 Coder 7B. The separate profile starts in read-only mode. |
+| [Codex CLI](docs/cli.md#codex-cli) | Experimental in the development build. Select Codex CLI in `mica-mesh connect`. Run `mica-mesh open codex` in a project to use Qwen2.5 Coder 7B in read-only mode. |
 | Chat Completions API (JSON and streaming) | Tested with `curl`, LLM, Aider Ask and the OpenAI SDKs for Python and Node. See [Compatibility status](docs/api.md#compatibility-status). |
 | Cancellation, cleanup, Agent loss, and Controller restart | Implemented; automated tests and one-Mac native checks pass |
 | Two-Mac test | Passed on 9 December 2026: all 11 checks with an Intel Controller and two Agents on one Apple silicon Mac. Agents on two separate Apple silicon Macs not yet tested. See the [runbook](docs/two-mac-test.md). |

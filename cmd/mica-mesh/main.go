@@ -16,6 +16,13 @@ func entrypoint() int {
 		reportOutputError(err)
 		return 1
 	}
+	if mode == cli.OpenCodexMode {
+		if err := openCodex(); err != nil {
+			reportOutputError(err)
+			return 1
+		}
+		return 0
+	}
 	if mode == cli.GuidedMode {
 		console, err := terminal.Open(0, 1, 2)
 		if err != nil {

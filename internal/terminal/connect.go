@@ -6,14 +6,12 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
 	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
@@ -28,6 +26,7 @@ const (
 	chooseModel
 	appSettings
 	chooseApp
+	chooseAppModel
 	appGuide
 	chatFields
 	previewApp
@@ -35,79 +34,6 @@ const (
 	savedApp
 	disconnectApp
 )
-
-type appChoice struct {
-	id, title, detail, status string
-	managed                   bool
-}
-
-// Look up commands only when Apps opens. Never run a discovered program or
-// inspect its configuration. A guide can also be used on another device.
-func (m *connectScreen) openApps() {
-	found := func(command string) bool {
-		path, err := exec.LookPath(command)
-		return err == nil && filepath.IsAbs(path)
-	}
-	m.stopPoll()
-	m.step, m.app, m.scroll, m.notice = chooseApp, 0, 0, ""
-	m.apps, m.unsupported = nil, nil
-	var missing []appChoice
-	for _, app := range []appChoice{
-		{"codex", "Codex CLI", "Experimental · Start in read-only mode.", "Detected", true},
-		{"llm", "LLM", "Save a separate text chat profile.", "Detected", true},
-		{"aider", "Aider Ask", "Save an Ask profile for code questions.", "Detected", true},
-		{"chat", "Chat apps", "Copy OpenAI-compatible settings.", "Manual setup", false},
-		{"curl", "curl", "Try a request in another terminal.", "Detected", false},
-	} {
-		if m.models == nil {
-			if !app.managed {
-				continue
-			}
-		} else if app.id == "codex" {
-			if !found(app.id) {
-				continue
-			}
-			model := m.models[m.selection]
-			if model.ID != config.CoderID || !model.ResponseTools {
-				reason := "Choose Coder 7B"
-				if model.ID == config.CoderID {
-					reason = "Update the Controller"
-				}
-				m.unsupported = append(m.unsupported, "Codex CLI    "+reason)
-				continue
-			}
-		} else if app.id != "chat" && !found(app.id) {
-			app.status, app.detail, app.managed = "Guide only", "View manual setup instructions.", false
-			missing = append(missing, app)
-			continue
-		}
-		if app.managed {
-			p, err := (setup.Layout{}).AppProfile(app.id)
-			switch {
-			case err == nil:
-				app.status, app.detail = "Saved", "View launch steps or disconnect."
-				if m.differentProfile(p) {
-					app.status, app.detail = "Other profile", "Review the saved model and Controller."
-				}
-			case m.models == nil:
-				if !errors.Is(err, os.ErrNotExist) {
-					m.notice = "Check the file in Mica Mesh/Apps/" + app.id + "."
-				}
-				continue
-			case !errors.Is(err, os.ErrNotExist):
-				app.status, app.detail = "Check file", "Check the profile in Mica Mesh/Apps/"+app.id+"."
-			}
-		}
-		m.apps = append(m.apps, app)
-	}
-	if m.models == nil {
-		return
-	}
-	m.apps = append(m.apps, missing...)
-	if found("claude") {
-		m.unsupported = append(m.unsupported, "Claude Code  Needs Claude API")
-	}
-}
 
 type connectJob struct {
 	client *connect.Client
@@ -136,7 +62,6 @@ type connectScreen struct {
 	lastOpened         string
 	selection, scroll  int
 	apps               []appChoice
-	unsupported        []string
 	app                int
 	profile            connect.Profile
 	page               int
@@ -145,13 +70,12 @@ type connectScreen struct {
 	result             connect.Result
 	jobs               chan connectJob
 	pending, poll      chan struct{}
+	opening            *connectResult // One discovery check for an explicit open command.
 }
 
 // Connect is a short-lived app client. It owns no mesh role or saved credential.
 func Connect(ctx context.Context, base string, c *Console) error {
-	// A foreground request can supersede one queued refresh.
-	m := &connectScreen{display: display{width: 80, height: 24}, jobs: make(chan connectJob, 2)}
-	m.setTheme(true)
+	m := &connectScreen{}
 	if base != "" {
 		u, err := connect.BaseURL(base)
 		if err != nil {
@@ -161,6 +85,34 @@ func Connect(ctx context.Context, base string, c *Console) error {
 		if strings.HasPrefix(u, "https://") {
 			m.step = enterKey
 		}
+	}
+	return m.run(ctx, c)
+}
+
+// CheckCodex reuses Connect's masked key entry and cancellable discovery.
+// Opening a profile never starts inference or reads a key without user input.
+func CheckCodex(ctx context.Context, profile connect.Profile, c *Console) (string, error) {
+	result := connectResult{err: context.Canceled}
+	m := &connectScreen{base: profile.Base, step: enterKey, opening: &result}
+	if err := m.run(ctx, c); err != nil {
+		return "", err
+	}
+	if result.err != nil {
+		return "", result.err
+	}
+	if err := profile.CheckCodex(result.models); err != nil {
+		return "", err
+	}
+	return m.key, nil
+}
+
+func (m *connectScreen) run(ctx context.Context, c *Console) error {
+	// A foreground request can supersede one queued refresh.
+	m.display = display{width: 80, height: 24}
+	m.jobs = make(chan connectJob, 2)
+	m.setTheme(true)
+	if m.opening != nil && !strings.HasPrefix(m.base, "https://") {
+		m.start("")
 	}
 	if dir, err := (setup.Layout{}).ManagedDataRoot(); err == nil {
 		// A missing or older Agent credential leaves manual URL entry available.
@@ -260,8 +212,12 @@ func (m *connectScreen) start(model string) {
 	m.pending = m.request(model)
 }
 
+func (m *connectScreen) canRefresh() bool {
+	return m.step == chooseModel || m.step == appSettings || m.step == chooseAppModel || m.step == chooseApp && m.models != nil
+}
+
 func (m *connectScreen) refresh() {
-	if m.pending == nil && m.poll == nil && (m.step == chooseModel || m.step == appSettings) {
+	if m.pending == nil && m.poll == nil && m.canRefresh() {
 		m.poll = m.request("")
 	}
 }
@@ -284,6 +240,11 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if v.stop != nil && v.stop != m.pending && v.stop != m.poll {
 			break
 		}
+		keyRejected := errors.Is(v.err, connect.ErrAccessDenied) && strings.HasPrefix(m.base, "https://")
+		if m.opening != nil && !keyRejected {
+			*m.opening = v
+			return m, tea.Quit
+		}
 		refresh := m.poll != nil
 		m.pending, m.poll = nil, nil
 		if v.err == nil {
@@ -305,7 +266,7 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = "Canceled."
 		case errors.Is(v.err, context.DeadlineExceeded):
 			m.notice = "Timed out. Check the Controller."
-		case errors.Is(v.err, connect.ErrAccessDenied) && strings.HasPrefix(m.base, "https://"):
+		case keyRejected:
 			m.key, m.models, m.step = "", nil, enterKey
 			m.notice = "Key rejected. Enter a new key."
 		default:
@@ -347,10 +308,13 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
-		if (m.step == chooseModel || m.step == appSettings) && strings.EqualFold(key, "r") {
+		if m.canRefresh() && strings.EqualFold(key, "r") {
 			m.scroll, m.notice = 0, ""
 			if m.models == nil {
 				m.notice = "Refreshing…"
+			}
+			if m.step == chooseApp {
+				m.recheckApps()
 			}
 			m.refresh()
 			break
@@ -395,17 +359,21 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 			m.start("")
-		case chooseModel:
+		case chooseModel, chooseAppModel:
 			if len(m.models) == 0 {
 				break
 			}
 			switch key {
 			case "up":
-				m.selection = max(0, m.selection-1)
+				m.selectModel(max(0, m.selection-1))
 			case "down":
-				m.selection = min(len(m.models)-1, m.selection+1)
+				m.selectModel(min(len(m.models)-1, m.selection+1))
 			case "enter":
-				m.openModel()
+				if m.step == chooseAppModel {
+					m.reviewApp()
+				} else {
+					m.openModel()
+				}
 			}
 		case appSettings:
 			switch key {
@@ -423,20 +391,19 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case chooseApp:
-			if len(m.apps) == 0 {
-				break
-			}
 			switch key {
-			case "up":
-				m.app = max(0, m.app-1)
-			case "down":
-				m.app = min(len(m.apps)-1, m.app+1)
-			case "enter":
-				app := m.apps[m.app]
-				if app.managed {
-					m.previewProfile(app.id)
+			case "up", "down":
+				m.notice = ""
+				if key == "up" {
+					m.app = max(0, m.app-1)
 				} else {
-					m.openGuide(app.id)
+					m.app = max(0, min(len(m.apps)-1, m.app+1))
+				}
+			case "enter":
+				m.selectApp()
+			case "m", "M":
+				if m.models != nil {
+					m.browseModels()
 				}
 			}
 		case previewApp, savedApp, disconnectApp:
@@ -462,10 +429,7 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else if m.step == previewFiles {
 					m.step, m.guide = previewApp, nil
 				} else {
-					m.step, m.guide = appSettings, nil
-					if m.models == nil {
-						m.step = chooseApp
-					}
+					m.step, m.guide = chooseApp, nil
 				}
 			}
 		}
@@ -513,22 +477,32 @@ func (m *connectScreen) endpointKey(key string) {
 	}
 }
 
+func (m *connectScreen) selectModel(index int) {
+	if index != m.selection {
+		m.selection = index
+		m.result = connect.Result{}
+	}
+}
+
 func (m *connectScreen) openModel() {
 	m.lastOpened = m.models[m.selection].ID
 	m.step, m.notice = appSettings, ""
 }
 
 func (m *connectScreen) showModels(models []connect.Model) {
-	// Keep the last open ID across empty lists. A returning model can
-	// restore its settings, but a replacement needs an explicit choice.
+	if m.models == nil {
+		m.models, m.selection = models, 0
+		m.openApps()
+		return
+	}
 	var selected connect.Model
 	if len(m.models) > 0 {
 		selected = m.models[m.selection]
 	}
 	m.models, m.selection = models, 0
 	if selected.ID == "" {
-		m.notice, m.step = "", chooseModel
-		if len(models) == 1 && (m.lastOpened == "" || models[0].ID == m.lastOpened) {
+		m.notice = ""
+		if m.step == chooseModel && len(models) == 1 && m.lastOpened == models[0].ID {
 			m.openModel()
 		}
 		return
@@ -537,16 +511,26 @@ func (m *connectScreen) showModels(models []connect.Model) {
 		if model.ID == selected.ID {
 			m.selection = i
 			if model.Context != selected.Context {
-				m.result, m.scroll, m.notice = connect.Result{}, 0, ""
+				m.result, m.scroll = connect.Result{}, 0
 			}
 			return
 		}
 	}
-	m.step, m.result, m.scroll, m.notice = chooseModel, connect.Result{}, 0, ""
+	m.result, m.scroll = connect.Result{}, 0
+	if m.step == appSettings {
+		m.step = chooseModel
+	}
+	if m.step == chooseAppModel {
+		m.step, m.notice = chooseApp, "Model went offline. Choose again."
+	}
 }
 
 func (m *connectScreen) escape(exit bool) tea.Cmd {
 	m.stopPoll()
+	if m.opening != nil {
+		m.key, m.pending = "", nil
+		return tea.Quit
+	}
 	if m.pending != nil {
 		notifyModel(m.pending)
 		return nil
@@ -567,23 +551,32 @@ func (m *connectScreen) escape(exit bool) tea.Cmd {
 		}
 	case disconnectApp:
 		m.step = savedApp
-	case previewApp, savedApp:
-		m.step = chooseApp
-	case chooseApp:
-		m.step = appSettings
-		if m.models == nil {
-			m.step = chooseEndpoint
+	case previewApp, chooseAppModel:
+		if saved := m.apps[m.app].saved; saved.App != "" {
+			m.step, m.profile = savedApp, saved
+		} else {
+			m.step = chooseApp
 		}
+	case savedApp:
+		m.step = chooseApp
 	case appSettings:
 		m.result = connect.Result{}
 		if len(m.models) > 1 {
 			m.step = chooseModel
+		} else {
+			m.step = chooseApp
+		}
+	case chooseModel:
+		if m.models != nil {
+			m.step = chooseApp
 			break
 		}
 		fallthrough
 	default:
 		m.key, m.models, m.selection, m.step = "", nil, 0, chooseEndpoint
 		m.lastOpened = ""
+		m.result = connect.Result{}
+		m.apps = nil
 	}
 	return nil
 }
@@ -620,14 +613,21 @@ func (m *connectScreen) fields() []apiField {
 
 func (m *connectScreen) View() tea.View {
 	w := m.contentWidth()
-	title := m.styles.accent.Bold(true).Render("Mica Mesh") + "  " + m.styles.selected.Bold(true).Padding(0, 1).Render("Connect")
+	label := "Connect"
+	if m.opening != nil {
+		label = "Open Codex"
+	}
+	title := m.styles.accent.Bold(true).Render("Mica Mesh") + "  " + m.styles.selected.Bold(true).Padding(0, 1).Render(label)
 	title += "\n" + m.styles.muted.Render(strings.Repeat("─", w)) + "\n"
-	frame := func(body string) tea.View { return m.render(title+body, "Mica Mesh · Connect", nil) }
+	frame := func(body string) tea.View { return m.render(title+body, "Mica Mesh · "+label, nil) }
 	if m.width < 40 || m.height < 12 {
 		return frame("Resize to at least 40 × 12.")
 	}
 	if m.pending != nil {
 		action := "Looking for models…"
+		if m.opening != nil {
+			action = "Checking Codex profile…"
+		}
 		detail := m.base
 		if m.step == appSettings {
 			action = "Testing stream…"
@@ -775,10 +775,13 @@ func (m *connectScreen) content() (string, int) {
 		}
 		body += "\n› " + strings.Repeat("•", min(len(m.key), w-4)) + "▏"
 		footer = "Enter Connect · Ctrl-U Clear · Esc Back"
+		if m.opening != nil {
+			footer = "Enter Open Codex · Ctrl-U Clear · Esc Cancel"
+		}
 		if m.canUseFile() {
 			body += "\n" + m.shortcut("Ctrl-K", "Use saved key") + m.styles.muted.Render("  owner.key")
 		}
-	case chooseModel:
+	case chooseModel, chooseAppModel:
 		footer = "R Refresh · Esc Back"
 		if m.models == nil {
 			break
@@ -793,8 +796,12 @@ func (m *connectScreen) content() (string, int) {
 			}
 			break
 		}
-		footer = "↑/↓ Select · Enter Settings · " + footer
-		body += m.styles.accent.Bold(true).Render("Choose a model") + fmt.Sprintf(" · %d/%d\n", m.selection+1, len(m.models))
+		title, action := "Choose a model", "Settings"
+		if m.step == chooseAppModel {
+			title, action = m.apps[m.app].title+" · Model", "Continue"
+		}
+		footer = "↑/↓ Select · Enter " + action + " · " + footer
+		body += m.styles.accent.Bold(true).Render(title) + fmt.Sprintf(" · %d/%d\n", m.selection+1, len(m.models))
 		rows := max(1, (m.height-7-lipgloss.Height(m.controlsView(footer)))/2)
 		first := max(0, m.selection-rows+1)
 		for i := first; i < min(len(m.models), first+rows); i++ {
@@ -825,35 +832,7 @@ func (m *connectScreen) content() (string, int) {
 			footer = "T Test model · A Apps · R Refresh · " + back
 		}
 	case chooseApp:
-		body = m.heading("Choose an app", "Setup and guides")
-		if m.models == nil {
-			body = m.heading("Saved apps", "This device")
-			if len(m.apps) == 0 {
-				body += "\nNo saved apps available.\nChoose a model, then open Apps."
-				footer = "Esc Back"
-				break
-			}
-		}
-		for i, app := range m.apps {
-			label := app.title
-			if m.roomy() {
-				label += "  ·  " + app.status
-			}
-			row := m.choice(label, app.detail, app.status, m.app == i)
-			if m.roomy() && m.height < 28 && i > 0 {
-				row = strings.TrimPrefix(row, "\n")
-			}
-			body += row
-		}
-		if len(m.unsupported) > 0 {
-			if m.roomy() {
-				body += "\n\n" + m.styles.muted.Render("Also detected · No direct connection")
-			}
-			for _, item := range m.unsupported {
-				body += "\n" + m.styles.muted.Render("  "+item)
-			}
-		}
-		footer = "↑/↓ Select · Enter Open · Esc Back"
+		body, footer = m.appsView()
 	case previewApp, savedApp, disconnectApp:
 		body, footer = m.profileContent()
 	case chatFields:

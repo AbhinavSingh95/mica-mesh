@@ -40,6 +40,9 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	if len(args) == 0 || len(args) == 1 && help || len(args) > 0 && args[0] == "ui" && help {
 		return writeText(ctx, stdout, stderr, usage)
 	}
+	if args[0] == "open" && help {
+		return writeText(ctx, stdout, stderr, commandHelp("open"))
+	}
 	if args[0] == "version" || args[0] == "--version" {
 		if help {
 			return writeText(ctx, stdout, stderr, commandHelp("version"))
@@ -225,7 +228,8 @@ const usage = `mica-mesh — private inference mesh
 Usage:
   mica-mesh                 Open the guided role picker (also: mica-mesh ui)
   mica-mesh controller      Run the Controller
-  mica-mesh connect         Set up an app and test the HTTP API
+  mica-mesh connect         Configure apps and test models
+  mica-mesh open codex      Start Codex with your saved Mica profile
   mica-mesh agent           Run an Agent
   mica-mesh owner-key DIR   Issue the remote Controller owner key
   mica-mesh invite          Create a one-time Agent invitation
@@ -287,7 +291,7 @@ var options = []option{
 	{"--yes", "Prepare files without asking (scripts)", "setup"},
 	{"--config PATH", "JSON config (~/.config/mica-mesh/config.json)", "controller agent start status run doctor"},
 	{"--verbose", "Show check details", "doctor"},
-	{"-h, --help", "Show this help", "controller agent connect start status run doctor setup version owner-key enrol invite revoke usage"},
+	{"-h, --help", "Show this help", "controller agent connect open start status run doctor setup version owner-key enrol invite revoke usage"},
 }
 
 var commandSummaries = map[string]string{
@@ -296,15 +300,24 @@ var commandSummaries = map[string]string{
 	"enrol":     "Usage: mica-mesh enrol INVITATION_FILE\n\nSave this Mac's remote Agent credential. The runtime stays stopped.\n",
 	"revoke":    "Usage: mica-mesh revoke DIR ENROLMENT_ID\n\nWithdraw an invitation or invalidate an Agent credential.\n",
 	"owner-key": "Usage: mica-mesh owner-key [--rotate] DIR\n\nPrint the new owner API key once. Store it privately.\n",
+	"open": `Usage: mica-mesh open codex
+
+Start Codex CLI in this directory with the saved Mica profile.
+Use mica-mesh connect to configure Codex first. For HTTPS, enter the
+owner key or press Ctrl-K for the enrolled Controller's private key file.
+Mica checks the model before launching Codex in read-only mode.
+`,
 	"connect": `Usage: mica-mesh connect [--base-url URL] [--plain [--test MODEL_ID]]
        mica-mesh connect [--base-url URL] --plain --app NAME --model ID
 
 Choose this device or the Agent’s saved Controller (R).
 Paste a base URL or the full Chat Completions or Responses URL.
 For HTTPS, paste the owner key or press Ctrl-K if a private key file is shown.
-Model availability updates every five seconds. Press R to refresh now.
-Press T to test the model or A to detect apps and preview setup.
+Choose an app. Connect selects a single compatible model for review.
 Press S to save a separate profile for Codex, LLM or Aider Ask.
+In your project, use mica-mesh open codex to start a saved Codex profile.
+Press M for models and API details, then T to test a selected model.
+Availability updates every five seconds. R checks again.
 On the Controller picker, press P to view or remove saved profiles.
 
 Plain mode defaults to http://127.0.0.1:8081/v1.
@@ -372,6 +385,7 @@ var examples = map[string]string{
 	"enrol":      "mica-mesh enrol invitation",
 	"revoke":     "mica-mesh revoke /var/lib/mica-mesh ENROLMENT_ID",
 	"owner-key":  "mica-mesh owner-key /var/lib/mica-mesh",
+	"open":       "mica-mesh open codex",
 	"connect":    "mica-mesh connect\nmica-mesh connect --base-url https://mesh.example.org/v1\nmica-mesh connect --plain",
 	"controller": "mica-mesh controller --local\nmica-mesh controller --http-listen 127.0.0.1:9000",
 	"agent":      "mica-mesh agent --local\nmica-mesh agent --controller-address 192.168.1.20:50051",

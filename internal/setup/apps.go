@@ -88,12 +88,24 @@ func readAppFile(dir *os.File, name string) (string, error) {
 
 // SaveAppProfile publishes the profile last. The directory lock serializes
 // Mica saves and removals. Exclusive renames protect existing client files.
-func (l Layout) SaveAppProfile(p connect.Profile) (err error) {
+func (l Layout) SaveAppProfile(p connect.Profile) error {
+	return l.saveAppProfile(p, nil)
+}
+
+// UpdateAppProfile replaces only the selection reviewed by the user.
+func (l Layout) UpdateAppProfile(old, next connect.Profile) error {
+	if old.App != next.App {
+		return errors.New("Cannot change the app for a saved profile.")
+	}
+	return l.saveAppProfile(next, &old)
+}
+
+func (l Layout) saveAppProfile(p connect.Profile, old *connect.Profile) (err error) {
 	data, err := p.Content()
 	if err != nil {
 		return err
 	}
-	dir, err := l.appDirectory(p.App, true)
+	dir, err := l.appDirectory(p.App, old == nil)
 	if err != nil {
 		return err
 	}
@@ -102,21 +114,31 @@ func (l Layout) SaveAppProfile(p connect.Profile) (err error) {
 	if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return err
 	}
-	if p.App == "codex" {
-		if err = publishAppFile(dir, connect.CodexCatalog, p.Catalog()); err != nil {
+	if old != nil {
+		if err = verifyAppProfile(dir, *old); err != nil {
 			return err
 		}
 	}
-	if err = publishAppFile(dir, p.Filename(), data); err != nil {
-		if p.App == "codex" {
-			err = errors.Join(err, unix.Unlinkat(fd, connect.CodexCatalog, 0))
+	changeCatalog := p.App == "codex" && (old == nil || old.Context != p.Context)
+	if changeCatalog {
+		if err = publishAppFile(dir, connect.CodexCatalog, p.Catalog(), old != nil); err != nil {
+			return err
+		}
+	}
+	if err = publishAppFile(dir, p.Filename(), data, old != nil); err != nil {
+		if changeCatalog {
+			if old == nil {
+				err = errors.Join(err, unix.Unlinkat(fd, connect.CodexCatalog, 0))
+			} else {
+				err = errors.Join(err, publishAppFile(dir, connect.CodexCatalog, old.Catalog(), true))
+			}
 		}
 		return err
 	}
 	return dir.Sync()
 }
 
-func publishAppFile(dir *os.File, dest, data string) (err error) {
+func publishAppFile(dir *os.File, dest, data string, replace bool) (err error) {
 	file, name, err := privateTemp(dir)
 	if err != nil {
 		return err
@@ -130,6 +152,9 @@ func publishAppFile(dir *os.File, dest, data string) (err error) {
 		return err
 	}
 	fd := int(dir.Fd())
+	if replace {
+		return unix.Renameat(fd, name, fd, dest)
+	}
 	return renameExclusive(fd, name, fd, dest)
 }
 
@@ -145,12 +170,8 @@ func (l Layout) RemoveAppProfile(p connect.Profile) (err error) {
 	if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return err
 	}
-	current, err := readAppProfile(dir, p.App)
-	if err != nil {
+	if err = verifyAppProfile(dir, p); err != nil {
 		return err
-	}
-	if current != p {
-		return errors.New("App profile changed. Open it again.")
 	}
 	if err = unix.Unlinkat(fd, p.Filename(), 0); err != nil {
 		return err
@@ -161,4 +182,15 @@ func (l Layout) RemoveAppProfile(p connect.Profile) (err error) {
 		}
 	}
 	return dir.Sync()
+}
+
+func verifyAppProfile(dir *os.File, p connect.Profile) error {
+	current, err := readAppProfile(dir, p.App)
+	if err != nil {
+		return err
+	}
+	if current != p {
+		return errors.New("App profile changed. Open it again.")
+	}
+	return nil
 }

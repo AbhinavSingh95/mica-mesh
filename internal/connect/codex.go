@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -63,24 +64,35 @@ func (p Profile) Catalog() string {
 `, p.Model, p.Context)
 }
 
+// CheckCodex requires the saved model and window. A different or smaller
+// model must never be substituted just because an Agent became busy.
+func (p Profile) CheckCodex(models []Model) error {
+	for _, m := range models {
+		if m.ID != p.Model {
+			continue
+		}
+		switch {
+		case !m.ResponseTools:
+			return errors.New("Codex needs function calls. Check the Controller version.")
+		case m.Context < p.Context:
+			return fmt.Errorf("Codex needs %dK context. Start a larger Agent or update the profile in mica-mesh connect.", p.Context/1024)
+		case m.Capacity == nil:
+			return errors.New("Cannot check Agent availability. Update the Controller.")
+		case m.Capacity.ReadyContext >= p.Context && m.Capacity.Ready > 0:
+			return nil
+		case m.Capacity.Busy > 0:
+			return errors.New("The matching Agents are busy. Try again when one is free.")
+		default:
+			return fmt.Errorf("Start an Agent with Qwen2.5 Coder 7B and %dK context.", p.Context/1024)
+		}
+	}
+	return errors.New("Qwen2.5 Coder 7B is offline. Start the Agent and try again.")
+}
+
 func (p Profile) codexLaunch() Step {
 	hint := "Run in your project. Codex starts in read-only mode."
-	credentials := ""
 	if strings.HasPrefix(p.Base, "https://") {
-		hint = "Run in your project. Enter the owner key at the hidden prompt."
-		credentials = keyPrompt + `
-  export MICA_MESH_API_KEY="${mica_key:?}"
-`
+		hint = "Run in your project. Use the Controller owner key when prompted."
 	}
-	// Bind the command to this selection, even if the user saves a
-	// different profile before pasting it in another terminal.
-	command := `(
-  home="$HOME/Library/Application Support/Mica Mesh/Apps/codex"
-  grep -Fqx '` + p.header() + `' "$home/mica.config.toml" || {
-    echo 'Profile changed. Reopen Apps in Mica Mesh.' >&2
-    exit 1
-  }
-` + credentials + `  CODEX_HOME="$home" codex --profile mica --no-daemon --strict-config
-)`
-	return Step{"Start Codex", hint, command}
+	return Step{"Start Codex", hint, "mica-mesh open codex"}
 }

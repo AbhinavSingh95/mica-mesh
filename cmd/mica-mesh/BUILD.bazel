@@ -19,6 +19,7 @@ go_library(
         "input_linux.go",
         "input_unix.go",
         "main.go",
+        "open.go",
         "output_unix.go",
         "plain_unix.go",
     ],
@@ -26,6 +27,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//internal/cli",
+        "//internal/setup",
         "//internal/terminal",
     ] + select({
         "@rules_go//go/platform:android": [
@@ -55,6 +57,7 @@ go_test(
         "main_test.go",
         "managed_guided_darwin_test.go",
         "mixed_assets_darwin_test.go",
+        "open_darwin_test.go",
         "output_test.go",
         "plain_signal_darwin_test.go",
         "roles_darwin_test.go",

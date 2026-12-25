@@ -13,6 +13,7 @@ type Mode uint8
 const (
 	PlainMode Mode = iota
 	GuidedMode
+	OpenCodexMode
 )
 
 // SelectMode never opens a terminal. All three inherited descriptors must be usable.
@@ -30,6 +31,15 @@ func SelectMode(args []string, terminalAvailable, termDumb bool) (Mode, error) {
 	}
 	if help {
 		return PlainMode, nil
+	}
+	if command == "open" {
+		if len(args) != 2 || args[1] != "codex" {
+			return PlainMode, errors.New("usage: mica-mesh open codex")
+		}
+		if plain || !terminalAvailable || termDumb {
+			return PlainMode, errors.New("open codex needs an interactive terminal. Remove --plain and run it in your project")
+		}
+		return OpenCodexMode, nil
 	}
 	if !plain && terminalAvailable && !termDumb && (command == "" || command == "ui" || command == "controller" || command == "agent" || command == "connect") {
 		return GuidedMode, nil
@@ -59,7 +69,7 @@ func commonFlags(args []string) (rest []string, plain, verbose, help bool, err e
 			if command == "" {
 				command = arg
 				help = arg == "help"
-			} else {
+			} else if command != "open" {
 				positional = true
 			}
 			continue
