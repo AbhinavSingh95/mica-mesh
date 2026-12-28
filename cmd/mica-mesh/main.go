@@ -50,7 +50,7 @@ func entrypoint() int {
 		_ = plain.close() // Output setup has already restored its partial ownership.
 		return 1
 	}
-	restoreLogger, loggingFailed := ownLogger(plain.outputs[1].file, plain.cancel)
+	restoreLogger, loggingFailed := ownLogger(plain.outputs[1], plain.cancel)
 	code := cli.Main(plain.ctx, os.Args[1:], plain.input, plain.outputs[0].file, plain.outputs[1].file)
 	restoreLogger()
 	if loggingFailed() {
