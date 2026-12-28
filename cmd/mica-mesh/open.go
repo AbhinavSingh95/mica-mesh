@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,58 +13,66 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/terminal"
 )
 
-// Only an explicit open command can replace this process. Never interpret
+// Only an explicit Open action can replace this process. Never interpret
 // copied instructions, app settings or Controller data as shell commands.
-func openCodex() error {
+func openApp(launch terminal.Launch) error {
+	p := launch.Profile
 	layout := setup.Layout{}
-	profile, err := layout.AppProfile("codex")
-	if errors.Is(err, os.ErrNotExist) {
-		return errors.New("Run mica-mesh connect and set up Codex CLI first.")
-	}
-	if err != nil {
-		return errors.New("Cannot verify the Codex profile. Check Mica Mesh/Apps/codex in mica-mesh connect.")
-	}
-	path, err := exec.LookPath("codex")
-	if err != nil || !filepath.IsAbs(path) {
-		return errors.New("Codex CLI not found. Install codex and check your PATH.")
-	}
 	root, err := layout.ManagedDataRoot()
 	if err != nil {
 		return err
 	}
-	console, err := terminal.Open(0, 1, 2)
-	if err != nil {
-		return err
+	path, err := exec.LookPath(p.App)
+	if err != nil || !filepath.IsAbs(path) {
+		return fmt.Errorf("Install %s and check your PATH.", p.App)
 	}
-	key, checkErr := terminal.CheckCodex(context.Background(), profile, console)
-	if err := console.Close(); err != nil {
-		return errors.Join(checkErr, fmt.Errorf("restore terminal: %w", err))
+	// Recheck the exact selection after discovery and terminal restoration.
+	if current, err := layout.AppProfile(p.App); err != nil || current != p {
+		return errors.New("Profile changed. Review it in mica-mesh connect.")
 	}
-	if errors.Is(checkErr, context.Canceled) {
-		return nil
-	}
-	if checkErr != nil {
-		return checkErr
-	}
-	// A profile may change while the operator enters the key.
-	current, err := layout.AppProfile("codex")
-	if err != nil || current != profile {
-		return errors.New("Codex profile changed. Review it in mica-mesh connect.")
-	}
+	dir := filepath.Join(root, "Apps", p.App)
+	args := []string{p.App}
 	env := os.Environ()
 	kept := env[:0]
 	for _, variable := range env {
-		if !strings.HasPrefix(variable, "CODEX_HOME=") && !strings.HasPrefix(variable, "MICA_MESH_API_KEY=") {
-			kept = append(kept, variable)
+		name, _, _ := strings.Cut(variable, "=")
+		if name == "MICA_MESH_API_KEY" || name == "OPENAI_API_KEY" || name == "OPENAI_BASE_URL" ||
+			p.App == "codex" && name == "CODEX_HOME" ||
+			p.App == "llm" && strings.HasPrefix(name, "LLM_") ||
+			p.App == "aider" && (strings.HasPrefix(name, "AIDER_") || name == "HOME" || name == "PWD" || name == "OPENAI_API_BASE") {
+			continue
 		}
+		kept = append(kept, variable)
 	}
-	kept = append(kept, "CODEX_HOME="+filepath.Join(root, "Apps", "codex"))
-	if key != "" {
-		kept = append(kept, "MICA_MESH_API_KEY="+key)
+	switch p.App {
+	case "codex":
+		args = append(args, "--profile", "mica", "--no-daemon", "--strict-config", "--sandbox", "read-only")
+		kept = append(kept, "CODEX_HOME="+dir)
+		if launch.Key != "" {
+			kept = append(kept, "MICA_MESH_API_KEY="+launch.Key)
+		}
+	case "llm":
+		args = append(args, "chat", "-m", p.LLMKeyName()+"-"+p.Model)
+		kept = append(kept, "LLM_USER_PATH="+dir)
+	case "aider":
+		// Aider loads .env from the working directory and home with override
+		// enabled. Keep both away from unrelated project settings and keys.
+		if err := os.Chdir(dir); err != nil {
+			return fmt.Errorf("open Aider folder: %w", err)
+		}
+		key := launch.Key
+		if key == "" {
+			key = "local"
+		}
+		kept = append(kept, "HOME="+dir, "PWD="+dir, "AIDER_OPENAI_API_KEY="+key)
+		args = append(args, "--openai-api-base", p.Base, "--env-file", filepath.Join(dir, p.Filename()),
+			"--model", "openai/"+p.Model, "--chat-mode", "ask", "--map-tokens", "0", "--no-git",
+			"--no-analytics", "--no-check-update", "--no-show-release-notes", "--no-show-model-warnings")
+	default:
+		return errors.New("Choose a supported app in mica-mesh connect.")
 	}
-	args := []string{"codex", "--profile", "mica", "--no-daemon", "--strict-config", "--sandbox", "read-only"}
 	if err := syscall.Exec(path, args, kept); err != nil {
-		return fmt.Errorf("start Codex CLI: %w", err)
+		return fmt.Errorf("start %s: %w", p.App, err)
 	}
 	return nil
 }

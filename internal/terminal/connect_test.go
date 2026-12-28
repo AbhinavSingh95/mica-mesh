@@ -493,7 +493,7 @@ func TestConnectChecksCommandsOnlyWhenAppsOpens(t *testing.T) {
 		}
 		if want == "Claude Code" {
 			press(tea.KeyEnter)
-			if !strings.Contains(view(), "needs the Claude API") {
+			if !strings.Contains(view(), "Anthropic Messages API") {
 				t.Fatal(view())
 			}
 		}
@@ -561,7 +561,7 @@ func TestConnectSaveAndDisconnectOffline(t *testing.T) {
 	if err != nil || strings.Contains(string(data), "private-key") {
 		t.Fatal("profile missing or contains the key")
 	}
-	if v := press(tea.KeyEnter); !strings.Contains(v, "LLM_USER_PATH") {
+	if v := press(tea.KeyEnter); !strings.Contains(v, "mica-mesh open llm") {
 		t.Fatal(v)
 	}
 	press(tea.KeyEscape)
@@ -658,6 +658,8 @@ func TestCodexPreviewSaveAndOfflineDisconnect(t *testing.T) {
 	press("8K context", 's')
 	press("Saved apps", tea.KeyEscape, tea.KeyEscape, 'p')
 	press("mica-mesh open codex", tea.KeyEnter)
+	press("Owner API key", 'o')
+	press("Profile saved", tea.KeyEscape)
 	press("No saved apps", 'd', 'y')
 	for _, file := range []string{"mica.config.toml", "models.json"} {
 		if _, err := os.Stat(filepath.Join(apps, "codex", file)); !os.IsNotExist(err) {
@@ -667,8 +669,7 @@ func TestCodexPreviewSaveAndOfflineDisconnect(t *testing.T) {
 }
 
 func TestOpenCodexRejectsBadKeyAndIgnoresCanceledDiscovery(t *testing.T) {
-	result := connectResult{}
-	m := &connectScreen{display: display{width: 80, height: 24}, base: "https://mesh.example/v1", step: enterKey, opening: &result, jobs: make(chan connectJob, 1)}
+	m := &connectScreen{display: display{width: 80, height: 24}, base: "https://mesh.example/v1", step: enterKey, opening: true, jobs: make(chan connectJob, 1)}
 	m.setTheme(true)
 	check := func(key string) connectJob {
 		t.Helper()
@@ -695,7 +696,7 @@ func TestOpenCodexRejectsBadKeyAndIgnoresCanceledDiscovery(t *testing.T) {
 		t.Fatal("escape retained key or left the prompt open")
 	}
 	m.Update(connectResult{stop: job.stop, models: []connect.Model{{ID: "late"}}})
-	if result.models != nil || len(m.jobs) != 0 {
+	if m.launch != nil || len(m.jobs) != 0 {
 		t.Fatal("late discovery could launch Codex")
 	}
 }
@@ -711,5 +712,97 @@ func TestAppModelDisappearsDuringSelection(t *testing.T) {
 	m.Update(connectResult{models: []connect.Model{{ID: "first"}}})
 	if m.step != chooseApp || !strings.Contains(m.View().Content, "went offline") {
 		t.Fatal(m.View().Content)
+	}
+}
+
+func TestOpenChecksFreshCapacityAndRequiresLLMConsent(t *testing.T) {
+	apps := useAppHome(t)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	if err := os.WriteFile(filepath.Join(bin, "llm"), nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	m := &connectScreen{display: display{width: 80, height: 24}, base: "https://mesh.example/v1", key: "session-secret", jobs: make(chan connectJob, 1)}
+	m.setTheme(true)
+	press := func(key rune) { m.Update(tea.KeyPressMsg{Code: key}) }
+	view := func() string {
+		t.Helper()
+		v := ansi.Strip(m.View().Content)
+		if strings.Contains(v, m.key) {
+			t.Fatal("key exposed")
+		}
+		return v
+	}
+	ready := []connect.Model{{ID: "coder", Context: 8192, Capacity: &connect.Capacity{Ready: 1, ReadyContext: 8192}}}
+	busy := []connect.Model{{ID: "coder", Context: 8192, Capacity: &connect.Capacity{Busy: 1}}}
+	m.Update(connectResult{models: ready})
+	if !strings.Contains(view(), "1 ready · 0 busy") || !strings.Contains(view(), "Enter Configure") {
+		t.Fatal(view())
+	}
+	press(tea.KeyEnter)
+	press('s')
+	if !strings.Contains(view(), "O Open") || len(m.jobs) != 0 {
+		t.Fatal("saving should offer Open without launching")
+	}
+	job := func() chan struct{} {
+		t.Helper()
+		if len(m.jobs) != 1 {
+			t.Fatal("expected one availability check")
+		}
+		j := <-m.jobs
+		if j.model != "" {
+			t.Fatal("Open initiated inference")
+		}
+		return j.stop
+	}
+	press('o')
+	canceled := job()
+	press(tea.KeyEscape)
+	m.Update(connectResult{stop: canceled, models: ready})
+	if m.launch != nil || m.step != savedApp {
+		t.Fatal("late success advanced a canceled launch")
+	}
+	press('o')
+	m.Update(connectResult{stop: job(), models: busy})
+	if m.launch != nil || strings.Contains(view(), "O Open") || !strings.Contains(view(), "busy") {
+		t.Fatal(view())
+	}
+	m.Update(refreshModels{})
+	m.Update(connectResult{stop: job(), models: ready})
+	press('o')
+	m.Update(connectResult{stop: job(), models: ready})
+	if !strings.Contains(view(), "plain text") || m.launch != nil {
+		t.Fatal(view())
+	}
+	press(tea.KeyEscape)
+	if _, err := os.Stat(filepath.Join(apps, "llm", "keys.json")); !os.IsNotExist(err) {
+		t.Fatal("wrote a key without consent")
+	}
+	press('o')
+	m.Update(connectResult{stop: job(), models: ready})
+	press('s')
+	m.Update(connectResult{stop: job(), models: ready})
+	if m.launch == nil || m.launch.Profile.Model != "coder" || m.launch.Profile.App != "llm" {
+		t.Fatal("did not launch checked profile")
+	}
+}
+
+func TestOpenFirstUseSelectsRequestedApp(t *testing.T) {
+	useAppHome(t)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for _, app := range []string{"llm", "aider"} {
+		if err := os.WriteFile(filepath.Join(bin, app), nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &connectScreen{display: display{width: 40, height: 12}, setupApp: "aider", base: connect.LocalURL}
+	m.setTheme(true)
+	if !strings.Contains(ansi.Strip(m.View().Content), "Set up Aider Ask") {
+		t.Fatal(m.View().Content)
+	}
+	m.Update(connectResult{models: []connect.Model{{ID: "coder"}}})
+	if m.step != previewApp || m.profile.App != "aider" || m.launch != nil {
+		t.Fatal("open must select the requested app and wait for approval")
 	}
 }

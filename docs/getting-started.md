@@ -115,9 +115,9 @@ You can also start with the Agent:
 
 ### Try the application API
 
-For [Codex CLI](cli.md#codex-cli), use the development build and start an Agent with Qwen2.5 Coder 7B. Run `mica-mesh connect`. Choose the Controller and **Codex CLI**. Review the settings and press **S**. In a trusted project, run `mica-mesh open codex`.
+In the development build, run `mica-mesh open llm` for chat or `mica-mesh open aider` for Aider Ask. For [Codex CLI](cli.md#codex-cli), start an Agent with Qwen2.5 Coder 7B. Run `mica-mesh open codex` in a trusted project.
 
-For text chat, run [`mica-mesh connect`](cli.md#connect). Choose the Controller, then [select your app](cli.md#app-guides). If Connect detects **LLM** or **Aider Ask**, select it and review the model and URL. Press **S** to [save a separate profile](cli.md#save-a-profile), then **Enter** for launch steps. Press **P** on the Controller picker to find or remove saved profiles.
+Choose the Controller. Review the model and URL. Press **S** to [save a separate profile](cli.md#save-a-profile), then **O** to open the app in this terminal. Use the same command next time. For other apps, run [`mica-mesh connect`](cli.md#connect).
 
 Choose **Chat apps** to copy individual settings or **curl** for a test command. Press **C** to copy the selected value or command.
 

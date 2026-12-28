@@ -128,3 +128,53 @@ func TestCodexProfileProtectsBothFiles(t *testing.T) {
 		t.Fatal("overwrote user settings")
 	}
 }
+
+func TestLLMKeyScopeAndFileOwnership(t *testing.T) {
+	l := Layout{DataRoot: filepath.Join(canonicalTempDir(t), "data")}
+	p := connect.Profile{App: "llm", Base: "https://example.org:8443/v1", Model: "coder"}
+	if err := l.SaveAppProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(l.DataRoot, "Apps", "llm", "keys.json")
+	if key, err := l.LLMKey(p); err != nil || key != "" {
+		t.Fatal("saved a key with the profile")
+	}
+	if err := l.SaveLLMKey(p, "first"); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("expected private key storage")
+	}
+	other := p
+	other.Base = "https://example.org:8444/v1"
+	if err := l.UpdateAppProfile(p, other); err != nil {
+		t.Fatal(err)
+	}
+	if key, err := l.LLMKey(other); err != nil || key != "" {
+		t.Fatal("reused a key for a different port")
+	}
+	if l.SaveLLMKey(p, "stale") == nil {
+		t.Fatal("accepted an outdated profile")
+	}
+	if err := l.SaveLLMKey(other, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if key, err := l.LLMKey(p); err != nil || key != "first" {
+		t.Fatal("lost previous alias")
+	}
+	if err := os.Chmod(file, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.LLMKey(other); err == nil || l.SaveLLMKey(other, "third") == nil {
+		t.Fatal("accepted a shared file")
+	}
+	if err := os.Rename(file, file+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file+".old", file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.LLMKey(other); err == nil || l.SaveLLMKey(other, "third") == nil {
+		t.Fatal("accepted a symlink")
+	}
+}

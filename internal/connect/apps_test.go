@@ -149,23 +149,11 @@ func TestSavedAppProfiles(t *testing.T) {
 			if _, err := ParseProfile(app, data+"# changed"); err == nil {
 				t.Fatal("accepted edits")
 			}
-			steps := p.LaunchSteps()
-			if (len(steps) == 2) != (app == "llm" && base != LocalURL) {
-				t.Fatalf("wrong key instructions: %+v", steps)
+			if app == "llm" && (!strings.Contains(data, "model_name: 'coder'") || !strings.Contains(data, p.LLMKeyName()+"-coder")) {
+				t.Fatal(data)
 			}
-			launch := steps[len(steps)-1].Copy
-			if !strings.Contains(launch, "/Apps/"+app) {
-				t.Fatalf("missing dedicated directory: %s", launch)
-			}
-			switch app {
-			case "llm":
-				if !strings.Contains(data, "model_name: 'coder'") || !strings.Contains(launch, "LLM_USER_PATH=") || !strings.Contains(launch, "chat -m "+llmName(base)+"-coder") {
-					t.Fatal(launch)
-				}
-			case "aider":
-				if !strings.Contains(data, "AIDER_EDIT_FORMAT=ask") || !strings.Contains(launch, "--openai-api-base '"+base+"'") || !strings.Contains(launch, p.Filename()) || strings.Contains(launch, "read -rs mica_key") != (base != LocalURL) {
-					t.Fatal(launch)
-				}
+			if app == "aider" && !strings.Contains(data, "AIDER_EDIT_FORMAT=ask") {
+				t.Fatal(data)
 			}
 		}
 	}
@@ -228,7 +216,7 @@ func TestCodexLaunchRequiresMatchingReadyCapacity(t *testing.T) {
 		{Model{ID: p.Model, ResponseTools: true, Context: 32768, Capacity: &Capacity{Ready: 1, Busy: 1, ReadyContext: 8192}}, "busy"},
 		{Model{ID: p.Model, ResponseTools: true, Context: 32768, Capacity: &Capacity{Ready: 1, ReadyContext: 16384}}, ""},
 	} {
-		err := p.CheckCodex([]Model{tc.model})
+		_, err := p.ReadyCapacity([]Model{tc.model})
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Fatalf("want %q, got %v", tc.want, err)
 		}

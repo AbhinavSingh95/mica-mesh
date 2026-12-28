@@ -34,6 +34,7 @@ go_library(
         "//internal/discovery",
         "//internal/doctor",
         "//internal/hardware",
+        "//internal/keychain",
         "//internal/remote",
         "//internal/runtime",
         "//internal/setup",

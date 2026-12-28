@@ -12,37 +12,31 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/terminal"
 )
 
-// Guided uses Console's signal/I/O owner. It never calls the plain Main path.
-func Guided(ctx context.Context, args []string, console *terminal.Console) int {
-	err := runGuided(ctx, args, console)
-	if err != nil {
-		// The invocation already failed. A failed final diagnostic has no second writer.
-		_ = console.Report(err)
-		return 1
-	}
-	return 0
-}
-
-func runGuided(ctx context.Context, args []string, console *terminal.Console) error {
+// Guided returns an explicit app launch only after terminal I/O has stopped.
+// The caller must restore the terminal before starting the app.
+func Guided(ctx context.Context, args []string, console *terminal.Console) (*terminal.Launch, error) {
 	args, _, _, _, err := commonFlags(args)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if len(args) > 0 && args[0] == "open" {
+		return terminal.OpenApp(ctx, args[1], console)
 	}
 	if len(args) > 0 && args[0] == "connect" {
 		c, err := parse(args)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if c.connectModel != "" {
-			return fmt.Errorf("use --plain with --test or --app, or choose the model in Connect")
+			return nil, fmt.Errorf("use --plain with --test or --app, or choose the model in Connect")
 		}
 		return terminal.Connect(ctx, c.baseURL, console)
 	}
 	options, err := guidedOptions(args)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return terminal.Run(ctx, options, console)
+	return nil, terminal.Run(ctx, options, console)
 }
 
 func guidedOptions(args []string) (terminal.Options, error) {

@@ -16,6 +16,19 @@ type Profile struct {
 	Context          int // Codex stores the advertised window in its local catalog.
 }
 
+// Title identifies an app with a saved profile.
+func (p Profile) Title() string {
+	switch p.App {
+	case "codex":
+		return "Codex CLI"
+	case "aider":
+		return "Aider Ask"
+	case "llm":
+		return "LLM"
+	}
+	return p.App
+}
+
 // Filename is empty for apps that only support a guide.
 func (p Profile) Filename() string {
 	switch p.App {
@@ -61,7 +74,7 @@ func (p Profile) Content() (string, error) {
 	case "aider":
 		return header + aiderEnv(base, p.Model) + "\n", nil
 	case "llm":
-		name := llmName(base)
+		name := p.LLMKeyName()
 		body := fmt.Sprintf("- model_id: '%s-%s'\n  model_name: '%s'\n  api_base: '%s'\n", name, p.Model, p.Model, base)
 		if strings.HasPrefix(base, "https://") {
 			body += "  api_key_name: '" + name + "'\n"
@@ -94,36 +107,28 @@ func ParseProfile(app, content string) (Profile, error) {
 	return p, nil
 }
 
-// LaunchSteps prepares instructions for a validated, saved profile.
-// No client receives the key used to connect to the Controller.
-func (p Profile) LaunchSteps() []Step {
-	const apps = `"$HOME/Library/Application Support/Mica Mesh/Apps/`
-	if p.App == "codex" {
-		return []Step{p.codexLaunch()}
-	}
-	if p.App == "llm" {
-		prefix := "LLM_USER_PATH=" + apps + `llm" llm `
-		name := llmName(p.Base)
-		var steps []Step
-		if strings.HasPrefix(p.Base, "https://") {
-			steps = append(steps, Step{"Set the key once", "LLM stores the owner key in its dedicated keys.json. Skip if set.", prefix + "keys set " + name})
+// LLMKeyName scopes LLM's native key alias to the saved Controller.
+func (p Profile) LLMKeyName() string { return llmName(p.Base) }
+
+// ReadyCapacity returns the matching pool. Discovery does not reserve an Agent.
+func (p Profile) ReadyCapacity(models []Model) (*Capacity, error) {
+	for _, m := range models {
+		if m.ID != p.Model {
+			continue
 		}
-		return append(steps, Step{"Start a chat", "Run in another terminal. LLM keeps its own history in this profile.", prefix + "chat -m " + name + "-" + p.Model})
+		switch {
+		case p.App == "codex" && !m.ResponseTools:
+			return nil, errors.New("Codex needs function calls. Check the Controller version.")
+		case m.Context < p.Context:
+			return nil, fmt.Errorf("Codex needs %dK context. Start a larger Agent or update the profile in mica-mesh connect.", p.Context/1024)
+		case m.Capacity == nil:
+			return nil, errors.New("Cannot check Agent availability. Update the Controller.")
+		case m.Capacity.ReadyContext >= p.Context && m.Capacity.Ready > 0:
+			return m.Capacity, nil
+		case m.Capacity.Busy > 0:
+			return nil, errors.New("The matching Agents are busy. Try again when one is free.")
+		}
+		break
 	}
-	// Recheck the selection so a copied launch command cannot silently
-	// pick up a replacement profile. Keep the key in the subshell.
-	hint := "Paste in zsh or Bash in an empty folder."
-	start := "  aider --openai-api-key local"
-	if strings.HasPrefix(p.Base, "https://") {
-		hint += " Enter the owner key at the hidden prompt."
-		start = keyPrompt + `
-  AIDER_OPENAI_API_KEY="${mica_key:?}" aider`
-	}
-	command := fmt.Sprintf(`(
-  file=%saider/mica-aider.env"
-  grep -Fqx '%s' "$file" || exit 1
-%s \
-    --openai-api-base '%s' --env-file "$file"
-)`, apps, p.header(), start, p.Base)
-	return []Step{{"Start Aider Ask", hint, command}}
+	return nil, errors.New("Model offline. Start a matching Agent or change the saved model.")
 }

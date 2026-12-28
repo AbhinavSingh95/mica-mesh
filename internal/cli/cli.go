@@ -296,7 +296,7 @@ Usage:
   mica-mesh                 Open the guided role picker (also: mica-mesh ui)
   mica-mesh controller      Run the Controller
   mica-mesh connect         Configure apps and test models
-  mica-mesh open codex      Start Codex with your saved Mica profile
+  mica-mesh open APP        Start Codex, LLM or Aider Ask
   mica-mesh agent           Run an Agent
   mica-mesh owner-key DIR   Issue the remote Controller owner key
   mica-mesh invite          Create a one-time Agent invitation
@@ -368,22 +368,28 @@ var commandSummaries = map[string]string{
 	"enrol":     "Usage: mica-mesh enrol INVITATION_FILE\n\nSave this Mac's remote Agent credential. The runtime stays stopped.\n",
 	"revoke":    "Usage: mica-mesh revoke DIR ENROLMENT_ID\n\nWithdraw an invitation or invalidate an Agent credential.\n",
 	"owner-key": "Usage: mica-mesh owner-key [--rotate] DIR\n\nPrint the new owner API key once. Store it privately.\n",
-	"open": `Usage: mica-mesh open codex
+	"open": `Usage: mica-mesh open APP
 
-Start Codex CLI in this directory with the saved Mica profile.
-Use mica-mesh connect to configure Codex first. For HTTPS, enter the
-owner key or press Ctrl-K for the enrolled Controller's private key file.
-Mica checks the model before launching Codex in read-only mode.
+On first use, choose a Controller and review the model. Press S to save.
+Press O to open. Later runs check the saved model and open the app.
+
+  codex   Read-only in your current folder
+  llm     Chat with a separate history
+  aider   Ask mode in a private folder with Git off
+
+For HTTPS, use the Controller owner key. LLM asks before saving a key
+in its own private keys.json. Press Ctrl-L to reuse it next time.
 `,
 	"connect": `Usage: mica-mesh connect [--base-url URL] [--plain [--test MODEL_ID]]
        mica-mesh connect [--base-url URL] --plain --app NAME --model ID
 
 Choose this device or the Agent’s saved Controller (R).
 Paste a base URL or the full Chat Completions or Responses URL.
-For HTTPS, paste the owner key or press Ctrl-K if a private key file is shown.
+For HTTPS, paste the owner key or use Ctrl-K for a private key file.
+On macOS, K in Applications manages Keychain. Ctrl-R uses a saved key.
 Choose an app. Connect selects a single compatible model for review.
 Press S to save a separate profile for Codex, LLM or Aider Ask.
-In your project, use mica-mesh open codex to start a saved Codex profile.
+Press O to open the app or use mica-mesh open APP later.
 Press M for models and API details, then T to test a selected model.
 Availability updates every five seconds. R checks again.
 On the Controller picker, press P to view or remove saved profiles.
@@ -459,7 +465,7 @@ var examples = map[string]string{
 	"enrol":      "mica-mesh enrol invitation",
 	"revoke":     "mica-mesh revoke /var/lib/mica-mesh ENROLMENT_ID",
 	"owner-key":  "mica-mesh owner-key /var/lib/mica-mesh",
-	"open":       "mica-mesh open codex",
+	"open":       "mica-mesh open codex\nmica-mesh open llm\nmica-mesh open aider",
 	"connect":    "mica-mesh connect\nmica-mesh connect --base-url https://mesh.example.org/v1\nmica-mesh connect --plain",
 	"controller": "mica-mesh controller --local\nmica-mesh controller --http-listen 127.0.0.1:9000",
 	"agent":      "mica-mesh agent --local\nmica-mesh agent --controller-address 192.168.1.20:50051",

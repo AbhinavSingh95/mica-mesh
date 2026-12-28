@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -13,7 +14,6 @@ type Mode uint8
 const (
 	PlainMode Mode = iota
 	GuidedMode
-	OpenCodexMode
 )
 
 // SelectMode never opens a terminal. All three inherited descriptors must be usable.
@@ -33,13 +33,13 @@ func SelectMode(args []string, terminalAvailable, termDumb bool) (Mode, error) {
 		return PlainMode, nil
 	}
 	if command == "open" {
-		if len(args) != 2 || args[1] != "codex" {
-			return PlainMode, errors.New("usage: mica-mesh open codex")
+		if len(args) != 2 || !slices.Contains([]string{"codex", "aider", "llm"}, args[1]) {
+			return PlainMode, errors.New("choose codex, llm or aider. For example, run mica-mesh open codex")
 		}
 		if plain || !terminalAvailable || termDumb {
-			return PlainMode, errors.New("open codex needs an interactive terminal. Remove --plain and run it in your project")
+			return PlainMode, errors.New("run open in an interactive terminal without --plain")
 		}
-		return OpenCodexMode, nil
+		return GuidedMode, nil
 	}
 	if !plain && terminalAvailable && !termDumb && (command == "" || command == "ui" || command == "controller" || command == "agent" || command == "connect") {
 		return GuidedMode, nil

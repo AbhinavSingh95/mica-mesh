@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -53,6 +54,41 @@ func (m *connectScreen) canChangeProfile() bool {
 	return len(m.models) > 1 || a.saved.Base != m.base || a.saved.Model != m.models[0].ID
 }
 
+// Opening a saved app from the picker always starts a fresh session.
+func (m *connectScreen) openSaved() {
+	m.base, m.key, m.step, m.opening = m.profile.Base, "", enterKey, true
+	m.scroll, m.notice = 0, ""
+	if !strings.HasPrefix(m.base, "https://") {
+		m.start("")
+	}
+}
+
+func (m *connectScreen) canOpen() bool {
+	return m.models != nil && m.base == m.profile.Base && m.apps[m.app].detected
+}
+
+// A successful preflight can hand off only the exact profile that was checked.
+func (m *connectScreen) handoff() tea.Cmd {
+	if m.profile.App == "llm" && m.key != "" {
+		saved, err := (setup.Layout{}).LLMKey(m.profile)
+		if err != nil {
+			const hint = "Check Apps/llm/keys.json. Use a private file (0600)."
+			if m.opening {
+				m.launchErr = errors.New(hint)
+				return tea.Quit
+			}
+			m.notice = hint
+			return nil
+		}
+		if saved != m.key {
+			m.step, m.scroll, m.notice = confirmLLMKey, 0, ""
+			return nil
+		}
+	}
+	m.launch = &Launch{Profile: m.profile, Key: m.key}
+	return tea.Quit
+}
+
 func (m *connectScreen) profileKey(key string) tea.Cmd {
 	layout := setup.Layout{}
 	switch m.step {
@@ -81,25 +117,33 @@ func (m *connectScreen) profileKey(key string) tea.Cmd {
 			if m.canChangeProfile() {
 				m.pickAppModel()
 			}
-		case "enter", "c", "C":
-			copyCommand := key != "enter"
-			if copyCommand != (m.profile.App == "codex") {
-				return nil
-			}
+		case "o", "O", "c", "C":
 			current, err := layout.AppProfile(m.profile.App)
 			if err != nil || current != m.profile {
 				m.scroll, m.notice = 0, "Profile changed. Reopen Apps."
 				return nil
 			}
-			steps := current.LaunchSteps()
-			if copyCommand {
-				m.scroll, m.notice = 0, "Copy requested · Paste in your project terminal."
-				return tea.SetClipboard(steps[0].Copy)
+			if key == "c" || key == "C" {
+				m.scroll, m.notice = 0, "Copy requested · Paste in your terminal."
+				return tea.SetClipboard("mica-mesh open " + current.App)
 			}
-			m.guide, m.page, m.scroll, m.notice = steps, 0, 0, ""
-			m.step = appGuide
+			if m.models == nil && m.apps[m.app].detected {
+				m.openSaved()
+			} else if _, err := current.ReadyCapacity(m.models); m.canOpen() && err == nil {
+				m.start("")
+			}
 		case "d", "D":
+			m.stopPoll()
 			m.step, m.scroll, m.notice = disconnectApp, 0, ""
+		}
+	case confirmLLMKey:
+		if key == "s" || key == "S" {
+			if err := layout.SaveLLMKey(m.profile, m.key); err != nil {
+				m.notice = "Cannot save the key. Check Apps/llm/keys.json and the profile."
+				return nil
+			}
+			m.step = savedApp
+			m.start("")
 		}
 	case disconnectApp:
 		if key != "y" && key != "Y" {
@@ -124,12 +168,17 @@ func profileModelLabel(p connect.Profile) string {
 }
 
 func (m *connectScreen) profileContent() (string, string) {
-	p, app := m.profile, m.apps[m.app]
+	p := m.profile
 	body := "\n" + m.styles.accent.Render(profileModelLabel(p)) + "\n" + p.Base
 	path := "~/Library/Application Support/Mica Mesh/Apps/" + p.App + "/"
 	if p.App != "codex" {
 		path += p.Filename()
 	}
+	if m.step == confirmLLMKey {
+		body = "\n" + p.Base + "\n\nSave this key in plain text?\nApps/llm/keys.json · Private file\nReplaces the key for this URL."
+		return m.heading("LLM key", "HTTPS") + body, "S Save and open · Esc Cancel"
+	}
+	app := m.apps[m.app]
 	switch m.step {
 	case previewApp:
 		title, footer := "Set up "+app.title, "S Save"
@@ -141,34 +190,53 @@ func (m *connectScreen) profileContent() (string, string) {
 		if p.App == "codex" {
 			body += "\nRead-only by default. Codex controls tool access."
 			if strings.HasPrefix(p.Base, "https://") {
-				body += "\nEnter the owner key at launch."
+				body += "\nOpen shares this session’s key with Codex."
 			}
 			return m.heading(title, "Experimental") + body, footer + " · G Preview files · Esc Back"
 		}
 		if p.App == "aider" {
-			body += "\nAsk mode · Repository map off · Git off"
+			body += "\nPrivate folder · Ask mode · Git off"
+			if strings.HasPrefix(p.Base, "https://") {
+				body += "\nOpen shares this session’s key with Aider."
+			}
+		} else if strings.HasPrefix(p.Base, "https://") {
+			body += "\nLLM needs a separate key file. Review it at launch."
 		}
 		return m.heading(title, "Review") + body, footer + " · G Guide · Esc Back"
 	case disconnectApp:
 		body += "\n\n" + m.styles.muted.Render(path) + "\nRemove this profile. Keep app history and keys."
 		return m.heading("Disconnect "+app.title+"?", "Confirm") + body, "Y Remove · Esc Cancel"
 	default:
-		if m.models != nil {
-			switch {
-			case p.Base != m.base:
-				body += "\n\nSaved for a different Controller."
-			case p.App == "codex":
-				if err := p.CheckCodex(m.models); err != nil {
-					body += "\n\n" + m.styles.waiting.Render(err.Error())
-				}
+		footer := "C Copy command"
+		if !m.roomy() {
+			footer = "C Copy"
+		}
+		switch {
+		case !app.detected:
+			body += "\n\nInstall " + p.App + " and reopen Connect."
+		case m.models == nil:
+			footer = "O Open · " + footer
+		case p.Base != m.base:
+			body += "\n\nSaved for a different Controller."
+		default:
+			if capacity, err := p.ReadyCapacity(m.models); err != nil {
+				body += "\n" + m.styles.waiting.Render(err.Error())
+				footer = "R Refresh · " + footer
+			} else {
+				body += "\n" + m.availability(capacity) + fmt.Sprintf(" · %d tokens available", capacity.ReadyContext)
+				footer = "O Open · " + footer
 			}
 		}
-		footer := "Enter Launch steps"
-		if p.App == "codex" {
-			body += "\n\nRun in your project\n" + m.styles.accent.Bold(true).Render(p.LaunchSteps()[0].Copy)
-			footer = "C Copy command"
-		} else {
-			body += "\n\nUse the launch steps in another terminal."
+		body += "\n" + m.styles.accent.Bold(true).Render("mica-mesh open "+p.App)
+		if app.detected && m.roomy() {
+			if p.App == "codex" {
+				body += "\nRead-only · Current folder"
+			} else if p.App == "aider" {
+				body += "\nAsk mode · Private folder"
+			}
+		}
+		if m.canOpen() && m.key != "" && p.App != "llm" {
+			body += "\nOpen gives " + app.title + " the key."
 		}
 		if m.canChangeProfile() {
 			footer += " · M Change"

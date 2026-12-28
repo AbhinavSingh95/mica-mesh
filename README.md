@@ -84,6 +84,7 @@ To connect a chat or coding app, follow the [app setup steps](docs/getting-start
 | --- | --- |
 | Guided Controller and Agent screens, plain commands for scripts | Implemented and tested |
 | Managed setup: package, pinned model download after consent, `doctor` | Implemented and tested |
+| [App launch](docs/cli.md#save-a-profile) | In the development build, run `mica-mesh open llm` or `mica-mesh open aider`. Choose a Controller and save your model on first use. |
 | [Codex CLI](docs/cli.md#codex-cli) | Experimental in the development build. Select Codex CLI in `mica-mesh connect`. Run `mica-mesh open codex` in a project to use Qwen2.5 Coder 7B in read-only mode. |
 | Chat Completions API (JSON and streaming) | Tested with `curl`, LLM, Aider Ask and the OpenAI SDKs for Python and Node. See [Compatibility status](docs/api.md#compatibility-status). |
 | Cancellation, cleanup, Agent loss, and Controller restart | Implemented; automated tests and one-Mac native checks pass |

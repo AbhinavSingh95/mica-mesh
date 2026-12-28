@@ -15,11 +15,18 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 )
 
+const claudeRequirement = "Needs the Anthropic Messages API."
+
 type appChoice struct {
 	id, title string
 	detected  bool
 	saved     connect.Profile
 	changed   bool
+}
+
+func installed(app string) bool {
+	path, err := exec.LookPath(app)
+	return err == nil && filepath.IsAbs(path)
 }
 
 // Scan PATH and Mica's files on entry or explicit recheck. Background model
@@ -30,22 +37,23 @@ func (m *connectScreen) openApps() {
 	m.apps = nil
 	var guides []appChoice
 	for _, app := range []appChoice{
-		{id: "codex", title: "Codex CLI"}, {id: "llm", title: "LLM"}, {id: "aider", title: "Aider Ask"},
+		{id: "codex"}, {id: "llm"}, {id: "aider"},
 		{id: "chat", title: "Chat apps"}, {id: "curl", title: "curl"}, {id: "claude", title: "Claude Code"},
 	} {
 		if (connect.Profile{App: app.id}).Filename() != "" {
+			app.title = connect.Profile{App: app.id}.Title()
 			p, err := (setup.Layout{}).AppProfile(app.id)
 			app.saved, app.changed = p, err != nil && !errors.Is(err, os.ErrNotExist)
 		}
 		if m.models == nil {
 			if app.saved.App != "" || app.changed {
+				app.detected = installed(app.id)
 				m.apps = append(m.apps, app)
 			}
 			continue
 		}
 		if app.id != "chat" {
-			path, err := exec.LookPath(app.id)
-			app.detected = err == nil && filepath.IsAbs(path)
+			app.detected = installed(app.id)
 		}
 		if !app.detected && app.saved.App == "" && !app.changed && app.id != "chat" {
 			if app.id == "llm" || app.id == "aider" || app.id == "curl" {
@@ -59,7 +67,7 @@ func (m *connectScreen) openApps() {
 		m.apps = append(m.apps, guides...)
 		m.apps = append(m.apps, appChoice{id: "models", title: "Models & API"})
 		for i, a := range m.apps {
-			if _, action := m.appStatus(a); len(m.models) == 0 || action != "" {
+			if _, action := m.appStatus(a); len(m.models) == 0 || action != "" && (a.detected || a.id == "chat") {
 				m.app = i
 				break
 			}
@@ -100,10 +108,10 @@ func (m *connectScreen) appStatus(a appChoice) (string, string) {
 		return "Check files", "Review"
 	case a.saved.App != "":
 		switch {
-		case m.models == nil:
-			return "Saved", "Manage"
 		case !a.detected:
 			return "Not installed", "Manage"
+		case m.models == nil:
+			return "Saved", "Manage"
 		case a.saved.Base != m.base:
 			return "Other Controller", "Manage"
 		}
@@ -112,15 +120,13 @@ func (m *connectScreen) appStatus(a appChoice) (string, string) {
 			return "Model offline", "Manage"
 		}
 		model := m.models[i]
-		if a.id == "codex" {
-			if !model.ResponseTools || model.Capacity == nil {
-				return "Update the Controller", "Manage"
-			}
-			if a.saved.Context > model.Context {
-				return "Smaller context", "Manage"
-			}
+		if model.Capacity == nil || a.id == "codex" && !model.ResponseTools {
+			return "Update the Controller", "Manage"
 		}
-		if c := model.Capacity; c != nil && (c.Ready == 0 || c.ReadyContext < a.saved.Context) {
+		if a.saved.Context > model.Context {
+			return "Smaller context", "Manage"
+		}
+		if c := model.Capacity; c.Ready == 0 || c.ReadyContext < a.saved.Context {
 			if c.Busy > 0 {
 				return "Busy", "Manage"
 			}
@@ -150,14 +156,40 @@ func (m *connectScreen) appStatus(a appChoice) (string, string) {
 	return "Detected", "Configure"
 }
 
+// Each Agent serves one model. Older Controllers omit the counts.
+func (m *connectScreen) meshCapacity() string {
+	var ready, busy int
+	for _, model := range m.models {
+		if model.Capacity == nil {
+			return ""
+		}
+		ready += model.Capacity.Ready
+		busy += model.Capacity.Busy
+	}
+	return fmt.Sprintf(" · %d ready · %d busy", ready, busy)
+}
+
 func (m *connectScreen) appsView() (string, string) {
-	footer := "↑/↓ Select · Enter Open · M Models · R Recheck · Esc Back"
+	footer := "↑/↓ Select"
+	if len(m.apps) > 0 {
+		_, action := m.appStatus(m.apps[m.app])
+		if action == "" {
+			action = "Details"
+		}
+		footer += " · Enter " + action
+	}
+	if m.models != nil {
+		footer += " · M Models · R Recheck"
+	}
+	if m.canManageKey() {
+		footer += " · K Keychain"
+	}
+	footer += " · Esc Back"
 	w := min(m.contentWidth(), 72)
 	title := "Applications"
 	var summary string
 	if m.models == nil {
 		title = "Saved apps"
-		footer = "↑/↓ Select · Enter Manage · Esc Back"
 		if len(m.apps) == 0 {
 			return m.heading(title, "This device") + "\nNo saved apps available.\nConnect to a Controller to set one up.", "Esc Back"
 		}
@@ -169,11 +201,18 @@ func (m *connectScreen) appsView() (string, string) {
 			count = "1 model"
 		}
 		summary = m.styles.ready.Render("● Connected") + " · " + count
+		if m.roomy() {
+			summary += m.meshCapacity()
+		}
 	}
 	var b strings.Builder
 	if m.roomy() {
 		if m.models != nil {
-			b.WriteString(spread(summary, m.styles.muted.Render(m.base), w) + "\n\n")
+			line := spread(summary, m.styles.muted.Render(m.base), w)
+			if line == summary {
+				line += "\n" + m.styles.muted.Render(m.base)
+			}
+			b.WriteString(line + "\n\n")
 		}
 		b.WriteString(m.styles.accent.Bold(true).Render(title) + "\n\n")
 	} else {
@@ -212,7 +251,7 @@ func (m *connectScreen) appsView() (string, string) {
 		case a.saved.App != "":
 			hint = profileModelLabel(a.saved) + " · " + a.saved.Base
 		case a.id == "claude":
-			hint = "Claude Code needs the Claude API."
+			hint = claudeRequirement
 		case a.id == "models":
 			hint = "Check capacity, send a test or copy API settings."
 		case len(m.models) == 0:
@@ -250,7 +289,7 @@ func (m *connectScreen) selectApp() {
 		m.stopPoll()
 		m.profile, m.step = a.saved, savedApp
 	case a.id == "claude":
-		m.notice = "Claude Code needs the Claude API."
+		m.notice = claudeRequirement
 	case a.id == "models":
 		m.browseModels()
 	default:

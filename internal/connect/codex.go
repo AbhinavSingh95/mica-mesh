@@ -1,7 +1,6 @@
 package connect
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 )
@@ -62,31 +61,6 @@ func (p Profile) Catalog() string {
   }]
 }
 `, p.Model, p.Context)
-}
-
-// CheckCodex requires the saved model and window. A different or smaller
-// model must never be substituted just because an Agent became busy.
-func (p Profile) CheckCodex(models []Model) error {
-	for _, m := range models {
-		if m.ID != p.Model {
-			continue
-		}
-		switch {
-		case !m.ResponseTools:
-			return errors.New("Codex needs function calls. Check the Controller version.")
-		case m.Context < p.Context:
-			return fmt.Errorf("Codex needs %dK context. Start a larger Agent or update the profile in mica-mesh connect.", p.Context/1024)
-		case m.Capacity == nil:
-			return errors.New("Cannot check Agent availability. Update the Controller.")
-		case m.Capacity.ReadyContext >= p.Context && m.Capacity.Ready > 0:
-			return nil
-		case m.Capacity.Busy > 0:
-			return errors.New("The matching Agents are busy. Try again when one is free.")
-		default:
-			return fmt.Errorf("Start an Agent with Qwen2.5 Coder 7B and %dK context.", p.Context/1024)
-		}
-	}
-	return errors.New("Qwen2.5 Coder 7B is offline. Start the Agent and try again.")
 }
 
 func (p Profile) codexLaunch() Step {

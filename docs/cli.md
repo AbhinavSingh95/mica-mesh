@@ -9,7 +9,7 @@ mica-mesh                 Open the guided role picker (also: mica-mesh ui)
 mica-mesh controller      Run the Controller
 mica-mesh agent           Set up an Agent or manage the background Agent
 mica-mesh connect         Configure apps and test models
-mica-mesh open codex      Start Codex with your saved Mica profile
+mica-mesh open APP        Start Codex, LLM or Aider Ask
 mica-mesh owner-key DIR   Issue the owner API key
 mica-mesh invite DIR URL  Create a private Agent invitation
 mica-mesh enrol FILE      Save the remote Agent credential
@@ -34,12 +34,12 @@ Mica Mesh runs in one of two modes:
 
 Guided mode starts only when all of these conditions are true:
 
-- The command is empty, `ui`, `controller`, `agent`, `connect` or `open codex`.
+- The command is empty, `ui`, `controller`, `agent`, `connect` or `open APP`.
 - Standard input, standard output and standard error are all terminals.
 - The `TERM` environment variable is not `dumb`.
 - You did not give `--plain`.
 
-`mica-mesh ui` and `mica-mesh open codex` require an interactive terminal. Both reject `--plain`. Other commands use plain mode when the conditions above do not hold. In plain mode with no command, Mica Mesh prints help and exits with status 0.
+`mica-mesh ui` and `mica-mesh open APP` require an interactive terminal. Both reject `--plain`. Other commands use plain mode when the conditions above do not hold. In plain mode with no command, Mica Mesh prints help and exits with status 0.
 
 `--plain` and `--verbose` are common switches. You can put them before or after the command name.
 
@@ -49,7 +49,9 @@ Guided mode starts only when all of these conditions are true:
 | --- | --- |
 | `mica-mesh` or `mica-mesh ui` | The role picker, with two choices: **Controller** and **Agent**. The picker reads only the default configuration file. |
 | `mica-mesh connect` | Choose a Controller, set up an app or test a model. |
-| `mica-mesh open codex` | Check the saved model and start [Codex CLI](#codex-cli) in the current directory. |
+| `mica-mesh open codex` | Set up or start [Codex CLI](#codex-cli) in the current directory. |
+| `mica-mesh open llm` | Start [LLM chat](#save-a-profile) with a separate history. |
+| `mica-mesh open aider` | Start [Aider Ask](#save-a-profile) in a private folder with Git off. |
 | `mica-mesh controller` | Choose who can connect to the Controller. |
 | `mica-mesh controller --local` | Start the Controller immediately on this device. |
 | `mica-mesh agent` | Open Agent setup. Choose a model, choose where the Controller runs, then review the settings. |
@@ -106,14 +108,18 @@ Start accepts `--model ID`, `--context-tokens N`, `--mains-only` and `--pause-on
 Run `mica-mesh connect` on the device where you use your app. Connect needs no runtime, configuration file or Agent invitation. It keeps your default app settings unchanged.
 
 1. Select **This device** for `http://127.0.0.1:8081/v1`. If the Agent on this device has a saved app URL, press **R** for **Remote Controller**. You can also paste a base URL from `/api` or a full URL ending in `/v1/chat/completions` or `/v1/responses`. Connect shows the corresponding `/v1` base before you connect. Use HTTP only for loopback or a trusted private LAN IP address.
-2. For HTTPS, check the address. Paste the owner API key at the hidden prompt and press **Enter**. If **Ctrl-K** appears, you can use an existing private key file instead. Connect forgets the key when you leave that Controller.
-3. Select an [app](#app-guides) and press **Enter**. Connect selects the only compatible model for review or asks you to choose one. It checks availability every five seconds on the app list and model screens. Press **R** to check again.
+2. For HTTPS, check the address. Paste the owner API key at the hidden prompt and press **Enter**. If **Ctrl-K** appears, you can use an existing private key file instead. The key stays in memory for this session unless you choose to save it.
+3. Select an [app](#app-guides) and press **Enter**. Connect selects the only compatible model for review or asks you to choose one. It checks availability every five seconds on the app list, saved profile and model screens. Press **R** to check again.
 4. To test a model, press **M** from **Applications**. Choose a model if prompted. Press **T** to send a short test with a limit of 16 output tokens. **Stream verified** means the model returned text, a finish reason and the end marker. Connect shows timings and the request ID when available. It discards generated text.
 5. On the model screen, **B** copies the base URL, **M** the model ID and **C** the full Chat Completions URL. Copy requires terminal support for OSC 52. Press **A** to return to **Applications**.
 
 **Ready** and **busy** count Agents serving the selected model. If only a smaller window is free, Connect shows how many tokens are available now. **Offline** means a pinned model has no eligible Agent. **Listed** means the Controller supplied no availability data. Press **Esc** to see other models when more are available. When the same model returns on its own, Connect restores its settings. A different model needs your selection.
 
 **Esc** goes back. **Ctrl-C** exits Connect. During a test, either key cancels the request. Connect never repeats a test automatically.
+
+**macOS Keychain.** After you connect over HTTPS, press **K** in **Applications**. Check the address. Press **S** to save this key on your Mac. At the next key prompt, press **Ctrl-R** to use it for the same URL and port. If Keychain is locked, paste the owner key instead.
+
+To replace a key, connect with the new one. Press **K**, **F**, then **Y** to forget the old key. Press **S** to save the new one. Forgetting a Keychain item keeps your session, LLM keys and private key files.
 
 **Optional key file.** On the enrolled Mac, **Ctrl-K** reads `~/Library/Application Support/Mica Mesh/Controllers/<host>/owner.key` for the Agentâ€™s exact HTTPS app URL. Use the hostname or IP address without the port for `<host>`. The file must be a private regular file (mode `0600`) containing only the owner key. Connect never creates it. The Agent invitation cannot replace the owner key.
 
@@ -127,18 +133,22 @@ Connect looks for `llm`, `aider`, `curl`, `codex` and `claude` on your terminalâ
 
 #### Save a profile
 
-1. Select **Codex CLI**, **LLM** or **Aider Ask**. Review the model, Controller and destination. Press **G** for details, **S** to save or **Esc** to go back.
-2. For **Codex CLI**, run `mica-mesh open codex` in a trusted project. For **LLM** or **Aider Ask**, press **Enter** for launch steps. **C** copies a command. You can close Connect after setup.
+Run `mica-mesh open llm`, `mica-mesh open aider` or `mica-mesh open codex`. On first use, choose your Controller. You can also start in `mica-mesh connect` and select an installed app.
+
+1. Choose a model if prompted. Review the model and Controller. Press **G** for details, **S** to save or **Esc** to go back.
+2. Press **O** to open the app in this terminal. **C** copies the command to use later. If all matching Agents are busy, wait for **Open** to return.
 3. Send a short message in the app. Check the request count on the Agent.
 
-Connect saves one profile per app under `~/Library/Application Support/Mica Mesh/Apps/`. The files contain no API key. Your usual app commands keep their defaults.
+The next `open` checks the saved model and live capacity before it starts the app. This check sends no prompt and reserves no capacity. Mica never substitutes another model. Only open apps you trust. For HTTPS, verify the Controller address before giving the app your owner key.
 
-- **LLM** uses `llm/extra-openai-models.yaml`. The commands set [`LLM_USER_PATH`](https://llm.datasette.io/en/stable/setup.html) for that invocation. For HTTPS, run the first command once to let LLM save the owner key in its own `keys.json`. Use the chat command each time.
-- **Aider Ask** uses `aider/mica-aider.env` with the repository map and Git off. Paste the command into zsh or Bash in an empty folder. For HTTPS, enter the owner key at the hidden prompt. The command keeps it in a subshell.
+Profiles live under `~/Library/Application Support/Mica Mesh/Apps/`. They hold the URL and model. The app keeps its own history. Your usual app commands keep their defaults.
+
+- **LLM** uses `llm/extra-openai-models.yaml` and a separate [LLM_USER_PATH](https://llm.datasette.io/en/stable/setup.html). For HTTPS, LLM needs its own key. **S** at the **LLM key** prompt saves or replaces the key for this URL in `llm/keys.json`. This file contains plain text and has mode `0600`. **Esc** cancels without saving. On later launches, press **Ctrl-L** at the key prompt to reuse it. To remove these keys, close LLM and remove only this dedicated `keys.json` file. This removes every Controller key in that file.
+- **Aider Ask** uses `aider/mica-aider.env`. It starts in the private `aider` folder with a separate home, Git off and the repository map off. For HTTPS the app receives the key in its process environment. Use **G** for the manual guide if you want to run Aider elsewhere.
 
 **Change a profile.** Connect to the Controller you want to use. Open the saved app and press **M** when a change is available. Choose a model if prompted. Review the new and previous settings. Press **S** to update or **Esc** to cancel. Restart the app with the saved profile to use the change.
 
-**View or disconnect.** Press **P** on **Choose a Controller** to open **Saved apps**, even offline. Select a profile and press **Enter**. To remove it, press **D**, check the destination and confirm with **Y**. Disconnect keeps client keys, history and running sessions. Connect refuses to replace or remove a profile edited outside Mica.
+**Open or disconnect.** Press **P** on **Choose a Controller** to view **Saved apps**, even offline. Select a profile and press **Enter**. Press **O** to check its Controller and start the installed app. To remove it, press **D**, check the destination and confirm with **Y**. Disconnect keeps client keys, history and running sessions. Connect refuses to replace or remove a profile edited outside Mica.
 
 #### Codex CLI
 
@@ -162,7 +172,7 @@ Choose a guide and press **Enter**. Review each step before you use it. **C** co
 - **[LLM](https://llm.datasette.io/en/stable/other-models.html#openai-compatible-models)** (0.38). Run the setup commands in a second terminal. For HTTPS, `llm keys set` prompts for the owner key and saves it in LLM's `keys.json`. Skip this step if the key is already set. Register the model once. If the ID exists, check the URL and model with `llm openai endpoint list`. Use the last command to start each chat.
 - **[Aider Ask](https://aider.chat/docs/config/dotenv.html)** (0.86.2). Start in an empty folder. For HTTPS, the first command reads the owner key without echoing it. Run Aider in that same terminal. Skip the prompt if `MICA_MESH_API_KEY` is already set for this Controller. To reuse the settings, copy **Optional profile** into a new `mica-aider.env` file. Run the last command in that folder. Keep the key out of the file.
 
-Each app manages its own history and settings. Connect lists incompatible clients separately. [Claude Code](https://code.claude.com/docs/en/llm-gateway-protocol) needs a gateway format that Mica does not serve.
+Each app manages its own history and settings. Connect lists incompatible clients separately. [Claude Code](https://code.claude.com/docs/en/llm-gateway-protocol) needs the Anthropic Messages API. Mica does not serve it.
 
 ### Connect from a script
 

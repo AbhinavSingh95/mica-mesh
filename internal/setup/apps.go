@@ -1,9 +1,11 @@
 package setup
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
 	"golang.org/x/sys/unix"
@@ -76,6 +78,11 @@ func readAppFile(dir *os.File, name string) (string, error) {
 	// The URL is bounded to 2048 bytes and the model ID to 256. Both may
 	// appear more than once. Reject unrelated or extended files.
 	const limit = 8 << 10
+	if name == "keys.json" {
+		if info, err := file.Stat(); err != nil || info.Mode().Perm()&0077 != 0 {
+			return "", errors.Join(errors.New("LLM keys must be private"), file.Close())
+		}
+	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err = errors.Join(err, file.Close()); err != nil {
 		return "", err
@@ -193,4 +200,65 @@ func verifyAppProfile(dir *os.File, p connect.Profile) error {
 		return errors.New("App profile changed. Open it again.")
 	}
 	return nil
+}
+
+// LLMKey reads only the Controller alias in the dedicated LLM directory.
+// An absent file or alias returns an empty key.
+func (l Layout) LLMKey(p connect.Profile) (_ string, err error) {
+	dir, err := l.appDirectory("llm", false)
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, dir.Close()) }()
+	keys, err := llmKeys(dir)
+	return keys[p.LLMKeyName()], err
+}
+
+func llmKeys(dir *os.File) (map[string]string, error) {
+	data, err := readAppFile(dir, "keys.json")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	var keys map[string]string
+	if err != nil || json.Unmarshal([]byte(data), &keys) != nil || keys == nil {
+		return nil, errors.New("Check permissions and contents of Apps/llm/keys.json.")
+	}
+	return keys, nil
+}
+
+// SaveLLMKey needs separate consent. LLM cannot use an environment key for
+// custom endpoints. Keep its other aliases and never edit the default store.
+func (l Layout) SaveLLMKey(p connect.Profile, key string) (err error) {
+	if p.App != "llm" || !strings.HasPrefix(p.Base, "https://") || key == "" {
+		return errors.New("Choose an HTTPS Controller for LLM.")
+	}
+	dir, err := l.appDirectory("llm", false)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, dir.Close()) }()
+	fd := int(dir.Fd())
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return err
+	}
+	if err := verifyAppProfile(dir, p); err != nil {
+		return err
+	}
+	keys, err := llmKeys(dir)
+	if err != nil {
+		return err
+	}
+	replace := keys != nil
+	if !replace {
+		keys = make(map[string]string)
+	}
+	keys[p.LLMKeyName()] = key
+	data, err := json.MarshalIndent(keys, "", "  ")
+	if err != nil || len(data) > 8<<10 {
+		return errors.New("Check the size of Apps/llm/keys.json.")
+	}
+	if err := publishAppFile(dir, "keys.json", string(data), replace); err != nil {
+		return err
+	}
+	return dir.Sync()
 }

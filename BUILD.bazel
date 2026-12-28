@@ -32,6 +32,7 @@ filegroup(
         "//internal/discovery:format_srcs",
         "//internal/doctor:format_srcs",
         "//internal/hardware:format_srcs",
+        "//internal/keychain:format_srcs",
         "//internal/protocol:format_srcs",
         "//internal/remote:format_srcs",
         "//internal/runtime:format_srcs",
