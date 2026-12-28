@@ -120,7 +120,7 @@ func TestOwnedLoggerRestoresDefaults(t *testing.T) {
 	log.SetFlags(log.Ldate | log.Lshortfile)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	restore, failed := ownLogger(file, cancel)
+	restore, failed := ownLogger(ownedOutput{file: file, fd: int(file.Fd())}, cancel)
 	slog.Info("service diagnostic")
 	log.Print("standard diagnostic")
 	restore()
@@ -135,6 +135,45 @@ func TestOwnedLoggerRestoresDefaults(t *testing.T) {
 		t.Fatalf("owned log output=%q error=%v", data, err)
 	}
 }
+
+func TestShutdownLogReachesWritablePipe(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	outputs, err := ownOutputs(int(w.Fd()), int(w.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := closeOutputs(outputs); err != nil {
+			t.Error(err)
+		}
+	}()
+	// A signal expires pending writes before the Agent finishes cleanup.
+	if err := outputs[1].file.SetWriteDeadline(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	restore, failed := ownLogger(outputs[1], cancel)
+	slog.Info("request finished")
+	restore()
+	if failed() || ctx.Err() != nil {
+		t.Fatal("shutdown diagnostic failed on a writable pipe")
+	}
+	if err := r.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var buf [512]byte
+	n, err := r.Read(buf[:])
+	if err != nil || bytes.Count(buf[:n], []byte("request finished")) != 1 {
+		t.Fatalf("shutdown log = %q, err = %v", buf[:n], err)
+	}
+}
+
 func TestStartLoggingFailureReapsRuntime(t *testing.T) {
 	for _, mode := range []string{"broken-stderr", "full-stderr"} {
 		t.Run(mode, func(t *testing.T) {

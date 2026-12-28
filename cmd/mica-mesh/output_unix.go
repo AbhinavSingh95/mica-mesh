@@ -98,25 +98,34 @@ func isNullOutput(stat unix.Stat_t) bool {
 }
 
 type diagnosticSink struct {
-	file   *os.File
+	output ownedOutput
 	cancel context.CancelFunc
 	failed atomic.Bool
 }
 
 func (s *diagnosticSink) Write(data []byte) (int, error) {
-	n, err := s.file.Write(data)
+	n, err := s.output.file.Write(data)
+	// A signal expires the Go write deadline to unblock pending I/O. A
+	// cleanup log can still fit. Try once on the owned nonblocking descriptor
+	// without resetting the deadline or repeating a partial write.
+	if n == 0 && errors.Is(err, os.ErrDeadlineExceeded) {
+		n, err = unix.Write(s.output.fd, data)
+		if err == nil && n != len(data) {
+			err = io.ErrShortWrite
+		}
+	}
 	if err != nil {
 		s.failed.Store(true)
 		s.cancel()
 	}
-	return n, err
+	return max(0, n), err
 }
 
 // ownLogger's synchronous sink participates in CLI process output deadlines and
 // cancels the process on diagnostic failure. Restore only after every service
 // owner has joined, including standard-log bridge settings changed by SetDefault.
-func ownLogger(stderr *os.File, cancel context.CancelFunc) (func(), func() bool) {
-	sink := &diagnosticSink{file: stderr, cancel: cancel}
+func ownLogger(stderr ownedOutput, cancel context.CancelFunc) (func(), func() bool) {
+	sink := &diagnosticSink{output: stderr, cancel: cancel}
 	return installLogger(sink), sink.failed.Load
 }
 
