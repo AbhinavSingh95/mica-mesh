@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -28,8 +29,17 @@ func SelectMode(args []string, terminalAvailable, termDumb bool) (Mode, error) {
 	if command == "ui" && (plain || !terminalAvailable || termDumb) {
 		return PlainMode, errors.New("ui needs terminal input and output; remove --plain and use TERM other than dumb")
 	}
-	if help {
+	if help || agentAction(args) != "" {
 		return PlainMode, nil
+	}
+	if command == "open" {
+		if len(args) != 2 || !slices.Contains([]string{"codex", "aider", "llm"}, args[1]) {
+			return PlainMode, errors.New("choose codex, llm or aider. For example, run mica-mesh open codex")
+		}
+		if plain || !terminalAvailable || termDumb {
+			return PlainMode, errors.New("run open in an interactive terminal without --plain")
+		}
+		return GuidedMode, nil
 	}
 	if !plain && terminalAvailable && !termDumb && (command == "" || command == "ui" || command == "controller" || command == "agent" || command == "connect") {
 		return GuidedMode, nil
@@ -59,7 +69,7 @@ func commonFlags(args []string) (rest []string, plain, verbose, help bool, err e
 			if command == "" {
 				command = arg
 				help = arg == "help"
-			} else {
+			} else if command != "open" {
 				positional = true
 			}
 			continue
@@ -95,4 +105,14 @@ func commonFlags(args []string) (rest []string, plain, verbose, help bool, err e
 		}
 	}
 	return
+}
+
+func agentAction(args []string) string {
+	if len(args) >= 2 && args[0] == "agent" {
+		switch args[1] {
+		case "background", "status", "pause", "resume", "stop":
+			return args[1]
+		}
+	}
+	return ""
 }

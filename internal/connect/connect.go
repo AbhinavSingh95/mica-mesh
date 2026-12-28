@@ -22,7 +22,7 @@ import (
 // LocalURL is the default loopback application endpoint.
 const LocalURL = "http://127.0.0.1:8081/v1"
 
-// BaseURL normalizes a Controller origin, API base or Chat Completions URL.
+// BaseURL normalizes a Controller origin, API base or inference URL.
 // Never echo rejected input. It may contain an invitation or credentials.
 func BaseURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
@@ -31,9 +31,9 @@ func BaseURL(raw string) (string, error) {
 		return "", errors.New("Enter the Controller URL. Leave out keys and invitations.")
 	}
 	switch strings.TrimSuffix(u.Path, "/") {
-	case "", "/v1", "/v1/chat/completions":
+	case "", "/v1", "/v1/chat/completions", "/v1/responses":
 	default:
-		return "", errors.New("Use the base URL ending in /v1 or the full /v1/chat/completions URL.")
+		return "", errors.New("Use the Controller base URL ending in /v1.")
 	}
 	port, err := strconv.ParseUint(u.Port(), 10, 16)
 	if strings.HasSuffix(u.Host, ":") || u.Port() != "" && (err != nil || port == 0) {
@@ -77,11 +77,12 @@ type Capacity struct {
 
 // Model contains the exact app settings advertised by the Controller.
 type Model struct {
-	ID         string    `json:"id"`
-	Context    int       `json:"context_length"`
-	InputBytes int       `json:"max_input_bytes"`
-	Output     int       `json:"max_output_tokens"`
-	Capacity   *Capacity `json:"capacity,omitempty"`
+	ID            string    `json:"id"`
+	Context       int       `json:"context_length"`
+	InputBytes    int       `json:"max_input_bytes"`
+	Output        int       `json:"max_output_tokens"`
+	ResponseTools bool      `json:"responses_tools,omitempty"`
+	Capacity      *Capacity `json:"capacity,omitempty"`
 }
 
 const responseLimit = 1 << 20

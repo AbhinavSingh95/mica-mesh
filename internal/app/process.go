@@ -23,13 +23,17 @@ const (
 	Remote
 )
 
+// OwnerPause is separate from automatic power and activity rules.
+const OwnerPause = "Paused by owner"
+
 // Options controls network policy. ResolveController runs inside the membership
 // owner's four-second lookup context. It must return promptly on cancellation;
 // a guided resolver publishes choices and returns instead of waiting for input.
 // Local bypasses this override and all LAN discovery effects.
 type Options struct {
-	SessionListen     string // Remote Controller mutual TLS listener.
-	RemoteDir         string // Controller credentials when Network is Remote.
+	Paused            func() bool // Optional owner pause. Active requests keep their slot.
+	SessionListen     string      // Remote Controller mutual TLS listener.
+	RemoteDir         string      // Controller credentials when Network is Remote.
 	Network           NetworkMode
 	ResolveController func(context.Context, string) (string, error)
 }

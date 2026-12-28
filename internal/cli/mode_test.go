@@ -12,6 +12,22 @@ func TestModeSelectionHonorsTTYPlainAndDumb(t *testing.T) {
 		want      Mode
 		bad       bool
 	}{
+		{[]string{"agent", "background", "--local"}, true, false, PlainMode, false},
+		{[]string{"agent", "pause"}, true, false, PlainMode, false},
+		{[]string{"agent", "resume"}, true, false, PlainMode, false},
+		{[]string{"agent", "status"}, true, false, PlainMode, false},
+		{[]string{"agent", "stop"}, true, false, PlainMode, false},
+		{[]string{"open", "codex"}, true, false, GuidedMode, false},
+		{[]string{"open", "llm"}, true, false, GuidedMode, false},
+		{[]string{"--verbose", "open", "aider"}, true, false, GuidedMode, false},
+		{[]string{"open", "aider", "--plain"}, true, false, PlainMode, true},
+		{[]string{"open", "codex"}, false, false, PlainMode, true},
+		{[]string{"open", "codex"}, true, true, PlainMode, true},
+		{[]string{"open", "--plain", "codex"}, true, false, PlainMode, true},
+		{[]string{"open", "codex", "--help"}, false, false, PlainMode, false},
+		{[]string{"open", "--help"}, false, false, PlainMode, false},
+		{[]string{"open", "codex", "--unsafe"}, true, false, PlainMode, true},
+		{[]string{"open", "other"}, true, false, PlainMode, true},
 		{nil, true, false, GuidedMode, false}, {nil, false, false, PlainMode, false}, {nil, true, true, PlainMode, false},
 		{[]string{"ui"}, true, false, GuidedMode, false}, {[]string{"ui"}, false, false, PlainMode, true}, {[]string{"ui"}, true, true, PlainMode, true},
 		{[]string{"ui", "--plain"}, true, false, PlainMode, true}, {[]string{"--plain"}, true, false, PlainMode, false},

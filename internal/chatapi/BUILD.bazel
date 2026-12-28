@@ -2,7 +2,11 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "chatapi",
-    srcs = ["chatapi.go"],
+    srcs = [
+        "chatapi.go",
+        "response_input.go",
+        "responses.go",
+    ],
     importpath = "github.com/AbhinavSingh95/mica-mesh/internal/chatapi",
     visibility = ["//:__subpackages__"],
     deps = [
@@ -26,7 +30,10 @@ filegroup(
 go_test(
     name = "chatapi_test",
     size = "small",
-    srcs = ["chatapi_test.go"],
+    srcs = [
+        "chatapi_test.go",
+        "responses_test.go",
+    ],
     embed = [":chatapi"],
     deps = [
         "//internal/client",

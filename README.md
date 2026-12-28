@@ -5,7 +5,7 @@
 
 Mica Mesh turns the Macs on your local network into one private inference service. A **Controller** accepts requests from applications and from the CLI. It gives each request to an available **Agent**. Each Agent runs a local model with llama.cpp on Apple silicon and streams the answer back.
 
-Applications use an OpenAI-compatible Chat Completions API. Local and LAN deployments keep requests on your network. In remote mode, applications send requests to your Linux Controller over HTTPS. The Mac connects out to that Controller.
+Applications use Chat Completions or the experimental [Responses API](docs/api.md#post-v1responses). Local and LAN deployments keep requests on your network. In remote mode, applications send requests to your Linux Controller over HTTPS. The Mac connects out to that Controller.
 
 > **Status: MVP.** Release candidates are unsigned and not yet published. Automated tests pass. A two-Mac test passed with an Intel Controller and two Agents on one Apple silicon Mac. Agents on two separate Apple silicon Macs, signed distribution, and a first-time user trial are pending. See [Project status](#project-status).
 
@@ -13,7 +13,7 @@ Applications use an OpenAI-compatible Chat Completions API. Local and LAN deploy
 
 ```mermaid
 flowchart LR
-    app["Application or mica-mesh connect"] -- "Chat Completions (HTTP)" --> controller["Controller"]
+    app["Application or mica-mesh connect"] -- "Inference API (HTTP)" --> controller["Controller"]
     cli["mica-mesh run"] -- "gRPC" --> controller
     controller -- "gRPC" --> agent1["Agent on Mac 1"]
     controller -- "gRPC" --> agent2["Agent on Mac 2"]
@@ -26,7 +26,7 @@ flowchart LR
 - **Discovery.** Agents find the Controller with mDNS on the LAN. You can also give the address.
 - **Stateless requests.** The application sends the whole conversation with each request. The mesh stores no conversations, memory, or retrieval data.
 - **Model selection.** Choose a [release model](docs/cli.md#release-models) for quick tests, general text or coding. Each Agent serves one model. Setup asks before downloading. The Controller routes each request by model ID.
-- **Two roles, two processes.** Controller and Agent each run in their own process and terminal, also on one Mac.
+- **Two roles, two processes.** Start the Controller and Agent in separate terminals. On macOS, you can [run the Agent in the background](docs/cli.md#background-agent) and close its terminal.
 
 Read [architecture.md](docs/architecture.md) for the request lifecycle, capacity, membership, and failure handling.
 
@@ -47,7 +47,7 @@ A maintainer provides the package. Install it, then open a new terminal.
 1. Run `mica-mesh` and select **Controller**. Press **Enter** on **This device only**. The Controller shows **Waiting for Agents**.
 2. In a second terminal, run `mica-mesh` and select **Agent**. Choose **Qwen2.5 0.5B**, then **This device only**.
 3. At **Review setup**, the Agent checks for a prepared model. If it needs preparation, press **D** for file details, **Esc** to return and **Y** to approve. Press **S** to start serving.
-4. When the Controller shows **1 ready**, run [`mica-mesh connect`](docs/cli.md#connect) in a new terminal. Press **Enter** on **This device**. If several models appear, choose one. Press **T** to test it. **Stream verified** confirms that the app API returned a complete response.
+4. When the Controller shows **1 ready**, run [`mica-mesh connect`](docs/cli.md#connect) in a new terminal. Press **Enter** on **This device**. Press **M** for models. Choose one if prompted. Press **T** to test it. **Stream verified** confirms that the app API returned a complete response.
 
 Keep the Controller and Agent running. Connect can close after the test. Press **A** in the Controller for Agents, **U** for usage or **L** for logs.
 
@@ -71,7 +71,7 @@ To connect a chat or coding app, follow the [app setup steps](docs/getting-start
 | --- | --- |
 | [Getting started](docs/getting-started.md) | Installing, the two roles, and the first run on one Mac or two |
 | [CLI reference](docs/cli.md) | Commands, options, configuration, slash commands, and keys |
-| [API reference](docs/api.md) | The Chat Completions API for applications |
+| [API reference](docs/api.md) | Chat Completions, Responses and model discovery |
 | [Architecture](docs/architecture.md) | How the Controller, Agents, and runtime work together |
 | [Troubleshooting](docs/troubleshooting.md) | Diagnosis and recovery steps |
 | [Two-Mac test](docs/two-mac-test.md) | Running and recording the test across two Macs |
@@ -84,6 +84,8 @@ To connect a chat or coding app, follow the [app setup steps](docs/getting-start
 | --- | --- |
 | Guided Controller and Agent screens, plain commands for scripts | Implemented and tested |
 | Managed setup: package, pinned model download after consent, `doctor` | Implemented and tested |
+| [App launch](docs/cli.md#save-a-profile) | In the development build, run `mica-mesh open llm` or `mica-mesh open aider`. Choose a Controller and save your model on first use. |
+| [Codex CLI](docs/cli.md#codex-cli) | Experimental in the development build. Select Codex CLI in `mica-mesh connect`. Run `mica-mesh open codex` in a project to use Qwen2.5 Coder 7B in read-only mode. |
 | Chat Completions API (JSON and streaming) | Tested with `curl`, LLM, Aider Ask and the OpenAI SDKs for Python and Node. See [Compatibility status](docs/api.md#compatibility-status). |
 | Cancellation, cleanup, Agent loss, and Controller restart | Implemented; automated tests and one-Mac native checks pass |
 | Two-Mac test | Passed on 9 December 2026: all 11 checks with an Intel Controller and two Agents on one Apple silicon Mac. Agents on two separate Apple silicon Macs not yet tested. See the [runbook](docs/two-mac-test.md). |

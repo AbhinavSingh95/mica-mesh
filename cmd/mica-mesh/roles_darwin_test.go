@@ -82,7 +82,8 @@ func connectToController(t *testing.T, controller *terminalChild, binary string,
 	c := startTerminal(t, binary, []string{"connect", "--base-url", base}, env)
 	c.await("Controller URL")
 	c.send("\r")
-	// A single listed model opens directly. Discovery must leave it idle.
+	c.await("Applications")
+	c.send("m")
 	c.await("Test model")
 	c.await("Model ID")
 	return c
@@ -370,7 +371,11 @@ func TestGuidedRuntimePortFailureCanRecover(t *testing.T) {
 func TestGuidedSlashNavigationPreservesRequestAndRoleLifetimes(t *testing.T) {
 	f := manualTerminalRuntime(t)
 	binary := stockCLI(t)
-	env := terminalEnvironment("HOME="+t.TempDir(), "MICA_TEST_CONTROL="+f.server.URL)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := terminalEnvironment("HOME="+home, "MICA_TEST_CONTROL="+f.server.URL)
 	agent := startTerminal(t, binary, []string{"agent", "--local", "--config", f.config, "--worker-listen", "127.0.0.1:0", "--controller-address", f.address}, env)
 	agent.await("Agent workspace")
 	agent.await("Ctrl-C Exit")
@@ -398,13 +403,15 @@ func TestGuidedSlashNavigationPreservesRequestAndRoleLifetimes(t *testing.T) {
 	controller.await("A Agents")
 	check := connectToController(t, controller, binary, append(env, "PATH="+t.TempDir()))
 	check.send("a")
-	check.await("Choose an app")
+	check.await("Applications")
 	check.await("› Chat apps")
 	check.send("\x1b[B\r")
 	check.await("llm openai endpoint add")
 	check.send("\r")
 	check.await("llm chat -m")
 	check.send("\r")
+	check.await("Applications")
+	check.send("m")
 	check.await("Test model")
 	check.send("t")
 	waitTerminalEvent(t, f.partial)

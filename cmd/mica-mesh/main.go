@@ -23,13 +23,25 @@ func entrypoint() int {
 			return 1
 		}
 		restoreLogger := installLogger(console.Diagnostics())
-		code := cli.Guided(context.Background(), os.Args[1:], console)
+		launch, err := cli.Guided(context.Background(), os.Args[1:], console)
 		restoreLogger()
+		if err != nil {
+			_ = console.Report(err) // No second writer is available if reporting fails.
+		}
 		if err := console.Close(); err != nil {
 			reportOutputError(fmt.Errorf("restore terminal: %w; reset this terminal before retrying", err))
-			code = 1
+			return 1
 		}
-		return code
+		if err != nil {
+			return 1
+		}
+		if launch != nil {
+			if err := openApp(*launch); err != nil {
+				reportOutputError(err)
+				return 1
+			}
+		}
+		return 0
 	}
 
 	plain, err := openPlain(context.Background())

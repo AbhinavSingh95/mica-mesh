@@ -14,6 +14,7 @@ go_library(
     visibility = ["//:__subpackages__"],
     deps = [
         "//internal/app",
+        "//internal/background",
         "//internal/client",
         "//internal/config",
         "//internal/connect",

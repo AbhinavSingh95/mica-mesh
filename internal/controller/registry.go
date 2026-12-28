@@ -103,6 +103,7 @@ type ModelStatus struct {
 	ID                                string
 	ContextTokens, ReadyContextTokens int
 	Ready, Busy                       int
+	ResponseTools                     bool
 }
 
 // Models includes busy Agents through cleanup. A pinned Controller still lists
@@ -113,7 +114,12 @@ func (r *Registry) Models() []ModelStatus {
 	now := time.Now()
 	var models []ModelStatus
 	if !r.agentModels {
-		models = append(models, ModelStatus{ID: r.model.ID, ContextTokens: r.model.ContextTokens})
+		pinned := ModelStatus{ID: r.model.ID, ContextTokens: r.model.ContextTokens}
+		if r.model.ID == config.CoderID {
+			release, _ := config.LookupModel(config.CoderID)
+			pinned.ResponseTools = strings.EqualFold(r.model.SHA256, release.SHA256)
+		}
+		models = append(models, pinned)
 	}
 	for _, w := range r.workers {
 		if !w.advertised(now) {
@@ -123,7 +129,8 @@ func (r *Registry) Models() []ModelStatus {
 		i := slices.IndexFunc(models, func(v ModelStatus) bool { return v.ID == m.Id })
 		if i < 0 {
 			i = len(models)
-			models = append(models, ModelStatus{ID: m.Id})
+			// Registration has verified the release ID, digest and window.
+			models = append(models, ModelStatus{ID: m.Id, ResponseTools: m.Id == config.CoderID})
 		}
 		pool := &models[i]
 		tokens := int(m.ContextTokens)

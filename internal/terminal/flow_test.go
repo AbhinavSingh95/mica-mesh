@@ -14,6 +14,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
+	"github.com/AbhinavSingh95/mica-mesh/internal/background"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
@@ -25,8 +26,9 @@ import (
 
 func testEffects() sessionEffects {
 	return sessionEffects{
-		now:      time.Now,
-		pressure: func() hardware.Pressure { return hardware.PressureUnknown },
+		background: func(context.Context, string, background.Settings) (*background.Status, error) { return nil, nil },
+		now:        time.Now,
+		pressure:   func() hardware.Pressure { return hardware.PressureUnknown },
 		loadProfile: func(context.Context, Options) (setup.HardwareProfile, string, error) {
 			return setup.HardwareProfile{}, "", nil
 		},
@@ -833,5 +835,38 @@ func TestNetworkScreenRequiresDeliberateLANChoice(t *testing.T) {
 		default:
 			t.Fatal("explicit LAN choice was ignored")
 		}
+	}
+}
+
+func TestReopenBackgroundAgentKeepsWorkspaceOnStop(t *testing.T) {
+	e := testEffects()
+	cfg := config.Default()
+	cfg.LocalDefaults(config.RoleWorker)
+	cfg.Model = config.CoderID
+	cfg.ContextTokens = 32768
+	cfg.MainsOnly = true
+	bg := background.Status{Settings: background.NewSettings(cfg, app.Local, true), Live: background.Live{Ready: true, Connected: true, Tokens: 32768}}
+	e.background = func(_ context.Context, action string, _ background.Settings) (*background.Status, error) {
+		switch action {
+		case "status":
+			return &bg, nil
+		case "stop":
+			return nil, nil
+		default:
+			t.Errorf("unexpected change %s", action)
+			return nil, nil
+		}
+	}
+	e.start = func(context.Context, config.Config, config.Role, app.Options) (*roleHandle, error) {
+		t.Error("opened a second runtime")
+		return nil, errors.New("duplicate")
+	}
+	h := startSession(t, Options{Config: config.Default(), Role: config.RoleWorker, GuidedSetup: true}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.background != nil })
+	h.act(action{kind: startAgent})
+	h.act(action{kind: controlBackground, value: "stop"})
+	got := h.await(t, func(s sessionSnapshot) bool { return s.background == nil && !s.operationBusy })
+	if got.phase != idle || got.step != reviewStep || got.network != app.Local || got.cfg.Model != cfg.Model || !got.cfg.MainsOnly || got.cfg.ContextTokens != 32768 || !got.modelPrepared {
+		t.Fatalf("wrong stopped workspace: %+v", got)
 	}
 }

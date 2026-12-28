@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
+	"github.com/AbhinavSingh95/mica-mesh/internal/background"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
@@ -40,6 +41,9 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	if len(args) == 0 || len(args) == 1 && help || len(args) > 0 && args[0] == "ui" && help {
 		return writeText(ctx, stdout, stderr, usage)
 	}
+	if args[0] == "open" && help {
+		return writeText(ctx, stdout, stderr, commandHelp("open"))
+	}
 	if args[0] == "version" || args[0] == "--version" {
 		if help {
 			return writeText(ctx, stdout, stderr, commandHelp("version"))
@@ -49,6 +53,24 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 			return 1
 		}
 		return writeText(ctx, stdout, stderr, versionText())
+	}
+	if len(args) == 1 && args[0] == "agent-service" {
+		if err := background.Serve(ctx); err != nil {
+			finalDiagnostic(ctx, stderr, "mica-mesh: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if action := agentAction(args); action != "" {
+		if help || len(args) == 3 && (args[2] == "--help" || args[2] == "-h") {
+			return writeText(ctx, stdout, stderr, commandHelp("agent"))
+		}
+		text, err := manageAgent(ctx, action, args)
+		if err != nil {
+			finalDiagnostic(ctx, stderr, "mica-mesh: %v\n", err)
+			return 1
+		}
+		return writeText(ctx, stdout, stderr, text)
 	}
 	c, err := parse(args)
 	c.verbose = c.verbose || verbose
@@ -153,6 +175,54 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	return 0
 }
 
+func manageAgent(ctx context.Context, action string, args []string) (string, error) {
+	var settings background.Settings
+	if action == "background" {
+		c, err := parse(args)
+		if err != nil {
+			return "", err
+		}
+		if !c.local && !c.remoteAgent || c.assets.RuntimeBinary || c.assets.ModelPath {
+			return "", errors.New("use agent background --local or --remote with a managed model")
+		}
+		cfg, err := resolveWorkerConfig(ctx, c)
+		if err != nil {
+			return "", err
+		}
+		mode := app.Local
+		if c.remoteAgent {
+			mode = app.Remote
+			if _, _, err := remote.AgentIdentity(c.remoteDir); err != nil {
+				return "", err
+			}
+		}
+		settings = background.NewSettings(cfg, mode, c.login)
+	} else if len(args) != 2 {
+		return "", fmt.Errorf("agent %s takes no options", action)
+	}
+	s, err := background.Manage(ctx, action, settings)
+	if err != nil {
+		return "", err
+	}
+	if s == nil {
+		return "Background Agent stopped.\n", nil
+	}
+	line := fmt.Sprintf("Background Agent · %s\nModel  %s\nStart at login  %t\n", s.State(), s.Model, s.Login)
+	if s.Tokens > 0 {
+		line += fmt.Sprintf("Context  %d tokens\nRequests finished  %d\n", s.Tokens, s.Finished)
+	}
+	if s.Controller != "" {
+		line += fmt.Sprintf("Controller  %s · connected=%t\n", s.Controller, s.Connected)
+	}
+	if s.Reason != "" && s.Reason != app.OwnerPause {
+		line += s.Reason + "\n"
+	}
+	if s.Problem != "" {
+		line += s.Problem + "\n"
+	}
+	return line, nil
+}
+
 func connectPlain(ctx context.Context, c command, out io.Writer) error {
 	base := c.baseURL
 	if base == "" {
@@ -225,7 +295,8 @@ const usage = `mica-mesh — private inference mesh
 Usage:
   mica-mesh                 Open the guided role picker (also: mica-mesh ui)
   mica-mesh controller      Run the Controller
-  mica-mesh connect         Set up an app and test the HTTP API
+  mica-mesh connect         Configure apps and test models
+  mica-mesh open APP        Start Codex, LLM or Aider Ask
   mica-mesh agent           Run an Agent
   mica-mesh owner-key DIR   Issue the remote Controller owner key
   mica-mesh invite          Create a one-time Agent invitation
@@ -240,7 +311,8 @@ Usage:
   mica-mesh version         Show the version and protocol
 
 Run one role in each terminal. Use --plain for foreground services.
-Agent opens stopped. Choose a model and a connection. Review the settings.
+Agent opens stopped unless a background Agent is already set up.
+Choose a model and a connection. Review the settings.
 Press Enter for /setup and S for /start.
 
 Try it on one device:
@@ -265,7 +337,7 @@ var options = []option{
 	{"--plain", "Run without the guided screen", "controller agent connect"},
 	{"--base-url URL", "Controller app URL ending in /v1", "connect"},
 	{"--test MODEL_ID", "Test one stream with --plain", "connect"},
-	{"--app NAME", "Preview setup for llm, aider, chat or curl with --plain", "connect"},
+	{"--app NAME", "Preview setup for codex, llm, aider, chat or curl with --plain", "connect"},
 	{"--model ID", "Select a listed model for --app", "connect"},
 	{"--controller", "Run the Controller service", "start"},
 	{"--worker", "Run the Agent service", "start"},
@@ -287,7 +359,7 @@ var options = []option{
 	{"--yes", "Prepare files without asking (scripts)", "setup"},
 	{"--config PATH", "JSON config (~/.config/mica-mesh/config.json)", "controller agent start status run doctor"},
 	{"--verbose", "Show check details", "doctor"},
-	{"-h, --help", "Show this help", "controller agent connect start status run doctor setup version owner-key enrol invite revoke usage"},
+	{"-h, --help", "Show this help", "controller agent connect open start status run doctor setup version owner-key enrol invite revoke usage"},
 }
 
 var commandSummaries = map[string]string{
@@ -296,21 +368,36 @@ var commandSummaries = map[string]string{
 	"enrol":     "Usage: mica-mesh enrol INVITATION_FILE\n\nSave this Mac's remote Agent credential. The runtime stays stopped.\n",
 	"revoke":    "Usage: mica-mesh revoke DIR ENROLMENT_ID\n\nWithdraw an invitation or invalidate an Agent credential.\n",
 	"owner-key": "Usage: mica-mesh owner-key [--rotate] DIR\n\nPrint the new owner API key once. Store it privately.\n",
+	"open": `Usage: mica-mesh open APP
+
+On first use, choose a Controller and review the model. Press S to save.
+Press O to open. Later runs check the saved model and open the app.
+
+  codex   Read-only in your current folder
+  llm     Chat with a separate history
+  aider   Ask mode in a private folder with Git off
+
+For HTTPS, use the Controller owner key. LLM asks before saving a key
+in its own private keys.json. Press Ctrl-L to reuse it next time.
+`,
 	"connect": `Usage: mica-mesh connect [--base-url URL] [--plain [--test MODEL_ID]]
        mica-mesh connect [--base-url URL] --plain --app NAME --model ID
 
 Choose this device or the Agent’s saved Controller (R).
-You can also paste a base URL or the full Chat Completions URL.
-For HTTPS, paste the owner key or press Ctrl-K if a private key file is shown.
-Model availability updates every five seconds. Press R to refresh now.
-Press T to test the model or A to detect apps and preview setup.
-Save a separate profile for LLM or Aider Ask with S.
+Paste a base URL or the full Chat Completions or Responses URL.
+For HTTPS, paste the owner key or use Ctrl-K for a private key file.
+On macOS, K in Applications manages Keychain. Ctrl-R uses a saved key.
+Choose an app. Connect selects a single compatible model for review.
+Press S to save a separate profile for Codex, LLM or Aider Ask.
+Press O to open the app or use mica-mesh open APP later.
+Press M for models and API details, then T to test a selected model.
+Availability updates every five seconds. R checks again.
 On the Controller picker, press P to view or remove saved profiles.
 
 Plain mode defaults to http://127.0.0.1:8081/v1.
 For HTTPS with --plain or redirected output, set MICA_MESH_API_KEY.
 Print the model list as JSON or send one short streaming test with --test.
-Use --app llm, aider, chat or curl with --model to preview steps as JSON.
+Use --app codex, llm, aider, chat or curl with --model to preview steps as JSON.
 `,
 	"controller": `Usage: mica-mesh controller [--local] [--plain] [options]
 
@@ -322,12 +409,18 @@ A Agents · U Usage · L Logs. Use mica-mesh connect to test the API.
 	"agent": `Usage: mica-mesh agent [--local | --remote] [--plain] [options]
 
 Run an Agent. Guided setup starts with the Agent stopped.
+If a background Agent exists, this opens its controls.
 Choose a model, choose where the Controller runs, then review your choices.
 Use the arrow keys and Enter. Press Esc to go back.
 Use --local or --remote to open the workspace directly.
 For a remote Controller, use /enrol once with the owner's invitation file.
 At review, press D for file details if setup needs your approval.
-Y prepares the model. S starts serving.
+Y prepares the model. S starts serving in this terminal.
+B reviews background serving on macOS with a local or remote Controller.
+Use mica-mesh agent to manage a background Agent.
+  mica-mesh agent background (--local | --remote) [--login] [--model ID]
+  mica-mesh agent status | pause | resume | stop
+Stop also turns off start at login. Prepared files stay on this Mac.
 With a remote Controller, press A for API details.
 In the workspace, M changes the model. /setup prepares it. /stop keeps it.
 Use /status to see the model ID and recent request activity.
@@ -372,6 +465,7 @@ var examples = map[string]string{
 	"enrol":      "mica-mesh enrol invitation",
 	"revoke":     "mica-mesh revoke /var/lib/mica-mesh ENROLMENT_ID",
 	"owner-key":  "mica-mesh owner-key /var/lib/mica-mesh",
+	"open":       "mica-mesh open codex\nmica-mesh open llm\nmica-mesh open aider",
 	"connect":    "mica-mesh connect\nmica-mesh connect --base-url https://mesh.example.org/v1\nmica-mesh connect --plain",
 	"controller": "mica-mesh controller --local\nmica-mesh controller --http-listen 127.0.0.1:9000",
 	"agent":      "mica-mesh agent --local\nmica-mesh agent --controller-address 192.168.1.20:50051",

@@ -14,6 +14,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
+	"github.com/AbhinavSingh95/mica-mesh/internal/background"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
@@ -53,6 +54,7 @@ func (o Options) initialState(now time.Time) sessionSnapshot {
 		return state
 	case config.RoleWorker:
 		state.manualModel = o.Assets.ModelPath
+		state.manualRuntime = o.Assets.RuntimeBinary
 	case config.RoleController:
 		state.phase = checking
 	}
@@ -133,6 +135,7 @@ func capacityFresh(at, now time.Time) bool {
 // The coordinator owns role transitions. Operation channels hold one terminal
 // result; replaceable progress lives in observations. No effect runs in tea.Cmd.
 type operationResult struct {
+	background   *background.Status
 	kind         flow
 	enrolment    enrolment
 	profile      setup.HardwareProfile
@@ -148,11 +151,12 @@ type operationResult struct {
 	err          error
 }
 type pollResult struct {
-	counts  controller.RequestCounts
-	started time.Time
-	status  *meshv1.GetClusterStatusResponse
-	agent   app.AgentStatus
-	err     error
+	previous, background *background.Status
+	counts               controller.RequestCounts
+	started              time.Time
+	status               *meshv1.GetClusterStatusResponse
+	agent                app.AgentStatus
+	err                  error
 }
 type observations struct {
 	mu         sync.Mutex
@@ -207,6 +211,9 @@ func (s *session) run(ctx context.Context, ticks <-chan time.Time) (result error
 		case <-s.controls.exit:
 			return nil
 		case <-s.controls.interrupt:
+			if s.state.background != nil || s.operationAction == controlBackground && s.operation != nil {
+				return nil
+			}
 			if s.state.role == config.RoleWorker && (s.operation != nil || s.state.phase == awaitingConsent || s.state.phase == choosingNetwork) {
 				if err := s.cancelAgent(ctx); err != nil {
 					return err
@@ -282,19 +289,10 @@ func (s *session) beginRole(parent context.Context, role config.Role) {
 	s.observations.progress = setup.Progress{}
 	s.observations.mu.Unlock()
 	if role == config.RoleWorker {
+		s.operationAction = chooseRole
 		s.operation = make(chan operationResult, 1)
 		out, ctx, o, e := s.operation, s.roleCtx, s.options, s.effects
-		go func() {
-			p, path, err := e.loadProfile(ctx, o)
-			r := operationResult{kind: idle, profile: p, profilePath: path, err: err}
-			if !o.Assets.ModelPath {
-				r.modelFiles = o.Layout.ModelFiles(ctx)
-			}
-			if o.Network == app.Remote {
-				r.enrolment = checkEnrolment(o.RemoteDir)
-			}
-			out <- r
-		}()
+		go func() { out <- e.loadWorkspace(ctx, o) }()
 		s.publish()
 		return
 	}
@@ -402,6 +400,10 @@ func invitationPath(input string) string {
 }
 
 func (s *session) completeOperation(r operationResult) {
+	if r.kind == managingBackground {
+		s.applyBackground(r.background, r.err)
+		return
+	}
 	if r.kind == profiling || r.kind == checking || r.kind == probing || r.kind == preparing {
 		s.state.pressure, s.state.pressureAt = r.pressure, s.effects.now()
 	}
@@ -436,6 +438,16 @@ func (s *session) completeOperation(r operationResult) {
 		return
 	}
 	if r.kind == idle {
+		if r.background != nil {
+			s.options = r.options
+			s.state = s.options.initialState(s.effects.now())
+			s.state.background = r.background
+			s.state.modelFiles = r.modelFiles
+			s.state.modelPrepared = r.background.Tokens > 0
+			if s.options.GuidedSetup && s.options.Network != app.LAN {
+				s.state.step = reviewStep
+			}
+		}
 		s.state.phase = idle
 		s.state.enrolment = r.enrolment
 		s.state.profilePath = r.profilePath
@@ -752,6 +764,13 @@ func (s *session) fail(err error) {
 	s.publish()
 }
 func (s *session) handle(ctx context.Context, a action) error {
+	if a.kind == controlBackground {
+		s.controlBackground(a)
+		return nil
+	}
+	if s.state.background != nil && a.kind != returnToPicker {
+		return nil
+	}
 	if s.state.choosingSetup() {
 		switch a.kind {
 		case profileMachine:
@@ -1089,8 +1108,10 @@ func (s *session) stopRole() error {
 	if s.cancelRole == nil && s.operation == nil {
 		return nil
 	}
-	s.state.phase = stopping
-	s.publish()
+	if s.state.background == nil && (s.process != nil || s.operation != nil) {
+		s.state.phase = stopping
+		s.publish()
+	}
 	if s.cancelRole != nil {
 		s.cancelRole()
 	}
@@ -1136,12 +1157,23 @@ func (s *session) stopRole() error {
 }
 func (s *session) startPoll() {
 	now := s.effects.now()
-	if s.state.phase != running || s.poll != nil || !s.lastPoll.IsZero() && now.Sub(s.lastPoll) < time.Second {
+	if s.state.phase != running && (s.state.background == nil || s.operation != nil) {
+		return
+	}
+	if s.poll != nil || !s.lastPoll.IsZero() && now.Sub(s.lastPoll) < time.Second {
 		return
 	}
 	s.lastPoll = now
 	s.poll = make(chan pollResult, 1)
 	out := s.poll
+	if bg := s.state.background; bg != nil {
+		ctx, read := s.roleCtx, s.effects.background
+		go func() {
+			status, err := read(ctx, "status", background.Settings{})
+			out <- pollResult{previous: bg, background: status, err: err}
+		}()
+		return
+	}
 	p := s.process
 	c := s.client
 	ctx := s.roleCtx
@@ -1161,6 +1193,13 @@ func (s *session) startPoll() {
 	}()
 }
 func (s *session) applyPoll(p pollResult) {
+	if p.previous != nil {
+		// An explicit pause, resume or stop supersedes an earlier status poll.
+		if s.operation == nil && p.previous == s.state.background {
+			s.applyBackground(p.background, p.err)
+		}
+		return
+	}
 	s.state.agent = p.agent
 	s.state.counts = p.counts
 	if p.agent.Report != nil {

@@ -47,7 +47,7 @@ type Service struct {
 	activeCancel  context.CancelFunc
 	activeDone    chan struct{}
 	runtimeActive bool          // Includes activity whose idle/reap confirmation is still missing.
-	idle          chan struct{} // Holds one signal when activity ends; membership reports it at once.
+	idle          chan struct{} // Coalesces readiness, policy and activity changes for membership.
 }
 
 // New creates a starting worker. Configuration has already been structurally validated.
@@ -277,8 +277,9 @@ func (s *Service) refreshHealth(ctx context.Context) (mesh.Health, error) {
 	} else {
 		switch health.State {
 		case mesh.StateReady:
-			if s.lifecycle == lifecycleRunning {
+			if s.lifecycle == lifecycleRunning && s.report.RuntimeState != meshv1.RuntimeState_RUNTIME_STATE_READY {
 				s.report.RuntimeState = meshv1.RuntimeState_RUNTIME_STATE_READY
+				s.wakeMembership()
 			}
 		case mesh.StateStarting:
 			s.report.RuntimeState = meshv1.RuntimeState_RUNTIME_STATE_STARTING
@@ -291,6 +292,14 @@ func (s *Service) refreshHealth(ctx context.Context) (mesh.Health, error) {
 	return health, err
 }
 
+// Coalesce capacity changes while membership sends the latest report.
+func (s *Service) wakeMembership() {
+	select {
+	case s.idle <- struct{}{}:
+	default:
+	}
+}
+
 // Handler ownership and runtime activity independently retain the local slot.
 // Call with mu held; discard the request identity only when both are idle.
 // The end of activity signals membership, so the Controller can admit the next
@@ -298,10 +307,7 @@ func (s *Service) refreshHealth(ctx context.Context) (mesh.Health, error) {
 func (s *Service) updateActivityLocked() {
 	active := s.activeDone != nil || s.runtimeActive
 	if s.report.Active && !active {
-		select {
-		case s.idle <- struct{}{}:
-		default:
-		}
+		s.wakeMembership()
 	}
 	s.report.Active = active
 	if !active {

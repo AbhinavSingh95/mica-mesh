@@ -1,0 +1,27 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "keychain",
+    srcs = [
+        "keychain_darwin.go",
+        "keychain_darwin.m",
+        "keychain_other.go",
+    ],
+    cgo = True,
+    clinkopts = select({
+        "@rules_go//go/platform:darwin": [
+            "-framework Foundation",
+            "-framework LocalAuthentication",
+            "-framework Security",
+        ],
+        "//conditions:default": [],
+    }),
+    importpath = "github.com/AbhinavSingh95/mica-mesh/internal/keychain",
+    visibility = ["//internal/terminal:__pkg__"],
+)
+
+filegroup(
+    name = "format_srcs",
+    srcs = glob(["*.go"]) + ["BUILD.bazel"],
+    visibility = ["//:__pkg__"],
+)

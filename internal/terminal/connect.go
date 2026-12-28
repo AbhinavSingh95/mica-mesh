@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
+	"github.com/AbhinavSingh95/mica-mesh/internal/keychain"
 	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 )
@@ -27,74 +27,17 @@ const (
 	chooseModel
 	appSettings
 	chooseApp
+	chooseAppModel
 	appGuide
 	chatFields
 	previewApp
+	previewFiles
 	savedApp
 	disconnectApp
+	confirmLLMKey
+	manageKey
+	forgetKey
 )
-
-type appChoice struct {
-	id, title, detail, status string
-	managed                   bool
-}
-
-// Look up commands only when Apps opens. Never run a discovered program or
-// inspect its configuration. A guide can also be used on another device.
-func (m *connectScreen) openApps() {
-	found := func(command string) bool {
-		path, err := exec.LookPath(command)
-		return err == nil && filepath.IsAbs(path)
-	}
-	m.stopPoll()
-	m.step, m.app, m.scroll, m.notice = chooseApp, 0, 0, ""
-	m.apps, m.unsupported = nil, nil
-	var missing []appChoice
-	for _, app := range []appChoice{
-		{"llm", "LLM", "Save a separate text chat profile.", "Detected", true},
-		{"aider", "Aider Ask", "Save an Ask profile for code questions.", "Detected", true},
-		{"chat", "Chat apps", "Copy OpenAI-compatible settings.", "Manual setup", false},
-		{"curl", "curl", "Try a request in another terminal.", "Detected", false},
-	} {
-		if m.models == nil {
-			if !app.managed {
-				continue
-			}
-		} else if app.id != "chat" && !found(app.id) {
-			app.status, app.detail, app.managed = "Guide only", "View manual setup instructions.", false
-			missing = append(missing, app)
-			continue
-		}
-		if app.managed {
-			p, err := (setup.Layout{}).AppProfile(app.id)
-			switch {
-			case err == nil:
-				app.status, app.detail = "Saved", "View launch steps or disconnect."
-				if m.differentProfile(p) {
-					app.status, app.detail = "Other profile", "Review the saved model and Controller."
-				}
-			case m.models == nil:
-				if !errors.Is(err, os.ErrNotExist) {
-					m.notice = "Check the file in Mica Mesh/Apps/" + app.id + "."
-				}
-				continue
-			case !errors.Is(err, os.ErrNotExist):
-				app.status, app.detail = "Check file", "Open the manual guide or check the profile."
-			}
-		}
-		m.apps = append(m.apps, app)
-	}
-	if m.models == nil {
-		return
-	}
-	m.apps = append(m.apps, missing...)
-	if found("codex") {
-		m.unsupported = append(m.unsupported, "Codex        Needs Responses API")
-	}
-	if found("claude") {
-		m.unsupported = append(m.unsupported, "Claude Code  Needs Claude API")
-	}
-}
 
 type connectJob struct {
 	client *connect.Client
@@ -123,7 +66,6 @@ type connectScreen struct {
 	lastOpened         string
 	selection, scroll  int
 	apps               []appChoice
-	unsupported        []string
 	app                int
 	profile            connect.Profile
 	page               int
@@ -132,22 +74,58 @@ type connectScreen struct {
 	result             connect.Result
 	jobs               chan connectJob
 	pending, poll      chan struct{}
+	setupApp           string // First run of open, before a profile exists.
+	opening            bool   // A saved profile exits after its check.
+	launch             *Launch
+	launchErr          error
 }
 
-// Connect is a short-lived app client. It owns no mesh role or saved credential.
-func Connect(ctx context.Context, base string, c *Console) error {
-	// A foreground request can supersede one queued refresh.
-	m := &connectScreen{display: display{width: 80, height: 24}, jobs: make(chan connectJob, 2)}
-	m.setTheme(true)
+// Launch requests a handoff to a saved app. Never log Key or pass it in arguments.
+type Launch struct {
+	Profile connect.Profile
+	Key     string
+}
+
+// Connect returns a launch only for an explicit Open action.
+func Connect(ctx context.Context, base string, c *Console) (*Launch, error) {
+	m := &connectScreen{}
 	if base != "" {
 		u, err := connect.BaseURL(base)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		m.base, m.step = u, enterBase
 		if strings.HasPrefix(u, "https://") {
 			m.step = enterKey
 		}
+	}
+	return m.run(ctx, c)
+}
+
+// OpenApp uses the same masked prompt and live model check as Connect.
+func OpenApp(ctx context.Context, app string, c *Console) (*Launch, error) {
+	if !installed(app) {
+		return nil, fmt.Errorf("Install %s and check your PATH.", app)
+	}
+	p, err := (setup.Layout{}).AppProfile(app)
+	if errors.Is(err, os.ErrNotExist) {
+		m := &connectScreen{setupApp: app}
+		return m.run(ctx, c)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("Cannot verify the profile. Check Mica Mesh/Apps/%s in mica-mesh connect.", app)
+	}
+	m := &connectScreen{profile: p, opening: true}
+	return m.run(ctx, c)
+}
+
+func (m *connectScreen) run(ctx context.Context, c *Console) (*Launch, error) {
+	// A foreground request can supersede one queued refresh.
+	m.display = display{width: 80, height: 24}
+	m.jobs = make(chan connectJob, 2)
+	m.setTheme(true)
+	if m.opening {
+		m.openSaved()
 	}
 	if dir, err := (setup.Layout{}).ManagedDataRoot(); err == nil {
 		// A missing or older Agent credential leaves manual URL entry available.
@@ -155,7 +133,7 @@ func Connect(ctx context.Context, base string, c *Console) error {
 			m.savedBase, m.keyFile = u, ownerKeyPath(dir, u)
 		}
 	}
-	return c.run(ctx, m, func(ctx context.Context, p *tea.Program) error {
+	err := c.run(ctx, m, func(ctx context.Context, p *tea.Program) error {
 		refresh := time.NewTicker(modelRefreshInterval)
 		defer refresh.Stop()
 		for {
@@ -172,6 +150,10 @@ func Connect(ctx context.Context, base string, c *Console) error {
 			}
 		}
 	})
+	if err != nil {
+		return nil, err
+	}
+	return m.launch, m.launchErr
 }
 
 // Only offer an existing private file for the enrolled Controller. Inspect
@@ -247,8 +229,12 @@ func (m *connectScreen) start(model string) {
 	m.pending = m.request(model)
 }
 
+func (m *connectScreen) canRefresh() bool {
+	return m.step == chooseModel || m.step == appSettings || m.step == chooseAppModel || (m.step == chooseApp || m.step == savedApp) && m.models != nil
+}
+
 func (m *connectScreen) refresh() {
-	if m.pending == nil && m.poll == nil && (m.step == chooseModel || m.step == appSettings) {
+	if m.pending == nil && m.poll == nil && m.canRefresh() {
 		m.poll = m.request("")
 	}
 }
@@ -271,6 +257,27 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if v.stop != nil && v.stop != m.pending && v.stop != m.poll {
 			break
 		}
+		keyRejected := errors.Is(v.err, connect.ErrAccessDenied) && strings.HasPrefix(m.base, "https://")
+		if !keyRejected && (m.opening || m.step == savedApp && m.pending != nil) {
+			m.pending = nil
+			if v.err == nil {
+				if !m.opening {
+					m.showModels(v.models)
+				}
+				_, v.err = m.profile.ReadyCapacity(v.models)
+			}
+			if v.err == nil {
+				return m, m.handoff()
+			}
+			if m.opening {
+				m.launchErr = v.err
+				return m, tea.Quit
+			}
+			if v.models == nil {
+				m.notice = v.err.Error()
+			}
+			return m, nil
+		}
 		refresh := m.poll != nil
 		m.pending, m.poll = nil, nil
 		if v.err == nil {
@@ -292,7 +299,7 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = "Canceled."
 		case errors.Is(v.err, context.DeadlineExceeded):
 			m.notice = "Timed out. Check the Controller."
-		case errors.Is(v.err, connect.ErrAccessDenied) && strings.HasPrefix(m.base, "https://"):
+		case keyRejected:
 			m.key, m.models, m.step = "", nil, enterKey
 			m.notice = "Key rejected. Enter a new key."
 		default:
@@ -334,10 +341,13 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
-		if (m.step == chooseModel || m.step == appSettings) && strings.EqualFold(key, "r") {
+		if m.canRefresh() && strings.EqualFold(key, "r") {
 			m.scroll, m.notice = 0, ""
 			if m.models == nil {
 				m.notice = "Refreshing…"
+			}
+			if m.step == chooseApp {
+				m.recheckApps()
 			}
 			m.refresh()
 			break
@@ -366,7 +376,21 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.start("")
 			}
 		case enterKey:
-			if key == "ctrl+k" && m.canUseFile() {
+			if key == "ctrl+r" && m.canRecall() {
+				value, err := keychain.Read(m.base)
+				if err != nil {
+					m.notice = err.Error()
+					break
+				}
+				m.key = value
+			} else if key == "ctrl+l" && m.opening && m.profile.App == "llm" && m.key == "" {
+				value, err := (setup.Layout{}).LLMKey(m.profile)
+				if err != nil || value == "" {
+					m.notice = "No usable LLM key. Paste the owner key."
+					break
+				}
+				m.key = value
+			} else if key == "ctrl+k" && m.canUseFile() {
 				value, err := remote.ReadOwnerKeyFile(m.keyFile)
 				if err != nil {
 					m.notice = err.Error()
@@ -382,17 +406,21 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 			m.start("")
-		case chooseModel:
+		case chooseModel, chooseAppModel:
 			if len(m.models) == 0 {
 				break
 			}
 			switch key {
 			case "up":
-				m.selection = max(0, m.selection-1)
+				m.selectModel(max(0, m.selection-1))
 			case "down":
-				m.selection = min(len(m.models)-1, m.selection+1)
+				m.selectModel(min(len(m.models)-1, m.selection+1))
 			case "enter":
-				m.openModel()
+				if m.step == chooseAppModel {
+					m.reviewApp()
+				} else {
+					m.openModel()
+				}
 			}
 		case appSettings:
 			switch key {
@@ -409,26 +437,32 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
+		case manageKey, forgetKey:
+			m.keychainAction(key)
 		case chooseApp:
-			if len(m.apps) == 0 {
-				break
-			}
 			switch key {
-			case "up":
-				m.app = max(0, m.app-1)
-			case "down":
-				m.app = min(len(m.apps)-1, m.app+1)
-			case "enter":
-				app := m.apps[m.app]
-				if app.managed {
-					m.previewProfile(app.id)
+			case "k", "K":
+				if m.canManageKey() {
+					m.stopPoll()
+					m.step, m.notice, m.scroll = manageKey, "", 0
+				}
+			case "up", "down":
+				m.notice = ""
+				if key == "up" {
+					m.app = max(0, m.app-1)
 				} else {
-					m.openGuide(app.id)
+					m.app = max(0, min(len(m.apps)-1, m.app+1))
+				}
+			case "enter":
+				m.selectApp()
+			case "m", "M":
+				if m.models != nil {
+					m.browseModels()
 				}
 			}
-		case previewApp, savedApp, disconnectApp:
-			m.profileKey(key)
-		case appGuide, chatFields:
+		case previewApp, savedApp, disconnectApp, confirmLLMKey:
+			return m, m.profileKey(key)
+		case appGuide, previewFiles, chatFields:
 			switch key {
 			case "up", "down":
 				if m.step == chatFields {
@@ -444,18 +478,49 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.SetClipboard(m.guide[m.page].Copy)
 			case "enter":
 				m.scroll, m.notice = 0, ""
-				if m.step == appGuide && m.page+1 < len(m.guide) {
+				if m.step != chatFields && m.page+1 < len(m.guide) {
 					m.page++
+				} else if m.step == previewFiles {
+					m.step, m.guide = previewApp, nil
 				} else {
-					m.step, m.guide = appSettings, nil
-					if m.models == nil {
-						m.step = chooseApp
-					}
+					m.step, m.guide = chooseApp, nil
 				}
 			}
 		}
 	}
 	return m, nil
+}
+
+func (m *connectScreen) canRecall() bool {
+	return keychain.Supported && m.key == "" && strings.HasPrefix(m.base, "https://")
+}
+
+func (m *connectScreen) canManageKey() bool {
+	return keychain.Supported && m.key != "" && m.models != nil && strings.HasPrefix(m.base, "https://")
+}
+
+func (m *connectScreen) keychainAction(key string) {
+	if !m.canManageKey() {
+		return
+	}
+	var err error
+	switch {
+	case m.step == manageKey && strings.EqualFold(key, "s"):
+		err = keychain.Save(m.base, m.key)
+		m.notice = "Key saved. Use Ctrl-R next time."
+	case m.step == manageKey && strings.EqualFold(key, "f"):
+		m.step, m.notice, m.scroll = forgetKey, "", 0
+		return
+	case m.step == forgetKey && strings.EqualFold(key, "y"):
+		err = keychain.Forget(m.base)
+		m.notice = "Key removed. This session stays connected."
+	default:
+		return
+	}
+	m.step, m.scroll = manageKey, 0
+	if err != nil {
+		m.notice = err.Error()
+	}
 }
 
 func (m *connectScreen) canUseFile() bool {
@@ -498,22 +563,44 @@ func (m *connectScreen) endpointKey(key string) {
 	}
 }
 
+func (m *connectScreen) selectModel(index int) {
+	if index != m.selection {
+		m.selection = index
+		m.result = connect.Result{}
+	}
+}
+
 func (m *connectScreen) openModel() {
 	m.lastOpened = m.models[m.selection].ID
 	m.step, m.notice = appSettings, ""
 }
 
 func (m *connectScreen) showModels(models []connect.Model) {
-	// Keep the last open ID across empty lists. A returning model can
-	// restore its settings, but a replacement needs an explicit choice.
+	if m.models == nil {
+		m.models, m.selection = models, 0
+		m.openApps()
+		if m.setupApp != "" {
+			for i, app := range m.apps {
+				if app.id == m.setupApp {
+					m.app = i
+					if len(models) > 0 {
+						m.selectApp()
+					}
+					break
+				}
+			}
+			m.setupApp = ""
+		}
+		return
+	}
 	var selected connect.Model
 	if len(m.models) > 0 {
 		selected = m.models[m.selection]
 	}
 	m.models, m.selection = models, 0
 	if selected.ID == "" {
-		m.notice, m.step = "", chooseModel
-		if len(models) == 1 && (m.lastOpened == "" || models[0].ID == m.lastOpened) {
+		m.notice = ""
+		if m.step == chooseModel && len(models) == 1 && m.lastOpened == models[0].ID {
 			m.openModel()
 		}
 		return
@@ -522,18 +609,39 @@ func (m *connectScreen) showModels(models []connect.Model) {
 		if model.ID == selected.ID {
 			m.selection = i
 			if model.Context != selected.Context {
-				m.result, m.scroll, m.notice = connect.Result{}, 0, ""
+				m.result, m.scroll = connect.Result{}, 0
 			}
 			return
 		}
 	}
-	m.step, m.result, m.scroll, m.notice = chooseModel, connect.Result{}, 0, ""
+	m.result, m.scroll = connect.Result{}, 0
+	if m.step == appSettings {
+		m.step = chooseModel
+	}
+	if m.step == chooseAppModel {
+		m.step, m.notice = chooseApp, "Model went offline. Choose again."
+	}
 }
 
 func (m *connectScreen) escape(exit bool) tea.Cmd {
 	m.stopPoll()
+	if m.opening {
+		if m.pending != nil {
+			notifyModel(m.pending)
+		}
+		m.key, m.pending, m.launch = "", nil, nil
+		if !exit && len(m.apps) > 0 {
+			m.step, m.opening, m.notice, m.scroll = savedApp, false, "", 0
+			return nil
+		}
+		return tea.Quit
+	}
 	if m.pending != nil {
 		notifyModel(m.pending)
+		if m.step == savedApp {
+			// A completed check may already be queued. Esc revokes launch.
+			m.pending, m.notice = nil, "Open canceled."
+		}
 		return nil
 	}
 	m.notice, m.scroll = "", 0
@@ -542,31 +650,46 @@ func (m *connectScreen) escape(exit bool) tea.Cmd {
 		return tea.Quit
 	}
 	switch m.step {
-	case appGuide, chatFields:
-		if m.step == appGuide && m.page > 0 {
+	case appGuide, previewFiles, chatFields:
+		if m.step != chatFields && m.page > 0 {
 			m.page--
+		} else if m.step == previewFiles {
+			m.step, m.guide = previewApp, nil
 		} else {
 			m.step, m.guide = chooseApp, nil
 		}
-	case disconnectApp:
-		m.step = savedApp
-	case previewApp, savedApp:
+	case manageKey:
 		m.step = chooseApp
-	case chooseApp:
-		m.step = appSettings
-		if m.models == nil {
-			m.step = chooseEndpoint
+	case forgetKey:
+		m.step = manageKey
+	case disconnectApp, confirmLLMKey:
+		m.step = savedApp
+	case previewApp, chooseAppModel:
+		if saved := m.apps[m.app].saved; saved.App != "" {
+			m.step, m.profile = savedApp, saved
+		} else {
+			m.step = chooseApp
 		}
+	case savedApp:
+		m.step = chooseApp
 	case appSettings:
 		m.result = connect.Result{}
 		if len(m.models) > 1 {
 			m.step = chooseModel
+		} else {
+			m.step = chooseApp
+		}
+	case chooseModel:
+		if m.models != nil {
+			m.step = chooseApp
 			break
 		}
 		fallthrough
 	default:
 		m.key, m.models, m.selection, m.step = "", nil, 0, chooseEndpoint
 		m.lastOpened = ""
+		m.result = connect.Result{}
+		m.apps = nil
 	}
 	return nil
 }
@@ -603,14 +726,21 @@ func (m *connectScreen) fields() []apiField {
 
 func (m *connectScreen) View() tea.View {
 	w := m.contentWidth()
-	title := m.styles.accent.Bold(true).Render("Mica Mesh") + "  " + m.styles.selected.Bold(true).Padding(0, 1).Render("Connect")
+	label := "Connect"
+	if m.opening {
+		label = "Open " + m.profile.Title()
+	}
+	title := m.styles.accent.Bold(true).Render("Mica Mesh") + "  " + m.styles.selected.Bold(true).Padding(0, 1).Render(label)
 	title += "\n" + m.styles.muted.Render(strings.Repeat("─", w)) + "\n"
-	frame := func(body string) tea.View { return m.render(title+body, "Mica Mesh · Connect", nil) }
+	frame := func(body string) tea.View { return m.render(title+body, "Mica Mesh · "+label, nil) }
 	if m.width < 40 || m.height < 12 {
 		return frame("Resize to at least 40 × 12.")
 	}
 	if m.pending != nil {
 		action := "Looking for models…"
+		if m.opening || m.step == savedApp {
+			action = "Checking model availability…"
+		}
 		detail := m.base
 		if m.step == appSettings {
 			action = "Testing stream…"
@@ -684,7 +814,7 @@ func (m *connectScreen) settingsView() string {
 	} else if m.result.Total == 0 {
 		body += "\nT sends one short test prompt."
 	}
-	body += "\n\n" + m.styles.strong.Render("OpenAI-compatible") + " · Text only"
+	body += "\n\n" + m.styles.strong.Render("OpenAI-compatible") + " · Chat Completions"
 	for _, field := range m.fields() {
 		label := "[" + field.key + "] " + field.label
 		if m.roomy() && len(field.value)+23 <= m.contentWidth() {
@@ -726,7 +856,7 @@ func (m *connectScreen) chatFieldsView() string {
 
 func (m *connectScreen) scrollable() bool {
 	switch m.step {
-	case appSettings, appGuide, chatFields, previewApp, savedApp, disconnectApp:
+	case enterKey, manageKey, forgetKey, appSettings, appGuide, previewFiles, chatFields, previewApp, savedApp, disconnectApp, confirmLLMKey:
 		return true
 	}
 	return false
@@ -737,7 +867,11 @@ func (m *connectScreen) content() (string, int) {
 	var body, footer string
 	switch m.step {
 	case chooseEndpoint:
-		body = m.heading("Choose a Controller", "Find models")
+		if m.setupApp != "" {
+			body = m.heading("Set up "+connect.Profile{App: m.setupApp}.Title(), "Controller")
+		} else {
+			body = m.heading("Choose a Controller", "Find models")
+		}
 		body += m.choice("This device", connect.LocalURL, "", m.endpoint == 0)
 		if m.savedBase != "" {
 			body += m.choice("Remote Controller  [R]", m.savedBase, "", m.endpoint == 1)
@@ -749,8 +883,16 @@ func (m *connectScreen) content() (string, int) {
 		if len(value) > w-4 {
 			value = "…" + value[len(value)-w+5:]
 		}
-		body = m.heading("Controller URL", "App connection") + "\n\n› " + value + "▏\n\nUse the base URL or full chat endpoint."
+		body = m.heading("Controller URL", "App connection") + "\n\n› " + value + "▏\n\nUse the base URL or full endpoint."
 		footer = "Enter Continue · Ctrl-U Clear · Esc Back"
+	case manageKey:
+		body = m.heading("Keychain", "This Mac") + "\n" + m.base
+		body += "\n\nSave this Controller’s owner key.\nPress Ctrl-R at the key prompt to use it."
+		footer = "S Save · F Forget · Esc Back"
+	case forgetKey:
+		body = m.heading("Forget saved key?", "Keychain") + "\n" + m.base
+		body += "\n\nThis keeps app keys and the current session."
+		footer = "Y Forget · Esc Cancel"
 	case enterKey:
 		body = m.heading("Owner API key", "Session only") + "\n" + m.styles.muted.Render(m.base)
 		if m.roomy() {
@@ -758,10 +900,19 @@ func (m *connectScreen) content() (string, int) {
 		}
 		body += "\n› " + strings.Repeat("•", min(len(m.key), w-4)) + "▏"
 		footer = "Enter Connect · Ctrl-U Clear · Esc Back"
+		if m.opening {
+			footer = "Enter Open · Ctrl-U Clear · Esc Cancel"
+		}
+		if m.canRecall() {
+			body += "\n" + m.shortcut("Ctrl-R", "Use Keychain")
+		}
+		if m.opening && m.profile.App == "llm" && m.key == "" {
+			body += "\n" + m.shortcut("Ctrl-L", "Use LLM key")
+		}
 		if m.canUseFile() {
 			body += "\n" + m.shortcut("Ctrl-K", "Use saved key") + m.styles.muted.Render("  owner.key")
 		}
-	case chooseModel:
+	case chooseModel, chooseAppModel:
 		footer = "R Refresh · Esc Back"
 		if m.models == nil {
 			break
@@ -776,8 +927,12 @@ func (m *connectScreen) content() (string, int) {
 			}
 			break
 		}
-		footer = "↑/↓ Select · Enter Settings · " + footer
-		body += m.styles.accent.Bold(true).Render("Choose a model") + fmt.Sprintf(" · %d/%d\n", m.selection+1, len(m.models))
+		title, action := "Choose a model", "Settings"
+		if m.step == chooseAppModel {
+			title, action = m.apps[m.app].title+" · Model", "Continue"
+		}
+		footer = "↑/↓ Select · Enter " + action + " · " + footer
+		body += m.styles.accent.Bold(true).Render(title) + fmt.Sprintf(" · %d/%d\n", m.selection+1, len(m.models))
 		rows := max(1, (m.height-7-lipgloss.Height(m.controlsView(footer)))/2)
 		first := max(0, m.selection-rows+1)
 		for i := first; i < min(len(m.models), first+rows); i++ {
@@ -808,37 +963,13 @@ func (m *connectScreen) content() (string, int) {
 			footer = "T Test model · A Apps · R Refresh · " + back
 		}
 	case chooseApp:
-		body = m.heading("Choose an app", "Setup and guides")
-		if m.models == nil {
-			body = m.heading("Saved apps", "This device")
-			if len(m.apps) == 0 {
-				body += "\nNo saved apps available.\nChoose a model, then open Apps."
-				footer = "Esc Back"
-				break
-			}
-		}
-		for i, app := range m.apps {
-			label := app.title
-			if m.roomy() {
-				label += "  ·  " + app.status
-			}
-			body += m.choice(label, app.detail, app.status, m.app == i)
-		}
-		if len(m.unsupported) > 0 {
-			if m.roomy() {
-				body += "\n\n" + m.styles.muted.Render("Also detected · No direct connection")
-			}
-			for _, item := range m.unsupported {
-				body += "\n" + m.styles.muted.Render("  "+item)
-			}
-		}
-		footer = "↑/↓ Select · Enter Open · Esc Back"
-	case previewApp, savedApp, disconnectApp:
+		body, footer = m.appsView()
+	case previewApp, savedApp, disconnectApp, confirmLLMKey:
 		body, footer = m.profileContent()
 	case chatFields:
 		body = m.chatFieldsView()
 		footer = "↑/↓ Field · C Copy · Enter Done · Esc Back"
-	case appGuide:
+	case appGuide, previewFiles:
 		step := m.guide[m.page]
 		if len(m.guide) == 1 {
 			body = m.heading(step.Title, m.apps[m.app].title)

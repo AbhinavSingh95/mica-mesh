@@ -2,8 +2,10 @@ package terminal
 
 import (
 	"errors"
-	"os"
+	"fmt"
+	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 )
@@ -11,10 +13,14 @@ import (
 func (m *connectScreen) openGuide(id string) {
 	guide, err := connect.Guide(id, m.base, m.models[m.selection])
 	if err != nil {
-		m.step, m.notice = appSettings, err.Error()
+		m.step, m.notice = chooseApp, err.Error()
 		return
 	}
 	m.step, m.guide, m.page, m.scroll, m.notice = appGuide, guide, 0, 0, ""
+	if id == "codex" {
+		// The last step launches the saved profile. Preview only the files.
+		m.step, m.guide = previewFiles, guide[:len(guide)-1]
+	}
 	if id == "chat" {
 		m.step = chatFields
 	}
@@ -22,33 +28,68 @@ func (m *connectScreen) openGuide(id string) {
 
 func (m *connectScreen) previewProfile(app string) {
 	m.scroll, m.notice = 0, ""
-	p, err := (setup.Layout{}).AppProfile(app)
-	if err == nil {
-		m.profile, m.step = p, savedApp
-		return
+	p := connect.Profile{App: app, Base: m.base, Model: m.models[m.selection].ID}
+	if app == "codex" {
+		p.Context = m.models[m.selection].Context
 	}
-	if len(m.models) == 0 {
-		m.notice = "Profile unavailable. Reopen Saved apps."
-		return
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		m.openGuide(app)
-		m.notice = "Check Mica Mesh/Apps/" + app + ". Showing the manual guide."
-		return
-	}
-	p = connect.Profile{App: app, Base: m.base, Model: m.models[m.selection].ID}
 	if _, err := p.Content(); err != nil {
 		m.notice = err.Error()
 		return
 	}
 	m.profile, m.step = p, previewApp
+	if p == m.apps[m.app].saved {
+		m.step, m.notice = savedApp, "Already configured."
+	}
 }
 
-func (m *connectScreen) differentProfile(p connect.Profile) bool {
-	return len(m.models) > 0 && (p.Base != m.base || p.Model != m.models[m.selection].ID)
+func (m *connectScreen) canChangeProfile() bool {
+	a := m.apps[m.app]
+	if len(m.models) == 0 || !a.detected {
+		return false
+	}
+	if a.id == "codex" {
+		i, _ := m.codexModel()
+		return i >= 0 && (a.saved.Base != m.base || a.saved.Context != m.models[i].Context)
+	}
+	return len(m.models) > 1 || a.saved.Base != m.base || a.saved.Model != m.models[0].ID
 }
 
-func (m *connectScreen) profileKey(key string) {
+// Opening a saved app from the picker always starts a fresh session.
+func (m *connectScreen) openSaved() {
+	m.base, m.key, m.step, m.opening = m.profile.Base, "", enterKey, true
+	m.scroll, m.notice = 0, ""
+	if !strings.HasPrefix(m.base, "https://") {
+		m.start("")
+	}
+}
+
+func (m *connectScreen) canOpen() bool {
+	return m.models != nil && m.base == m.profile.Base && m.apps[m.app].detected
+}
+
+// A successful preflight can hand off only the exact profile that was checked.
+func (m *connectScreen) handoff() tea.Cmd {
+	if m.profile.App == "llm" && m.key != "" {
+		saved, err := (setup.Layout{}).LLMKey(m.profile)
+		if err != nil {
+			const hint = "Check Apps/llm/keys.json. Use a private file (0600)."
+			if m.opening {
+				m.launchErr = errors.New(hint)
+				return tea.Quit
+			}
+			m.notice = hint
+			return nil
+		}
+		if saved != m.key {
+			m.step, m.scroll, m.notice = confirmLLMKey, 0, ""
+			return nil
+		}
+	}
+	m.launch = &Launch{Profile: m.profile, Key: m.key}
+	return tea.Quit
+}
+
+func (m *connectScreen) profileKey(key string) tea.Cmd {
 	layout := setup.Layout{}
 	switch m.step {
 	case previewApp:
@@ -57,68 +98,149 @@ func (m *connectScreen) profileKey(key string) {
 			m.openGuide(m.profile.App)
 		case "s", "S":
 			m.scroll = 0
-			if err := layout.SaveAppProfile(m.profile); err != nil {
-				m.notice = "Could not save. Check the Apps folder and reopen setup."
-				return
+			var err error
+			if old := m.apps[m.app].saved; old.App != "" {
+				err = layout.UpdateAppProfile(old, m.profile)
+			} else {
+				err = layout.SaveAppProfile(m.profile)
 			}
-			m.apps[m.app].status, m.apps[m.app].detail = "Saved", "View launch steps or disconnect."
+			if err != nil {
+				m.notice = "Could not save. Check the Apps folder and reopen setup."
+				return nil
+			}
+			m.apps[m.app].saved = m.profile
 			m.step, m.notice = savedApp, ""
 		}
 	case savedApp:
 		switch key {
-		case "enter":
-			if m.differentProfile(m.profile) {
-				return
+		case "m", "M":
+			if m.canChangeProfile() {
+				m.pickAppModel()
 			}
+		case "o", "O", "c", "C":
 			current, err := layout.AppProfile(m.profile.App)
 			if err != nil || current != m.profile {
 				m.scroll, m.notice = 0, "Profile changed. Reopen Apps."
-				return
+				return nil
 			}
-			m.guide, m.page, m.scroll, m.notice = m.profile.LaunchSteps(), 0, 0, ""
-			m.step = appGuide
+			if key == "c" || key == "C" {
+				m.scroll, m.notice = 0, "Copy requested · Paste in your terminal."
+				return tea.SetClipboard("mica-mesh open " + current.App)
+			}
+			if m.models == nil && m.apps[m.app].detected {
+				m.openSaved()
+			} else if _, err := current.ReadyCapacity(m.models); m.canOpen() && err == nil {
+				m.start("")
+			}
 		case "d", "D":
+			m.stopPoll()
 			m.step, m.scroll, m.notice = disconnectApp, 0, ""
+		}
+	case confirmLLMKey:
+		if key == "s" || key == "S" {
+			if err := layout.SaveLLMKey(m.profile, m.key); err != nil {
+				m.notice = "Cannot save the key. Check Apps/llm/keys.json and the profile."
+				return nil
+			}
+			m.step = savedApp
+			m.start("")
 		}
 	case disconnectApp:
 		if key != "y" && key != "Y" {
-			return
+			return nil
 		}
 		if err := layout.RemoveAppProfile(m.profile); err != nil {
 			m.step, m.scroll, m.notice = savedApp, 0, "Could not disconnect. Check the file and reopen Apps."
-			return
+			return nil
 		}
-		m.openApps()
-		for i, app := range m.apps {
-			if app.id == m.profile.App {
-				m.app = i
-			}
-		}
+		m.recheckApps()
 		m.notice = "Profile removed. App data kept."
 	}
+	return nil
+}
+
+func profileModelLabel(p connect.Profile) string {
+	name := modelName(p.Model)
+	if p.Context != 0 {
+		name += fmt.Sprintf(" · %dK context", p.Context/1024)
+	}
+	return name
 }
 
 func (m *connectScreen) profileContent() (string, string) {
 	p := m.profile
-	title := m.apps[m.app].title
-	path := "~/Library/Application Support/Mica Mesh/Apps/" + p.App + "/" + p.Filename()
-	body := "\n" + m.styles.accent.Render(p.Model) + "\n" + p.Base + "\n\n" + m.styles.muted.Render(path)
+	body := "\n" + m.styles.accent.Render(profileModelLabel(p)) + "\n" + p.Base
+	path := "~/Library/Application Support/Mica Mesh/Apps/" + p.App + "/"
+	if p.App != "codex" {
+		path += p.Filename()
+	}
+	if m.step == confirmLLMKey {
+		body = "\n" + p.Base + "\n\nSave this key in plain text?\nApps/llm/keys.json · Private file\nReplaces the key for this URL."
+		return m.heading("LLM key", "HTTPS") + body, "S Save and open · Esc Cancel"
+	}
+	app := m.apps[m.app]
 	switch m.step {
 	case previewApp:
-		body += "\n\nCreate a separate profile. Your defaults stay unchanged."
+		title, footer := "Set up "+app.title, "S Save"
+		if old := app.saved; old.App != "" {
+			title, footer = "Change "+app.title, "S Update"
+			body += "\n\n" + m.styles.muted.Render("Replaces "+profileModelLabel(old)+"\n"+old.Base)
+		}
+		body += "\n\n" + m.styles.muted.Render(path) + "\nYour app defaults stay unchanged."
+		if p.App == "codex" {
+			body += "\nRead-only by default. Codex controls tool access."
+			if strings.HasPrefix(p.Base, "https://") {
+				body += "\nOpen shares this session’s key with Codex."
+			}
+			return m.heading(title, "Experimental") + body, footer + " · G Preview files · Esc Back"
+		}
 		if p.App == "aider" {
-			body += "\nAsk mode · Repository map off · Git off"
+			body += "\nPrivate folder · Ask mode · Git off"
+			if strings.HasPrefix(p.Base, "https://") {
+				body += "\nOpen shares this session’s key with Aider."
+			}
+		} else if strings.HasPrefix(p.Base, "https://") {
+			body += "\nLLM needs a separate key file. Review it at launch."
 		}
-		return m.heading("Set up "+title, "Review") + body, "S Save · G Guide · Esc Back"
+		return m.heading(title, "Review") + body, footer + " · G Guide · Esc Back"
 	case disconnectApp:
-		body += "\n\nRemove only this file. Keep app history and keys."
-		return m.heading("Disconnect "+title+"?", "Confirm") + body, "Y Remove · Esc Cancel"
+		body += "\n\n" + m.styles.muted.Render(path) + "\nRemove this profile. Keep app history and keys."
+		return m.heading("Disconnect "+app.title+"?", "Confirm") + body, "Y Remove · Esc Cancel"
 	default:
-		if m.differentProfile(m.profile) {
-			body += "\n\nDisconnect this profile to switch the model or Controller."
-			return m.heading(title, "Different profile") + body, "D Disconnect · Esc Back"
+		footer := "C Copy command"
+		if !m.roomy() {
+			footer = "C Copy"
 		}
-		body += "\n\nUse the launch steps in another terminal."
-		return m.heading(title, "Profile saved") + body, "Enter Launch steps · D Disconnect · Esc Back"
+		switch {
+		case !app.detected:
+			body += "\n\nInstall " + p.App + " and reopen Connect."
+		case m.models == nil:
+			footer = "O Open · " + footer
+		case p.Base != m.base:
+			body += "\n\nSaved for a different Controller."
+		default:
+			if capacity, err := p.ReadyCapacity(m.models); err != nil {
+				body += "\n" + m.styles.waiting.Render(err.Error())
+				footer = "R Refresh · " + footer
+			} else {
+				body += "\n" + m.availability(capacity) + fmt.Sprintf(" · %d tokens available", capacity.ReadyContext)
+				footer = "O Open · " + footer
+			}
+		}
+		body += "\n" + m.styles.accent.Bold(true).Render("mica-mesh open "+p.App)
+		if app.detected && m.roomy() {
+			if p.App == "codex" {
+				body += "\nRead-only · Current folder"
+			} else if p.App == "aider" {
+				body += "\nAsk mode · Private folder"
+			}
+		}
+		if m.canOpen() && m.key != "" && p.App != "llm" {
+			body += "\nOpen gives " + app.title + " the key."
+		}
+		if m.canChangeProfile() {
+			footer += " · M Change"
+		}
+		return m.heading(app.title, "Profile saved") + body, footer + " · D Disconnect · Esc Back"
 	}
 }

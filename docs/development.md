@@ -37,6 +37,15 @@ The Intel build writes to its own `darwin_amd64` output folder, so it does not r
 
 On an Apple silicon Mac, install the macOS package once. Run the CLI through Bazel or directly from `bazel-bin`. Each build uses the current source and model catalogue. The Agent checks the runtime from the installation selected by `/usr/local/bin/mica-mesh`. The CLI version stays `development`.
 
+To test [Connect and Codex CLI](cli.md#codex-cli) with a development build, run these commands from the repository root after building. This sets the search path for the current shell only.
+
+```sh
+export PATH="$PWD/bazel-bin/cmd/mica-mesh/mica-mesh_:$PATH"
+mica-mesh connect
+```
+
+Save the Codex profile and exit Connect. In the same terminal, change to a trusted project and run `mica-mesh open codex`. The installed CLI stays unchanged.
+
 To run both roles locally, start a Controller in one terminal.
 
 ```sh

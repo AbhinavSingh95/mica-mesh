@@ -137,6 +137,17 @@ func TestAgentModelsRequireLiveVerifiedMembership(t *testing.T) {
 	check()
 }
 
+func TestPinnedCoderChecksReleaseDigestBeforeOfferingTools(t *testing.T) {
+	release, _ := config.LookupModel(config.CoderID)
+	if !controller.NewRegistry(release.Model).Models()[0].ResponseTools {
+		t.Fatal("tools missing on pinned Coder")
+	}
+	release.Model.SHA256 = strings.Repeat("ff", 32)
+	if controller.NewRegistry(release.Model).Models()[0].ResponseTools {
+		t.Fatal("offered tools for an unverified model")
+	}
+}
+
 func TestPinnedModelDoesNotImplyCapacity(t *testing.T) {
 	r := newRegistry()
 	want := controller.ModelStatus{ID: model().ID, ContextTokens: model().ContextTokens}
@@ -168,7 +179,7 @@ func TestRouteToVerifiedContext(t *testing.T) {
 	}
 	check := func(context, readyContext, ready, busy int) {
 		t.Helper()
-		want := controller.ModelStatus{ID: coder.ID, ContextTokens: context, ReadyContextTokens: readyContext, Ready: ready, Busy: busy}
+		want := controller.ModelStatus{ID: coder.ID, ResponseTools: true, ContextTokens: context, ReadyContextTokens: readyContext, Ready: ready, Busy: busy}
 		if models := r.Models(); len(models) != 1 || models[0] != want {
 			t.Fatalf("advertised %+v, want %+v", models, want)
 		}
