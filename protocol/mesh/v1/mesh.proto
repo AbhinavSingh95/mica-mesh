@@ -82,6 +82,9 @@ message RegisterWorkerResponse {
 message HeartbeatRequest {
   string worker_id = 1;
   WorkerReport report = 2;
+  // Only on clean local or LAN shutdown. Must match the registered endpoint.
+  // Older Controllers still receive a non-ready runtime report.
+  string leaving_endpoint = 3;
 }
 message HeartbeatResponse {}
 message GetClusterStatusRequest {}

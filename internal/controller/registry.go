@@ -526,12 +526,15 @@ func validateReport(report *meshv1.WorkerReport) error {
 
 // disconnect excludes the current session immediately. The normal retention
 // and release paths still own the row and its reservation.
-func (r *Registry) disconnect(workerID, endpoint string, now time.Time) {
+func (r *Registry) disconnect(workerID, endpoint string, now time.Time) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if w := r.workers[workerID]; w != nil && w.info.Endpoint == endpoint {
-		w.received = now.Add(-membershipExpiry)
-		w.noteExpiry(now)
-		w.revision = r.advance()
+	w := r.workers[workerID]
+	if w == nil || w.info.Endpoint != endpoint || w.expired(now) {
+		return false
 	}
+	w.received = now.Add(-membershipExpiry)
+	w.noteExpiry(now)
+	w.revision = r.advance()
+	return true
 }

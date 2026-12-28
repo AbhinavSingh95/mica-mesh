@@ -191,6 +191,41 @@ func TestRegisterVisibleUntilReverseProbePasses(t *testing.T) {
 		t.Fatal("matching identity probe did not establish ready")
 	}
 }
+
+func TestFinalHeartbeatWithdrawsOnlyMatchingAgent(t *testing.T) {
+	s, r, c := fixture(t, &rpcWorker{})
+	registerReady(t, s, r)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	leave := &meshv1.HeartbeatRequest{WorkerId: r.WorkerId, LeavingEndpoint: r.Endpoint, Report: idleReport()}
+	_, err := c.Heartbeat(ctx, leave)
+	wantCode(t, err, codes.InvalidArgument)
+	leave.Report.RuntimeState = meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY
+	leave.LeavingEndpoint = "127.0.0.1:1"
+	_, err = c.Heartbeat(ctx, leave)
+	wantCode(t, err, codes.NotFound)
+
+	slot, err := s.registry.Reserve(mesh.Request{ModelID: r.Model.Id, ID: serviceID(101)}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, _ := s.registry.ProbeTarget(r.WorkerId)
+	leave.LeavingEndpoint = r.Endpoint
+	_, err = c.Heartbeat(ctx, leave)
+	wantCode(t, err, codes.OK)
+	_, err = c.Heartbeat(ctx, &meshv1.HeartbeatRequest{WorkerId: r.WorkerId, Report: idleReport()})
+	wantCode(t, err, codes.NotFound)
+	if s.registry.ApplyProbe(probe, &meshv1.HealthResponse{WorkerId: r.WorkerId, Report: idleReport()}, nil) {
+		t.Fatal("accepted a probe from before shutdown")
+	}
+	if got := s.registry.Expire(time.Now()); len(got) != 1 || got[0] != slot {
+		t.Fatalf("canceled reservations = %v, want only %v", got, slot)
+	}
+	if len(s.registry.Expire(time.Now())) != 0 || !s.registry.Release(slot) {
+		t.Fatal("shutdown repeated cancellation or released the request's reservation")
+	}
+}
+
 func TestWrongWorkerIdentityNeverReady(t *testing.T) {
 	w := &rpcWorker{health: func(context.Context) (*meshv1.HealthResponse, error) {
 		return &meshv1.HealthResponse{WorkerId: serviceID(2), Report: idleReport()}, nil

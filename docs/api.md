@@ -66,6 +66,7 @@ Discovery reserves no capacity. Another request can take the last slot before yo
 
 The following rules apply when an Agent is offline.
 
+- When you stop a local or LAN Agent, the Controller removes its capacity as soon as it receives the shutdown notice. If the Agent goes offline without warning, its membership expires 10 seconds after the last heartbeat. An unpinned model disappears when its last eligible Agent leaves.
 - A local or LAN Controller pinned with `--model ID` or a configured model always lists that ID. Only Agents with that model can register.
 - A remote Controller keeps the last verified assignment for each enrolment across restarts. A saved assignment alone stays out of discovery. A chat request for that offline model returns 503. An unknown ID returns 404. With no assignments, a chat request for the configured bootstrap model still returns 503.
 
