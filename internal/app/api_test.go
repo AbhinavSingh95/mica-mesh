@@ -179,6 +179,7 @@ func TestLocalControllerListsAndRoutesAgentModels(t *testing.T) {
 	}
 	checkAPIModels(t, base, "")
 	models := config.ReleaseModels()
+	var first *Process
 	runtimes := make([]*fakeruntime.Runtime, len(models))
 	var ids []string
 	// Register the default last. It must not appear before its Agent does.
@@ -201,6 +202,9 @@ func TestLocalControllerListsAndRoutesAgentModels(t *testing.T) {
 				t.Error(err)
 			}
 		})
+		if i == 0 {
+			first = p
+		}
 		ids = append(ids, model.ID)
 		waitForReadyAgents(t, controller, len(ids))
 		slices.Sort(ids)
@@ -215,6 +219,13 @@ func TestLocalControllerListsAndRoutesAgentModels(t *testing.T) {
 			t.Fatalf("Agent %d received %+v", i, got)
 		}
 	}
+	// A clean exit must withdraw only this Agent before the next discovery.
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	remaining := slices.DeleteFunc(ids, func(id string) bool { return id == models[0].ID })
+	checkAPIModels(t, base, "", remaining...)
+	send(models[0].ID, http.StatusNotFound)
 }
 
 // The application API takes the Controller admission path. Supplied messages

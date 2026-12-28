@@ -141,6 +141,18 @@ func (s *Service) Heartbeat(ctx context.Context, req *meshv1.HeartbeatRequest) (
 	if s.registry.authority != nil {
 		return nil, status.Error(codes.PermissionDenied, "join the authenticated Agent session service")
 	}
+	if req.LeavingEndpoint != "" {
+		if err := validateReport(req.Report); err != nil {
+			return nil, err
+		}
+		if req.Report.RuntimeState != meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY {
+			return nil, status.Error(codes.InvalidArgument, "a departing Agent must report its runtime unavailable")
+		}
+		if !s.registry.disconnect(req.WorkerId, req.LeavingEndpoint, time.Now()) {
+			return nil, status.Error(codes.NotFound, "Agent membership does not match or has expired")
+		}
+		return &meshv1.HeartbeatResponse{}, nil
+	}
 	if err := s.registry.Heartbeat(req.WorkerId, req.Report, time.Now()); err != nil {
 		return nil, err
 	}

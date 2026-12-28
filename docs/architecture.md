@@ -119,7 +119,7 @@ At registration, the Agent sends a random process UUID (`worker_id`), its endpoi
 
 By default, a local or LAN Controller checks each model ID, digest and context size against the release list. An explicit Controller model restricts registration to that descriptor. The Controller routes requests only to Agents serving the requested ID. See [model discovery](api.md#get-v1models) for the listing rules in each mode.
 
-After registration, and after each heartbeat, the Controller probes the Agent's `Health` RPC at the registered endpoint. The probe checks that the same process answers. An Agent can receive requests only after a probe confirms that its runtime is ready and idle. If the probe fails, the Agent stays visible as unhealthy, with a reason in the status view.
+After registration and each regular heartbeat, the Controller probes the Agent's `Health` RPC at the registered endpoint. The probe checks that the same process answers. An Agent can receive requests only after a probe confirms that its runtime is ready and idle. If the probe fails, the Agent stays visible as unhealthy, with a reason in the status view.
 
 | Agent state | Meaning |
 | --- | --- |
@@ -127,19 +127,22 @@ After registration, and after each heartbeat, the Controller probes the Agent's 
 | Ready | The runtime is ready, the probe passed, the heartbeat is fresh, and no work is active |
 | Busy | A reservation, generation, or cleanup occupies the slot |
 | Unhealthy | The runtime failed, or the reverse probe failed |
-| Unavailable | Heartbeats stopped for 10 seconds |
+| Unavailable | The Agent left or its membership expired |
 
 `mica-mesh status` prints these states as `WORKER_STATE_STARTING`, `WORKER_STATE_READY`, and so on.
 
 | Timing | Value |
 | --- | --- |
 | Heartbeat interval | 2 seconds, and at once when a request ends |
-| Registration and heartbeat RPC deadline | 2 seconds |
+| Registration and regular heartbeat RPC deadline | 2 seconds |
+| Final heartbeat on shutdown | One attempt with a 1-second deadline |
 | Health probe deadline | 1 second |
 | Membership expiry | 10 seconds after the last heartbeat, measured on the Controller clock |
 | Registry sweep | Every second |
 | Removal of an unavailable Agent | 60 seconds after expiry |
 | Agent reconnect delay | 1 second, doubling to 10 seconds, with up to 50% added jitter (capped at 10 seconds) |
+
+**Agent shutdown.** A local or LAN Agent sends its registered endpoint in a final heartbeat. The Controller matches the process ID and endpoint, then marks the Agent unavailable. This leaves any reservation with its original request for cleanup. If the notice fails, the normal expiry rule applies. Older Controllers ignore the new field and receive an unhealthy runtime report.
 
 **Controller restart.** A restarted Controller has a new identity and an empty registry. It answers heartbeats with `NOT_FOUND`. The Agent then registers again at once. While the Controller cannot be reached, the Agent retries with the reconnect delay. The Agent keeps its runtime ready during this time. Requests that were in progress are not replayed.
 

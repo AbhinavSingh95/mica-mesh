@@ -74,6 +74,9 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 	var conn *grpc.ClientConn
 	var address string
 	defer func() {
+		if snapshot.Registered {
+			svc.leaveController(ctx, conn, endpoint)
+		}
 		if conn != nil {
 			cleanupErr = errors.Join(cleanupErr, conn.Close())
 		}
@@ -120,7 +123,6 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 				response, registerErr := client.RegisterWorker(rpc, svc.registration(endpoint, protocol.Major, version), grpc.WaitForReady(true))
 				cancel()
 				if registerErr != nil {
-					publish("", false, snapshot.Problem)
 					err = registerErr
 					break
 				}
@@ -148,14 +150,16 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 					_, err = client.Heartbeat(rpc, &meshv1.HeartbeatRequest{WorkerId: svc.id, Report: svc.Report()})
 					cancel()
 					if err != nil {
-						publish("", false, snapshot.Problem)
 						break
 					}
 				}
-				if err == nil || status.Code(err) == codes.NotFound {
+				if status.Code(err) == codes.NotFound {
+					publish("", false, snapshot.Problem)
 					continue
 				}
-				break
+				if err != nil {
+					break
+				}
 			}
 		}
 		if ctx.Err() != nil {
@@ -172,6 +176,21 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 		}
 	}
 	return nil
+}
+
+// Shutdown cancels the membership loop first. Give the existing connection
+// one bounded attempt to withdraw capacity. Expiry covers a lost notification.
+func (s *Service) leaveController(ctx context.Context, conn *grpc.ClientConn, endpoint string) {
+	final, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	report := s.Report()
+	report.RuntimeState = meshv1.RuntimeState_RUNTIME_STATE_UNHEALTHY
+	_, err := meshv1.NewControllerServiceClient(conn).Heartbeat(final, &meshv1.HeartbeatRequest{
+		WorkerId: s.id, Report: report, LeavingEndpoint: endpoint,
+	})
+	if err != nil {
+		slog.Debug("Controller did not confirm Agent shutdown", "worker_id", s.id, "code", status.Code(err))
+	}
 }
 
 func unsupportedModelProblem(modelID string) string {
