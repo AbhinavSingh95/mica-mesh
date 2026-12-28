@@ -1092,6 +1092,31 @@ func TestDiagnosisMarksEachCheck(t *testing.T) {
 	}
 }
 
+func TestBackgroundActivityShowsOnlyLiveResults(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Local})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	bg := &background.Status{Settings: background.NewSettings(m.state.cfg, app.Local, false), Live: background.Live{
+		WorkerID: "background-agent", Ready: true, Connected: true, Tokens: 2048, Finished: 2,
+	}}
+	m.state.background = bg
+	view := func() string { return ansi.Strip(m.View().Content) }
+	if v := view(); strings.Contains(v, "Successful") || strings.Contains(v, "Last result") {
+		t.Fatal("invented an outcome from a legacy count")
+	}
+	bg.Succeeded, bg.LastResult = 1, "Canceled"
+	bg.LastEnd = time.Date(2026, 12, 28, 11, 7, 15, 0, time.Local)
+	bg.LastDuration = 340 * time.Millisecond
+	for _, want := range []string{agentName(bg.WorkerID), "Requests finished 2", "Successful 1", "Canceled · 340 ms · 11:07:15"} {
+		if v := strings.Join(strings.Fields(view()), " "); !strings.Contains(v, want) {
+			t.Fatalf("missing %q in %s", want, v)
+		}
+	}
+	m.state.backgroundIssue = "Unable to check the Agent."
+	if v := view(); !strings.Contains(v, "Check status") || strings.Contains(v, "Connected") || strings.Contains(v, "Canceled") {
+		t.Fatal(v)
+	}
+}
+
 func TestBackgroundReviewAndControls(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS only")

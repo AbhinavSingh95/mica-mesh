@@ -46,11 +46,14 @@ type Status struct {
 
 // Live is the read-only reply on the private status socket.
 type Live struct {
-	Controller             string
+	Controller, WorkerID   string
 	Connected, Ready, Busy bool
 	Reason, Problem        string
 	Tokens                 int
-	Finished               uint64
+	Finished, Succeeded    uint64
+	LastResult             string
+	LastEnd                time.Time
+	LastDuration           time.Duration
 }
 
 // State distinguishes model readiness from Controller connectivity.
@@ -176,7 +179,13 @@ func snapshot(a app.AgentStatus) Live {
 		Controller: a.Membership.ControllerAddress, Connected: a.Membership.Registered,
 		Ready: r.GetRuntimeState() == meshv1.RuntimeState_RUNTIME_STATE_READY,
 		Busy:  r.GetActive(), Reason: r.GetPauseReason(), Problem: a.Membership.Problem,
-		Tokens: a.ContextTokens, Finished: a.Requests.Finished,
+		Tokens: a.ContextTokens, WorkerID: a.WorkerID,
+		Finished: a.Requests.Finished, Succeeded: a.Requests.Succeeded,
+	}
+	if a.Requests.Finished > 0 {
+		status.LastResult = a.Requests.LastResult.String()
+		status.LastEnd = a.Requests.LastEnd
+		status.LastDuration = a.Requests.LastDuration
 	}
 	if !status.Ready && r.GetLastError() != "" {
 		status.Problem = r.GetLastError()

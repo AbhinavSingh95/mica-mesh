@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
@@ -1009,12 +1010,16 @@ func (m *screen) agentController() string {
 	return m.state.cfg.ControllerAddress
 }
 
+func requestResult(result string, elapsed time.Duration, end time.Time) string {
+	return cleanText(result) + " · " + duration(elapsed) + " · " + end.Local().Format("15:04:05")
+}
+
 func (m *screen) requestActivity(details bool) string {
 	r := m.state.agent.Requests
 	count, last := "None finished yet", ""
 	if r.Finished > 0 {
 		count = fmt.Sprintf("%d of %d successful", r.Succeeded, r.Finished)
-		last = r.LastResult.String() + " · " + duration(r.LastDuration) + " · " + r.LastEnd.Local().Format("15:04:05")
+		last = requestResult(r.LastResult.String(), r.LastDuration, r.LastEnd)
 	}
 	if !details {
 		out := "Requests  " + count

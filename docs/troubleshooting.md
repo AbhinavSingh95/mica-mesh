@@ -6,6 +6,12 @@ Start with the screen. Each guided failure shows a cause and a next step. A fail
 
 ## Diagnosis tools
 
+### Check a background Agent
+
+Run `mica-mesh agent status` on the serving Mac or reopen `mica-mesh agent`. Match the Agent name with the Controller's **Agents** list. Send a request from your app and check the counts again.
+
+**Requests finished** includes canceled and failed attempts. **Successful** counts completed generations on this Agent. **Last result** shows the outcome, duration and local finish time. If the Agent reports **OK** but the app received no answer, check the Controller and the client connection. These counts reset when the Agent restarts.
+
 ### mica-mesh doctor
 
 `mica-mesh doctor` checks local configuration, files and ports. It makes no outbound connection, downloads nothing and changes nothing. Run it before you start a role, because a running role holds its ports.

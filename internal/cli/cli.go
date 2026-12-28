@@ -20,6 +20,7 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
 	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
+	"github.com/AbhinavSingh95/mica-mesh/internal/terminal"
 )
 
 // Main returns a process exit status. The caller owns signals and supplies their
@@ -207,12 +208,12 @@ func manageAgent(ctx context.Context, action string, args []string) (string, err
 	if s == nil {
 		return "Background Agent stopped.\n", nil
 	}
-	line := fmt.Sprintf("Background Agent · %s\nModel  %s\nStart at login  %t\n", s.State(), s.Model, s.Login)
-	if s.Tokens > 0 {
-		line += fmt.Sprintf("Context  %d tokens\nRequests finished  %d\n", s.Tokens, s.Finished)
-	}
+	line := fmt.Sprintf("Background Agent · %s\nModel              %s\nStart at login     %t\n", s.State(), s.Model, s.Login)
 	if s.Controller != "" {
-		line += fmt.Sprintf("Controller  %s · connected=%t\n", s.Controller, s.Connected)
+		line += fmt.Sprintf("Controller         %s · connected=%t\n", s.Controller, s.Connected)
+	}
+	if details := terminal.BackgroundDetails(s.Live); details != "" {
+		line += details + "\n"
 	}
 	if s.Reason != "" && s.Reason != app.OwnerPause {
 		line += s.Reason + "\n"
