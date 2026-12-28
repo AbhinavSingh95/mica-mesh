@@ -29,22 +29,29 @@ func installed(app string) bool {
 	return err == nil && filepath.IsAbs(path)
 }
 
-// Scan PATH and Mica's files on entry or explicit recheck. Background model
-// refreshes never run apps, read their settings or rearrange the app list.
+// Only read Mica's profiles. No PATH scan, app launch or credential lookup.
+func profileApps() []appChoice {
+	apps := []appChoice{{id: "codex"}, {id: "llm"}, {id: "aider"}}
+	for i, app := range apps {
+		apps[i].title = connect.Profile{App: app.id}.Title()
+		p, err := (setup.Layout{}).AppProfile(app.id)
+		apps[i].saved, apps[i].changed = p, err != nil && !errors.Is(err, os.ErrNotExist)
+	}
+	return apps
+}
+
+// Scan PATH on entry or explicit recheck. Background model refreshes never
+// run apps, read their settings or rearrange the app list.
 func (m *connectScreen) openApps() {
 	m.stopPoll()
 	m.step, m.app, m.scroll, m.notice = chooseApp, 0, 0, ""
 	m.apps = nil
 	var guides []appChoice
-	for _, app := range []appChoice{
-		{id: "codex"}, {id: "llm"}, {id: "aider"},
-		{id: "chat", title: "Chat apps"}, {id: "curl", title: "curl"}, {id: "claude", title: "Claude Code"},
-	} {
-		if (connect.Profile{App: app.id}).Filename() != "" {
-			app.title = connect.Profile{App: app.id}.Title()
-			p, err := (setup.Layout{}).AppProfile(app.id)
-			app.saved, app.changed = p, err != nil && !errors.Is(err, os.ErrNotExist)
-		}
+	apps := profileApps()
+	if m.models != nil {
+		apps = append(apps, appChoice{id: "chat", title: "Chat apps"}, appChoice{id: "curl", title: "curl"}, appChoice{id: "claude", title: "Claude Code"})
+	}
+	for _, app := range apps {
 		if m.models == nil {
 			if app.saved.App != "" || app.changed {
 				app.detected = installed(app.id)

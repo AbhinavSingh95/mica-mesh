@@ -6,16 +6,22 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
 // Exercise both terminal processes with a stand-in executable. It can only
 // succeed after Mica has restored the PTY and selected the isolated profile.
 func TestOpenFromSavedProfile(t *testing.T) {
+	var offline atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "" {
 			t.Error("unexpected request during setup or launch")
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if offline.Load() {
+			fmt.Fprint(w, `{"object":"list","data":[]}`)
 			return
 		}
 		fmt.Fprint(w, `{"object":"list","data":[{"id":"qwen2.5-coder-7b-instruct-q4_k_m","context_length":32768,"max_output_tokens":512,"max_input_bytes":131072,"responses_tools":true,"capacity":{"ready":1,"ready_context_length":32768}}]}`)
@@ -73,7 +79,16 @@ read -r line
 			c.send("o")
 			c.await("Client ready")
 			c.finish(nil, "\r")
+			offline.Store(tc.app == "aider")
 			app := startTerminal(t, binary, []string{"open", tc.app}, env)
+			if offline.Load() {
+				app.resize(40, 12)
+				app.await("Model offline")
+				offline.Store(false)
+				app.send("r")
+				app.await("O Open")
+				app.send("o")
+			}
 			app.await("Client ready")
 			app.finish(nil, "\r")
 		})

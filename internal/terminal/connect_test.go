@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
+	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -804,5 +805,131 @@ func TestOpenFirstUseSelectsRequestedApp(t *testing.T) {
 	m.Update(connectResult{models: []connect.Model{{ID: "coder"}}})
 	if m.step != previewApp || m.profile.App != "aider" || m.launch != nil {
 		t.Fatal("open must select the requested app and wait for approval")
+	}
+}
+
+func TestChooseControllerReusesOnlyVerifiedProfiles(t *testing.T) {
+	root := useAppHome(t)
+	layout := setup.Layout{}
+	const base = "https://mesh.example:8443/v1"
+	m := &connectScreen{
+		display: display{width: 80, height: 24}, jobs: make(chan connectJob, 1),
+		savedBase: "https://mesh.example:9443/v1", keyFile: "owner.key",
+	}
+	m.setTheme(true)
+	for _, app := range []string{"llm", "aider"} {
+		if err := layout.SaveAppProfile(connect.Profile{App: app, Base: base, Model: "coder"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.loadAppControllers()
+	if v := ansi.Strip(m.View().Content); strings.Count(v, base) != 1 || !strings.Contains(v, "Saved · LLM, Aider Ask") {
+		t.Fatal(v)
+	}
+	press := func(key rune) { m.Update(tea.KeyPressMsg{Code: key}) }
+	press(tea.KeyDown)
+	press(tea.KeyDown)
+	press(tea.KeyEnter)
+	if m.step != enterKey || m.base != base || m.canUseFile() || len(m.jobs) != 0 {
+		t.Fatal("profile choice must confirm the exact HTTPS address without using Agent credentials")
+	}
+	if err := os.WriteFile(filepath.Join(root, "llm", "extra-openai-models.yaml"), []byte("unrelated data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := layout.RemoveAppProfile(connect.Profile{App: "aider", Base: base, Model: "coder"}); err != nil {
+		t.Fatal(err)
+	}
+	press(tea.KeyEscape)
+	if v := ansi.Strip(m.View().Content); strings.Contains(v, base) || strings.Contains(v, "unrelated data") || !strings.Contains(v, m.savedBase) {
+		t.Fatal(v)
+	}
+}
+
+func TestOpenRecoversWithoutAutomaticLaunch(t *testing.T) {
+	p := connect.Profile{App: "aider", Base: "https://mesh.example/v1", Model: "coder"}
+	m := &connectScreen{display: display{width: 40, height: 12}, profile: p, jobs: make(chan connectJob, 1)}
+	m.setTheme(true)
+	m.openSaved()
+	press := func(key rune) { m.Update(tea.KeyPressMsg{Code: key}) }
+	result := func(models []connect.Model, err error) {
+		t.Helper()
+		if len(m.jobs) != 1 {
+			t.Fatal("expected one model check")
+		}
+		job := <-m.jobs
+		if job.model != "" {
+			t.Fatal("discovery sent a prompt")
+		}
+		m.Update(connectResult{stop: job.stop, models: models, err: err})
+	}
+	check := func(want string) {
+		t.Helper()
+		v := ansi.Strip(m.View().Content)
+		if !strings.Contains(v, want) || strings.Contains(v, "secret-key") || m.launch != nil || m.launchErr != nil || len(m.jobs) != 0 {
+			t.Fatalf("wanted %q while waiting, got %s", want, v)
+		}
+	}
+	m.Update(tea.PasteMsg{Content: "secret-key"})
+	press(tea.KeyEnter)
+	result([]connect.Model{}, nil)
+	check("offline")
+	press('o')
+	check(p.Model)
+	ready := connect.Model{ID: p.Model, Context: 8192, Capacity: &connect.Capacity{Ready: 1, ReadyContext: 8192}}
+	other := ready
+	other.ID = "other"
+	busy := ready
+	busy.Capacity = &connect.Capacity{Busy: 1}
+	m.Update(refreshModels{})
+	result([]connect.Model{other, busy}, nil)
+	check("busy")
+	m.Update(refreshModels{})
+	result(nil, fmt.Errorf("Cannot reach the Controller."))
+	m.Update(refreshModels{})
+	check("R Retry")
+	press('r')
+	result([]connect.Model{ready}, nil)
+	check("O Open")
+	press('o')
+	result([]connect.Model{busy}, nil)
+	check("busy")
+	m.Update(refreshModels{})
+	result([]connect.Model{ready}, nil)
+	check("O Open")
+	press('o')
+	result([]connect.Model{ready}, nil)
+	if m.launch == nil || m.launch.Profile != p || m.launch.Key != "secret-key" {
+		t.Fatal("explicit Open lost the original profile or key")
+	}
+}
+
+func TestControllerChoicesFitAndConfirmLAN(t *testing.T) {
+	useAppHome(t)
+	m := &connectScreen{savedBase: "https://remote.example/v1", jobs: make(chan connectJob, 1)}
+	m.setTheme(true)
+	const lan = "http://192.168.1.12:8081/v1"
+	for _, p := range []connect.Profile{
+		{App: "codex", Base: "https://coder.example/v1", Model: "qwen2.5-coder-7b-instruct-q4_k_m", Context: 8192},
+		{App: "llm", Base: "https://chat.example/v1", Model: "small"},
+		{App: "aider", Base: lan, Model: "coder"},
+	} {
+		if err := (setup.Layout{}).SaveAppProfile(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.loadAppControllers()
+	for _, size := range []tea.WindowSizeMsg{{Width: 80, Height: 24}, {Width: 40, Height: 12}} {
+		m.Update(size)
+		for range 6 {
+			m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		}
+		if v := ansi.Strip(m.View().Content); !strings.Contains(v, "› Enter a URL") || !strings.Contains(v, "Saved · Aider Ask") {
+			t.Fatal(v)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.step != enterBase || m.base != lan || len(m.jobs) != 0 {
+		t.Fatal("review the LAN address before connecting")
 	}
 }

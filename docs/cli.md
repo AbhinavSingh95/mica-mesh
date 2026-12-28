@@ -107,11 +107,13 @@ Start accepts `--model ID`, `--context-tokens N`, `--mains-only` and `--pause-on
 
 Run `mica-mesh connect` on the device where you use your app. Connect needs no runtime, configuration file or Agent invitation. It keeps your default app settings unchanged.
 
-1. Select **This device** for `http://127.0.0.1:8081/v1`. If the Agent on this device has a saved app URL, press **R** for **Remote Controller**. You can also paste a base URL from `/api` or a full URL ending in `/v1/chat/completions` or `/v1/responses`. Connect shows the corresponding `/v1` base before you connect. Use HTTP only for loopback or a trusted private LAN IP address.
+1. Select **This device** for `http://127.0.0.1:8081/v1`, a saved Controller, or **Enter a URL**. Connect lists addresses from your saved app profiles, even on a device without an Agent. **R** selects the remote Controller of an enrolled Agent.
 2. For HTTPS, check the address. Paste the owner API key at the hidden prompt and press **Enter**. If **Ctrl-K** appears, you can use an existing private key file instead. The key stays in memory for this session unless you choose to save it.
 3. Select an [app](#app-guides) and press **Enter**. Connect selects the only compatible model for review or asks you to choose one. It checks availability every five seconds on the app list, saved profile and model screens. Press **R** to check again.
 4. To test a model, press **M** from **Applications**. Choose a model if prompted. Press **T** to send a short test with a limit of 16 output tokens. **Stream verified** means the model returned text, a finish reason and the end marker. Connect shows timings and the request ID when available. It discards generated text.
 5. On the model screen, **B** copies the base URL, **M** the model ID and **C** the full Chat Completions URL. Copy requires terminal support for OSC 52. Press **A** to return to **Applications**.
+
+**Enter a URL.** Paste the base URL from `/api` or a full URL ending in `/v1/chat/completions` or `/v1/responses`. Check the `/v1` address before connecting. Use HTTP only for loopback or a trusted private LAN IP address.
 
 **Ready** and **busy** count Agents serving the selected model. If only a smaller window is free, Connect shows how many tokens are available now. **Offline** means a pinned model has no eligible Agent. **Listed** means the Controller supplied no availability data. Press **Esc** to see other models when more are available. When the same model returns on its own, Connect restores its settings. A different model needs your selection.
 
@@ -140,6 +142,8 @@ Run `mica-mesh open llm`, `mica-mesh open aider` or `mica-mesh open codex`. On f
 3. Send a short message in the app. Check the request count on the Agent.
 
 The next `open` checks the saved model and live capacity before it starts the app. This check sends no prompt and reserves no capacity. Mica never substitutes another model. Only open apps you trust. For HTTPS, verify the Controller address before giving the app your owner key.
+
+If the model is busy or offline, leave the terminal open. Mica checks every five seconds. Press **O** when the model is ready or **Esc** to cancel. If the Controller is unreachable, checks pause. Restore the connection and press **R** to retry.
 
 Profiles live under `~/Library/Application Support/Mica Mesh/Apps/`. They hold the URL and model. The app keeps its own history. Your usual app commands keep their defaults.
 
