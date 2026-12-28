@@ -2,11 +2,13 @@ package background
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
@@ -136,6 +138,31 @@ func TestFailedBootstrapRollsBack(t *testing.T) {
 	xml := string(plist("/Users/example & test/Mica Mesh"))
 	if !strings.Contains(xml, "example &amp; test/Mica Mesh</string>") {
 		t.Fatal("incorrect executable path")
+	}
+}
+
+func TestBackgroundActivityKeepsRequestIdentityPrivate(t *testing.T) {
+	a := app.AgentStatus{WorkerID: "agent-a", Hostname: "private-host"}
+	if s := snapshot(a); s.LastResult != "" || !s.LastEnd.IsZero() {
+		t.Fatal("idle Agent reported a request")
+	}
+	a.Requests.LastID = "private-request"
+	a.Requests.Finished, a.Requests.Succeeded = 2, 1
+	a.Requests.LastEnd, a.Requests.LastDuration = time.Now(), 340*time.Millisecond
+	data, err := json.Marshal(snapshot(a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "private-") {
+		t.Fatal("status socket exposed a request ID or host name")
+	}
+	var live Live
+	if err := json.Unmarshal(data, &live); err != nil {
+		t.Fatal(err)
+	}
+	if live.WorkerID != a.WorkerID || live.Finished != 2 || live.Succeeded != 1 || live.LastResult != "OK" ||
+		!live.LastEnd.Equal(a.Requests.LastEnd) || live.LastDuration != a.Requests.LastDuration {
+		t.Fatal(live)
 	}
 }
 

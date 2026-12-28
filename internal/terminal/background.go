@@ -10,6 +10,24 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 )
 
+// BackgroundDetails presents the same live activity in the Agent workspace
+// and agent status. An older running Agent reports only the finished count.
+func BackgroundDetails(live background.Live) string {
+	var rows []string
+	if live.WorkerID != "" {
+		rows = append(rows, "Agent              "+agentName(live.WorkerID))
+	}
+	if live.Tokens > 0 {
+		rows = append(rows, fmt.Sprintf("Context            %d tokens", live.Tokens),
+			fmt.Sprintf("Requests finished  %d", live.Finished))
+	}
+	if !live.LastEnd.IsZero() {
+		rows = append(rows, fmt.Sprintf("Successful         %d", live.Succeeded),
+			"Last result        "+requestResult(live.LastResult, live.LastDuration, live.LastEnd))
+	}
+	return strings.Join(rows, "\n")
+}
+
 func (s sessionSnapshot) canBackground() bool {
 	return runtime.GOOS == "darwin" && s.role == config.RoleWorker && s.phase == idle &&
 		s.modelPrepared && !s.manualModel && !s.manualRuntime && s.network != app.LAN && !s.needsEnrolment()
@@ -154,6 +172,14 @@ func (m *screen) backgroundView(budget int) string {
 			style = m.styles.ready
 		}
 		body = m.styles.accent.Bold(true).Render(cleanText(modelName(bg.Model))) + "  " + style.Render("● "+state)
+		control := "P Pause"
+		if bg.Paused {
+			control = "P Resume"
+		}
+		controls = control + " · S Stop · Esc Roles · Ctrl-C Close"
+		if m.state.backgroundIssue != "" {
+			break // Do not present the previous connection or activity as current.
+		}
 		connection := "Connecting"
 		if bg.Connected {
 			connection = "Connected"
@@ -164,14 +190,6 @@ func (m *screen) backgroundView(budget int) string {
 			connection += " · " + cleanText(bg.Controller)
 		}
 		body += "\n" + connection
-		if m.roomy() && bg.Tokens > 0 {
-			body += fmt.Sprintf("\nContext         %d tokens\nRequests        %d finished", bg.Tokens, bg.Finished)
-		}
-		body += "\nStart at login  " + onOff(bg.Login)
-		control := "P Pause"
-		if bg.Paused {
-			control = "P Resume"
-		}
 		switch {
 		case bg.Problem != "":
 			body += gap + m.styles.waiting.Render(cleanText(bg.Problem))
@@ -181,10 +199,14 @@ func (m *screen) backgroundView(budget int) string {
 			body += gap + "New requests are paused."
 		case bg.Reason != "" && bg.Reason != app.OwnerPause:
 			body += gap + cleanText(bg.Reason)
-		case m.roomy():
+		}
+		body += gap + "Start at login     " + onOff(bg.Login)
+		if details := BackgroundDetails(bg.Live); details != "" {
+			body += "\n" + details
+		}
+		if m.roomy() && state == "Serving" {
 			body += gap + "You can close this terminal. Reopen with " + m.styles.accent.Render("mica-mesh agent") + "."
 		}
-		controls = control + " · S Stop · Esc Roles · Ctrl-C Close"
 	}
 	if m.state.backgroundIssue != "" {
 		body += gap + m.styles.waiting.Render(m.state.backgroundIssue)

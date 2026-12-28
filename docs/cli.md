@@ -91,6 +91,8 @@ On macOS, choose a managed model and **This device only** or **Remote Controller
 
 The Mac must be awake to serve. After a disconnect, the Agent tries to rejoin the Controller. Check availability in `mica-mesh connect` before sending a new request.
 
+To [check recent activity](troubleshooting.md#check-a-background-agent), reopen the Agent or run `mica-mesh agent status`. Both show the Agent name, request counts and the last result with its duration and local finish time.
+
 For scripts, use the following commands. The first starts one prepared Agent for the current login session. Use `--remote` for an enrolled Controller or add `--login` to enable start at login.
 
 ```sh
