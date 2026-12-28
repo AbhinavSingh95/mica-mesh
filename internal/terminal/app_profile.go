@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -67,6 +68,33 @@ func (m *connectScreen) canOpen() bool {
 	return m.models != nil && m.base == m.profile.Base && m.apps[m.app].detected
 }
 
+// Only a foreground check carries permission to launch. Once it fails,
+// refreshes can offer Open again, but cannot start an app.
+func (m *connectScreen) appCheckResult(v connectResult) tea.Cmd {
+	open := m.pending != nil
+	m.pending, m.poll = nil, nil
+	if v.err != nil {
+		m.step, m.scroll, m.models = waitApp, 0, nil
+		m.notice = v.err.Error()
+		if errors.Is(v.err, context.DeadlineExceeded) {
+			m.notice = "Timed out. Check the Controller."
+		}
+		return nil
+	}
+	if m.opening || m.step == waitApp {
+		m.step, m.models, m.selection, m.notice = waitApp, v.models, 0, ""
+	} else {
+		m.showModels(v.models)
+	}
+	if !open {
+		return nil
+	}
+	if _, err := m.profile.ReadyCapacity(v.models); err != nil {
+		return nil
+	}
+	return m.handoff()
+}
+
 // A successful preflight can hand off only the exact profile that was checked.
 func (m *connectScreen) handoff() tea.Cmd {
 	if m.profile.App == "llm" && m.key != "" {
@@ -92,6 +120,10 @@ func (m *connectScreen) handoff() tea.Cmd {
 func (m *connectScreen) profileKey(key string) tea.Cmd {
 	layout := setup.Layout{}
 	switch m.step {
+	case waitApp:
+		if _, err := m.profile.ReadyCapacity(m.models); err == nil && strings.EqualFold(key, "o") {
+			m.start("")
+		}
 	case previewApp:
 		switch key {
 		case "g", "G":
@@ -170,6 +202,17 @@ func profileModelLabel(p connect.Profile) string {
 func (m *connectScreen) profileContent() (string, string) {
 	p := m.profile
 	body := "\n" + m.styles.accent.Render(profileModelLabel(p)) + "\n" + p.Base
+	if m.step == waitApp {
+		if m.models == nil {
+			return m.heading("Controller unavailable", p.Title()) + body, "R Retry · Esc Cancel"
+		}
+		capacity, err := p.ReadyCapacity(m.models)
+		if err != nil {
+			checks := "Checking every " + modelRefreshInterval.String()
+			return m.heading(checks, p.Title()) + body + "\n" + m.styles.waiting.Render(err.Error()), "R Refresh · Esc Cancel"
+		}
+		return m.heading("Ready to open", p.Title()) + body + "\n" + m.availability(capacity), "O Open · Esc Cancel"
+	}
 	path := "~/Library/Application Support/Mica Mesh/Apps/" + p.App + "/"
 	if p.App != "codex" {
 		path += p.Filename()

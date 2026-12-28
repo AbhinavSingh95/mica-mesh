@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +34,7 @@ const (
 	previewApp
 	previewFiles
 	savedApp
+	waitApp
 	disconnectApp
 	confirmLLMKey
 	manageKey
@@ -61,6 +63,7 @@ type connectScreen struct {
 	step               connectStep
 	base, key          string
 	savedBase, keyFile string
+	appControllers     []controllerChoice
 	endpoint           int
 	models             []connect.Model
 	lastOpened         string
@@ -75,7 +78,7 @@ type connectScreen struct {
 	jobs               chan connectJob
 	pending, poll      chan struct{}
 	setupApp           string // First run of open, before a profile exists.
-	opening            bool   // A saved profile exits after its check.
+	opening            bool   // Direct open or launch from the offline profile list.
 	launch             *Launch
 	launchErr          error
 }
@@ -132,6 +135,9 @@ func (m *connectScreen) run(ctx context.Context, c *Console) (*Launch, error) {
 		if u, err := connect.BaseURL(checkEnrolment(dir).info.APIBaseURL); err == nil {
 			m.savedBase, m.keyFile = u, ownerKeyPath(dir, u)
 		}
+	}
+	if m.step == chooseEndpoint {
+		m.loadAppControllers()
 	}
 	err := c.run(ctx, m, func(ctx context.Context, p *tea.Program) error {
 		refresh := time.NewTicker(modelRefreshInterval)
@@ -230,7 +236,13 @@ func (m *connectScreen) start(model string) {
 }
 
 func (m *connectScreen) canRefresh() bool {
-	return m.step == chooseModel || m.step == appSettings || m.step == chooseAppModel || (m.step == chooseApp || m.step == savedApp) && m.models != nil
+	switch m.step {
+	case chooseModel, appSettings, chooseAppModel, waitApp:
+		return true
+	case chooseApp, savedApp:
+		return m.models != nil
+	}
+	return false
 }
 
 func (m *connectScreen) refresh() {
@@ -258,25 +270,8 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		keyRejected := errors.Is(v.err, connect.ErrAccessDenied) && strings.HasPrefix(m.base, "https://")
-		if !keyRejected && (m.opening || m.step == savedApp && m.pending != nil) {
-			m.pending = nil
-			if v.err == nil {
-				if !m.opening {
-					m.showModels(v.models)
-				}
-				_, v.err = m.profile.ReadyCapacity(v.models)
-			}
-			if v.err == nil {
-				return m, m.handoff()
-			}
-			if m.opening {
-				m.launchErr = v.err
-				return m, tea.Quit
-			}
-			if v.models == nil {
-				m.notice = v.err.Error()
-			}
-			return m, nil
+		if !keyRejected && (m.opening || m.step == waitApp || m.step == savedApp && m.canOpen()) {
+			return m, m.appCheckResult(v)
 		}
 		refresh := m.poll != nil
 		m.pending, m.poll = nil, nil
@@ -460,7 +455,7 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.browseModels()
 				}
 			}
-		case previewApp, savedApp, disconnectApp, confirmLLMKey:
+		case previewApp, savedApp, waitApp, disconnectApp, confirmLLMKey:
 			return m, m.profileKey(key)
 		case appGuide, previewFiles, chatFields:
 			switch key {
@@ -527,13 +522,37 @@ func (m *connectScreen) canUseFile() bool {
 	return m.keyFile != "" && m.base == m.savedBase && m.key == ""
 }
 
-// The empty address opens manual entry. Only show the saved option when
-// the Agent recorded a separate HTTPS app address.
-func (m *connectScreen) endpoints() []string {
-	if m.savedBase == "" {
-		return []string{connect.LocalURL, ""}
+type controllerChoice struct{ label, base string }
+
+// Reuse verified app profiles on client-only devices. Do not keep a second
+// address book or grant an app profile access to the Agent's key file.
+func (m *connectScreen) loadAppControllers() {
+	m.appControllers = nil
+	for _, app := range profileApps() {
+		base := app.saved.Base
+		if base == "" || base == connect.LocalURL || base == m.savedBase {
+			continue
+		}
+		i := slices.IndexFunc(m.appControllers, func(c controllerChoice) bool { return c.base == base })
+		if i < 0 {
+			m.appControllers = append(m.appControllers, controllerChoice{"Saved · " + app.title, base})
+		} else {
+			m.appControllers[i].label += ", " + app.title
+		}
 	}
-	return []string{connect.LocalURL, m.savedBase, ""}
+	m.endpoint = 0
+	if m.base != "" {
+		m.endpoint = max(0, slices.IndexFunc(m.endpoints(), func(c controllerChoice) bool { return c.base == m.base }))
+	}
+}
+
+func (m *connectScreen) endpoints() []controllerChoice {
+	choices := []controllerChoice{{"This device", connect.LocalURL}}
+	if m.savedBase != "" {
+		choices = append(choices, controllerChoice{"Remote Controller  [R]", m.savedBase})
+	}
+	choices = append(choices, m.appControllers...)
+	return append(choices, controllerChoice{label: "Enter a URL"})
 }
 
 func (m *connectScreen) endpointKey(key string) {
@@ -551,14 +570,14 @@ func (m *connectScreen) endpointKey(key string) {
 		m.endpoint = 1
 		fallthrough
 	case "enter":
-		m.base = choices[m.endpoint]
-		switch m.base {
-		case connect.LocalURL:
+		m.base = choices[m.endpoint].base
+		switch {
+		case m.base == connect.LocalURL:
 			m.start("")
-		case "":
-			m.step = enterBase
-		default:
+		case strings.HasPrefix(m.base, "https://"):
 			m.step = enterKey
+		default:
+			m.step = enterBase
 		}
 	}
 }
@@ -629,7 +648,7 @@ func (m *connectScreen) escape(exit bool) tea.Cmd {
 		if m.pending != nil {
 			notifyModel(m.pending)
 		}
-		m.key, m.pending, m.launch = "", nil, nil
+		m.key, m.pending, m.launch, m.models = "", nil, nil, nil
 		if !exit && len(m.apps) > 0 {
 			m.step, m.opening, m.notice, m.scroll = savedApp, false, "", 0
 			return nil
@@ -638,7 +657,7 @@ func (m *connectScreen) escape(exit bool) tea.Cmd {
 	}
 	if m.pending != nil {
 		notifyModel(m.pending)
-		if m.step == savedApp {
+		if m.step == savedApp || m.step == waitApp {
 			// A completed check may already be queued. Esc revokes launch.
 			m.pending, m.notice = nil, "Open canceled."
 		}
@@ -679,9 +698,13 @@ func (m *connectScreen) escape(exit bool) tea.Cmd {
 		} else {
 			m.step = chooseApp
 		}
-	case chooseModel:
+	case chooseModel, waitApp:
 		if m.models != nil {
-			m.step = chooseApp
+			if m.step == waitApp {
+				m.step = savedApp
+			} else {
+				m.step = chooseApp
+			}
 			break
 		}
 		fallthrough
@@ -690,6 +713,7 @@ func (m *connectScreen) escape(exit bool) tea.Cmd {
 		m.lastOpened = ""
 		m.result = connect.Result{}
 		m.apps = nil
+		m.loadAppControllers()
 	}
 	return nil
 }
@@ -738,7 +762,7 @@ func (m *connectScreen) View() tea.View {
 	}
 	if m.pending != nil {
 		action := "Looking for models…"
-		if m.opening || m.step == savedApp {
+		if m.opening || m.step == savedApp || m.step == waitApp {
 			action = "Checking model availability…"
 		}
 		detail := m.base
@@ -856,7 +880,7 @@ func (m *connectScreen) chatFieldsView() string {
 
 func (m *connectScreen) scrollable() bool {
 	switch m.step {
-	case enterKey, manageKey, forgetKey, appSettings, appGuide, previewFiles, chatFields, previewApp, savedApp, disconnectApp, confirmLLMKey:
+	case enterKey, manageKey, forgetKey, appSettings, appGuide, previewFiles, chatFields, previewApp, savedApp, waitApp, disconnectApp, confirmLLMKey:
 		return true
 	}
 	return false
@@ -872,12 +896,24 @@ func (m *connectScreen) content() (string, int) {
 		} else {
 			body = m.heading("Choose a Controller", "Find models")
 		}
-		body += m.choice("This device", connect.LocalURL, "", m.endpoint == 0)
-		if m.savedBase != "" {
-			body += m.choice("Remote Controller  [R]", m.savedBase, "", m.endpoint == 1)
+		choices := m.endpoints()
+		for i, choice := range choices {
+			detail := choice.base
+			if detail == "" {
+				detail = "Paste a base URL or full endpoint."
+			} else if len(detail) > w-4 {
+				detail = detail[:w-5] + "…"
+			}
+			row := m.choice(choice.label, detail, "", m.endpoint == i)
+			if m.roomy() && len(choices) > 4 {
+				row = strings.TrimPrefix(row, "\n")
+			}
+			body += row
 		}
-		body += m.choice("Enter a URL", "Paste a base URL or full endpoint.", "", m.endpoint == len(m.endpoints())-1)
 		footer = "↑/↓ Select · Enter Continue · P Saved apps · Esc Exit"
+		if !m.roomy() && len(choices) > 4 {
+			footer = "↑/↓ Select · Enter · P Apps · Esc"
+		}
 	case enterBase:
 		value := m.base
 		if len(value) > w-4 {
@@ -964,7 +1000,7 @@ func (m *connectScreen) content() (string, int) {
 		}
 	case chooseApp:
 		body, footer = m.appsView()
-	case previewApp, savedApp, disconnectApp, confirmLLMKey:
+	case previewApp, savedApp, waitApp, disconnectApp, confirmLLMKey:
 		body, footer = m.profileContent()
 	case chatFields:
 		body = m.chatFieldsView()
