@@ -29,7 +29,7 @@ func SelectMode(args []string, terminalAvailable, termDumb bool) (Mode, error) {
 	if command == "ui" && (plain || !terminalAvailable || termDumb) {
 		return PlainMode, errors.New("ui needs terminal input and output; remove --plain and use TERM other than dumb")
 	}
-	if help {
+	if help || agentAction(args) != "" {
 		return PlainMode, nil
 	}
 	if command == "open" {
@@ -105,4 +105,14 @@ func commonFlags(args []string) (rest []string, plain, verbose, help bool, err e
 		}
 	}
 	return
+}
+
+func agentAction(args []string) string {
+	if len(args) >= 2 && args[0] == "agent" {
+		switch args[1] {
+		case "background", "status", "pause", "resume", "stop":
+			return args[1]
+		}
+	}
+	return ""
 }

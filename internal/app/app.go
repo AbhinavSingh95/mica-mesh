@@ -270,6 +270,18 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 		profile := hardware.Profile(ctx)
 		svc := worker.New(id, rc, profile, rt)
 		svc.PauseReason = worker.MacServingRule(cfg.MainsOnly, cfg.PauseOnUse)
+		if options.Paused != nil {
+			rule := svc.PauseReason
+			svc.PauseReason = func(ctx context.Context) string {
+				if options.Paused() {
+					return OwnerPause
+				}
+				if rule != nil {
+					return rule(ctx)
+				}
+				return ""
+			}
+		}
 		p.worker = svc
 		p.workerID = id
 		p.hostname = profile.Hostname

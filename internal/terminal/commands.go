@@ -19,6 +19,8 @@ const (
 	statusPanel
 	apiPanel
 	filesPanel
+	backgroundPanel
+	stopBackgroundPanel
 	agentsPanel
 	usagePanel
 	logsPanel

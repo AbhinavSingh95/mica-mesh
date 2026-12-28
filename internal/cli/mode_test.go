@@ -12,6 +12,11 @@ func TestModeSelectionHonorsTTYPlainAndDumb(t *testing.T) {
 		want      Mode
 		bad       bool
 	}{
+		{[]string{"agent", "background", "--local"}, true, false, PlainMode, false},
+		{[]string{"agent", "pause"}, true, false, PlainMode, false},
+		{[]string{"agent", "resume"}, true, false, PlainMode, false},
+		{[]string{"agent", "status"}, true, false, PlainMode, false},
+		{[]string{"agent", "stop"}, true, false, PlainMode, false},
 		{[]string{"open", "codex"}, true, false, OpenCodexMode, false},
 		{[]string{"open", "codex"}, false, false, PlainMode, true},
 		{[]string{"open", "codex"}, true, true, PlainMode, true},

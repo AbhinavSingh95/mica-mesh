@@ -523,3 +523,23 @@ func TestOwnerPauseDuringGenerationAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRuntimeReadyWakesMembershipOnce(t *testing.T) {
+	s := ready(t, fakeruntime.New())
+	s.setState(meshv1.RuntimeState_RUNTIME_STATE_STARTING, "", "")
+	for i := range 2 {
+		if _, err := s.refreshHealth(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-s.idle:
+			if i != 0 {
+				t.Fatal("unchanged health triggered another heartbeat")
+			}
+		default:
+			if i == 0 {
+				t.Fatal("ready runtime waits for periodic heartbeat")
+			}
+		}
+	}
+}

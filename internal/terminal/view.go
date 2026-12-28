@@ -29,7 +29,9 @@ func (m *screen) View() tea.View {
 	title := m.styles.accent.Bold(true).Render("Mica Mesh")
 	if role != "" {
 		title += "  " + m.styles.selected.Bold(true).Padding(0, 1).Render(role)
-		if m.state.choosingSetup() {
+		if m.state.background != nil {
+			title += "  " + m.styles.muted.Render("Background")
+		} else if m.state.choosingSetup() {
 			title += "  " + m.styles.muted.Render("Setup")
 		} else if m.state.network == app.Local {
 			title += "  " + m.styles.muted.Render("Local")
@@ -48,6 +50,8 @@ func (m *screen) View() tea.View {
 	var body string
 	var cursor *tea.Cursor
 	switch {
+	case m.state.background != nil || m.panelKind == backgroundPanel:
+		body = m.backgroundView(budget)
 	case m.menu:
 		body, cursor = m.commandMenuView(budget)
 	case m.panelKind == helpPanel:
@@ -783,9 +787,20 @@ func (m *screen) idleWorkspace(budget int) string {
 		out += gap + primary.Render(" [Enter] Join a Controller ")
 		out += "\n" + cleanText(m.state.enrolment.problem)
 	case m.state.modelPrepared && m.state.step == reviewStep:
-		footer = primary.Render(" S Start serving ") + " · V Test startup · Esc Back · / Commands"
+		footer = primary.Render(" S Start serving ")
+		if m.state.canBackground() {
+			footer += " · B Background"
+		}
+		footer += " · V Test startup · Esc Back · / Commands"
+		if !m.roomy() && m.state.canBackground() {
+			footer = "S Start · B Background · V Test · Esc Back · / Commands"
+		}
 	case m.state.modelPrepared:
-		out += gap + primary.Render(" [S] Start serving ") + "  " + m.shortcut("V", "Test startup")
+		out += gap + primary.Render(" [S] Start serving ")
+		if m.state.canBackground() {
+			out += "  " + m.shortcut("B", "Background")
+		}
+		out += "  " + m.shortcut("V", "Test startup")
 	default:
 		out += gap + primary.Render(" [Enter] Prepare files ")
 		if m.roomy() {

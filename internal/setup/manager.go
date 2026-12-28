@@ -287,6 +287,28 @@ func sameRelease(a, b Release) bool {
 		slices.Equal(a.Files, b.Files)
 }
 
+// BackgroundDirectory opens the private Agent directory without following links.
+// Only an explicit background start may create it.
+func (l Layout) BackgroundDirectory(create bool) (string, *os.File, error) {
+	root, err := l.ManagedDataRoot()
+	if err != nil {
+		return "", nil, err
+	}
+	parent, err := openDataRoot(root, create)
+	if err != nil {
+		return "", nil, err
+	}
+	defer parent.Close()
+	dir, err := managedDirectory(parent, "Background", create)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := privateDirectory(dir); err != nil {
+		return "", nil, errors.Join(err, dir.Close())
+	}
+	return filepath.Join(root, "Background"), dir, nil
+}
+
 // Resolve each directory through an owned descriptor. No path component can
 // redirect setup through a symbolic link, including the user data root.
 func openDataRoot(name string, create bool) (file *os.File, err error) {

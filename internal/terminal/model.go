@@ -10,6 +10,7 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
+	"github.com/AbhinavSingh95/mica-mesh/internal/background"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
@@ -35,6 +36,7 @@ const (
 	probing
 	checkingRemote
 	enrolling
+	managingBackground
 )
 
 // Setup choices are separate from the operation in progress. A file check or
@@ -73,10 +75,12 @@ const (
 	prepareModel
 	startAgent
 	stopAgent
+	controlBackground
 	cancelOperation
 )
 
 type action struct {
+	login         bool
 	kind          actionKind
 	model         string
 	contextTokens int
@@ -94,6 +98,9 @@ func newControls() controls {
 }
 
 type sessionSnapshot struct {
+	background                 *background.Status
+	manualRuntime              bool
+	backgroundIssue            string
 	step                       setupStep
 	network                    app.NetworkMode
 	role                       config.Role
@@ -139,6 +146,7 @@ func (m *screen) canSelectModel() bool {
 
 type observationMsg struct{}
 type screen struct {
+	login bool
 	state sessionSnapshot
 	display
 	selection int
@@ -322,7 +330,7 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		previous := m.state
 		m.state = m.mailbox.snapshot()
 		m.updateSelection(previous)
-		if previous.role != m.state.role || previous.step == reviewStep && m.state.step == connectionStep {
+		if (previous.background == nil) != (m.state.background == nil) || previous.role != m.state.role || previous.step == reviewStep && m.state.step == connectionStep {
 			m.openPanel(homePanel)
 			m.prompt.Reset()
 		} else if m.panelKind == homePanel && m.state.role == config.RoleWorker && (previous.phase != m.state.phase || previous.network != m.state.network) {
@@ -346,6 +354,12 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		m.exitArmed = false
+		if m.state.background != nil || m.panelKind == backgroundPanel {
+			if !v.IsRepeat && !m.state.operationBusy {
+				m.backgroundKey(key)
+			}
+			break
+		}
 		if m.menu {
 			m.menuKey(v)
 			break
@@ -553,6 +567,9 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.activateCommand("enrol")
 			case key == "enter" && !m.state.modelPrepared:
 				m.activateCommand("setup")
+			case (key == "b" || key == "B") && m.state.canBackground():
+				m.login = false
+				m.openPanel(backgroundPanel)
 			case (key == "v" || key == "V") && m.state.modelPrepared:
 				m.send(action{kind: testStartup})
 			case key == "s" || key == "S":

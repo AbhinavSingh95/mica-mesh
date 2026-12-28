@@ -651,3 +651,21 @@ func TestPlainRolesNeverPromptOrDownload(t *testing.T) {
 		}
 	}
 }
+
+func TestBackgroundRequiresExplicitOptions(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, args := range [][]string{
+		{"agent", "--login"}, {"agent", "background"}, {"agent", "background", "--local", "--remote"},
+		{"agent", "background", "--local", "--model-path", "/model.gguf"},
+		{"agent", "stop", "--login"},
+	} {
+		var stderr bytes.Buffer
+		if Main(t.Context(), args, nil, io.Discard, &stderr) == 0 || stderr.Len() == 0 {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	c, err := parse([]string{"agent", "background", "--login", "--local", "--mains-only", "--runtime-port", "18090"})
+	if err != nil || !c.login || !c.local || !c.cfg.MainsOnly || c.cfg.RuntimePort != 18090 {
+		t.Fatalf("lost background options: %+v, %v", c, err)
+	}
+}

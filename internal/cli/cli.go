@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
+	"github.com/AbhinavSingh95/mica-mesh/internal/background"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
 	"github.com/AbhinavSingh95/mica-mesh/internal/protocol"
@@ -52,6 +53,24 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 			return 1
 		}
 		return writeText(ctx, stdout, stderr, versionText())
+	}
+	if len(args) == 1 && args[0] == "agent-service" {
+		if err := background.Serve(ctx); err != nil {
+			finalDiagnostic(ctx, stderr, "mica-mesh: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if action := agentAction(args); action != "" {
+		if help || len(args) == 3 && (args[2] == "--help" || args[2] == "-h") {
+			return writeText(ctx, stdout, stderr, commandHelp("agent"))
+		}
+		text, err := manageAgent(ctx, action, args)
+		if err != nil {
+			finalDiagnostic(ctx, stderr, "mica-mesh: %v\n", err)
+			return 1
+		}
+		return writeText(ctx, stdout, stderr, text)
 	}
 	c, err := parse(args)
 	c.verbose = c.verbose || verbose
@@ -156,6 +175,54 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	return 0
 }
 
+func manageAgent(ctx context.Context, action string, args []string) (string, error) {
+	var settings background.Settings
+	if action == "background" {
+		c, err := parse(args)
+		if err != nil {
+			return "", err
+		}
+		if !c.local && !c.remoteAgent || c.assets.RuntimeBinary || c.assets.ModelPath {
+			return "", errors.New("use agent background --local or --remote with a managed model")
+		}
+		cfg, err := resolveWorkerConfig(ctx, c)
+		if err != nil {
+			return "", err
+		}
+		mode := app.Local
+		if c.remoteAgent {
+			mode = app.Remote
+			if _, _, err := remote.AgentIdentity(c.remoteDir); err != nil {
+				return "", err
+			}
+		}
+		settings = background.NewSettings(cfg, mode, c.login)
+	} else if len(args) != 2 {
+		return "", fmt.Errorf("agent %s takes no options", action)
+	}
+	s, err := background.Manage(ctx, action, settings)
+	if err != nil {
+		return "", err
+	}
+	if s == nil {
+		return "Background Agent stopped.\n", nil
+	}
+	line := fmt.Sprintf("Background Agent · %s\nModel  %s\nStart at login  %t\n", s.State(), s.Model, s.Login)
+	if s.Tokens > 0 {
+		line += fmt.Sprintf("Context  %d tokens\nRequests finished  %d\n", s.Tokens, s.Finished)
+	}
+	if s.Controller != "" {
+		line += fmt.Sprintf("Controller  %s · connected=%t\n", s.Controller, s.Connected)
+	}
+	if s.Reason != "" && s.Reason != app.OwnerPause {
+		line += s.Reason + "\n"
+	}
+	if s.Problem != "" {
+		line += s.Problem + "\n"
+	}
+	return line, nil
+}
+
 func connectPlain(ctx context.Context, c command, out io.Writer) error {
 	base := c.baseURL
 	if base == "" {
@@ -244,7 +311,8 @@ Usage:
   mica-mesh version         Show the version and protocol
 
 Run one role in each terminal. Use --plain for foreground services.
-Agent opens stopped. Choose a model and a connection. Review the settings.
+Agent opens stopped unless a background Agent is already set up.
+Choose a model and a connection. Review the settings.
 Press Enter for /setup and S for /start.
 
 Try it on one device:
@@ -335,12 +403,18 @@ A Agents · U Usage · L Logs. Use mica-mesh connect to test the API.
 	"agent": `Usage: mica-mesh agent [--local | --remote] [--plain] [options]
 
 Run an Agent. Guided setup starts with the Agent stopped.
+If a background Agent exists, this opens its controls.
 Choose a model, choose where the Controller runs, then review your choices.
 Use the arrow keys and Enter. Press Esc to go back.
 Use --local or --remote to open the workspace directly.
 For a remote Controller, use /enrol once with the owner's invitation file.
 At review, press D for file details if setup needs your approval.
-Y prepares the model. S starts serving.
+Y prepares the model. S starts serving in this terminal.
+B reviews background serving on macOS with a local or remote Controller.
+Use mica-mesh agent to manage a background Agent.
+  mica-mesh agent background (--local | --remote) [--login] [--model ID]
+  mica-mesh agent status | pause | resume | stop
+Stop also turns off start at login. Prepared files stay on this Mac.
 With a remote Controller, press A for API details.
 In the workspace, M changes the model. /setup prepares it. /stop keeps it.
 Use /status to see the model ID and recent request activity.

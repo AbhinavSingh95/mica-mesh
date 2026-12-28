@@ -30,7 +30,7 @@ type command struct {
 	connectModel        string
 	remoteDir           string
 	sessionListen       string
-	remoteAgent         bool
+	remoteAgent, login  bool
 	rotate              bool
 	cfg                 config.Config
 	roles               config.Role
@@ -47,6 +47,10 @@ func parse(args []string) (command, error) {
 	}
 	f := flag.NewFlagSet(c.name, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
+	if agentAction(args) == "background" {
+		f.BoolVar(&c.login, "login", false, "start at login")
+		args = append([]string{"agent"}, args[2:]...)
+	}
 	if c.name == "connect" {
 		f.StringVar(&c.baseURL, "base-url", "", "Controller app base URL")
 		test := f.String("test", "", "test one model ID")

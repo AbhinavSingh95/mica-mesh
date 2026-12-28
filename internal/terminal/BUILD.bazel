@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "app_profile.go",
         "apps.go",
+        "background.go",
         "commands.go",
         "connect.go",
         "console.go",
@@ -25,6 +26,7 @@ go_library(
     visibility = ["//:__subpackages__"],
     deps = [
         "//internal/app",
+        "//internal/background",
         "//internal/client",
         "//internal/config",
         "//internal/connect",
@@ -70,6 +72,7 @@ go_test(
     embed = [":terminal"],
     deps = [
         "//internal/app",
+        "//internal/background",
         "//internal/config",
         "//internal/connect",
         "//internal/controller",

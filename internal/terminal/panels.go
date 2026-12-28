@@ -90,6 +90,9 @@ func (m *screen) helpView() string {
 			text += "Press D for the size, source and destination. Esc closes the details.\nY prepares the model. Esc goes back to the connection choice.\n"
 		} else if !m.state.choosingSetup() {
 			text += "Press M to inspect the model. Use /setup to prepare the files.\nAfter setup, V tests startup and stops. S starts serving. /stop keeps your files.\n/profile saves optional hardware information.\n"
+			if m.state.canBackground() {
+				text += "B reviews background serving. Start at login is optional.\n"
+			}
 		}
 	}
 	text += "\n" + m.section("Commands")

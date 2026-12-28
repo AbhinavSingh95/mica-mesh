@@ -58,10 +58,7 @@ func (s *Service) refreshRules(ctx context.Context) string {
 	if s.report.PauseReason != reason {
 		s.report.PauseReason = reason
 		s.revision++
-		select {
-		case s.idle <- struct{}{}:
-		default:
-		}
+		s.wakeMembership()
 	}
 	s.mu.Unlock()
 	return reason

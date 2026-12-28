@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
+	"github.com/AbhinavSingh95/mica-mesh/internal/background"
 	"github.com/AbhinavSingh95/mica-mesh/internal/client"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
@@ -35,6 +36,7 @@ type controllerConnection struct {
 	close  func() error
 }
 type sessionEffects struct {
+	background  func(context.Context, string, background.Settings) (*background.Status, error)
 	loadProfile func(context.Context, Options) (setup.HardwareProfile, string, error)
 	profile     func(context.Context, Options) (setup.HardwareProfile, string, error)
 	pressure    func() hardware.Pressure
@@ -50,7 +52,8 @@ type sessionEffects struct {
 
 func productionEffects() sessionEffects {
 	return sessionEffects{
-		check: checkAgentFiles, prepare: prepareAgentFiles,
+		background: background.Manage,
+		check:      checkAgentFiles, prepare: prepareAgentFiles,
 		loadProfile: loadAgentProfile, profile: collectAgentProfile, pressure: hardware.CurrentPressure,
 		start: func(ctx context.Context, cfg config.Config, role config.Role, o app.Options) (*roleHandle, error) {
 			p, err := app.Start(ctx, cfg, role, o)
@@ -181,4 +184,36 @@ func collectAgentProfile(ctx context.Context, o Options) (setup.HardwareProfile,
 		return setup.HardwareProfile{}, "", err
 	}
 	return p, filepath.Join(root, setup.HardwareProfileFilename), nil
+}
+
+// Reopening the Agent observes the existing job. Keep its settings for the
+// stopped workspace, even when the new terminal supplied different defaults.
+func (e sessionEffects) loadWorkspace(ctx context.Context, o Options) operationResult {
+	bg, err := e.background(ctx, "status", background.Settings{})
+	if err != nil {
+		return operationResult{kind: managingBackground, err: err}
+	}
+	if bg != nil {
+		cfg, err := bg.Config()
+		if err != nil {
+			// The current release may no longer include this model. Still allow Stop.
+			return operationResult{kind: managingBackground, background: bg}
+		}
+		o.Config, o.Network, o.Assets = cfg, bg.Network, config.AssetFields{}
+		if bg.Network == app.Remote {
+			o.RemoteDir, err = o.Layout.ManagedDataRoot()
+			if err != nil {
+				return operationResult{kind: managingBackground, err: err}
+			}
+		}
+	}
+	p, path, err := e.loadProfile(ctx, o)
+	r := operationResult{kind: idle, background: bg, options: o, profile: p, profilePath: path, err: err}
+	if !o.Assets.ModelPath {
+		r.modelFiles = o.Layout.ModelFiles(ctx)
+	}
+	if o.Network == app.Remote {
+		r.enrolment = checkEnrolment(o.RemoteDir)
+	}
+	return r
 }

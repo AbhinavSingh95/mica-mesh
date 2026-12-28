@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/AbhinavSingh95/mica-mesh/internal/app"
+	"github.com/AbhinavSingh95/mica-mesh/internal/background"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
@@ -1087,5 +1089,65 @@ func TestDiagnosisMarksEachCheck(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("diagnosis missing %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestBackgroundReviewAndControls(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	for _, size := range [][2]int{{40, 12}, {60, 24}, {80, 24}, {350, 84}} {
+		m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Remote})
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		m.state.step = reviewStep
+		m.state.enrolment.info.Address = "192.0.2.17:5443"
+		see := func(labels ...string) {
+			t.Helper()
+			text := ansi.Strip(m.View().Content)
+			for _, label := range labels {
+				if !strings.Contains(text, label) {
+					t.Errorf("%v missing %q: %s", size, label, text)
+				}
+			}
+		}
+		typeKeys(m, "b")
+		if m.panelKind != homePanel {
+			t.Fatal("unprepared Agent offered background")
+		}
+		m.state.modelPrepared = true
+		see("B Background", "S Start")
+		m.state.notice = "Model files are prepared."
+		typeKeys(m, "b")
+		see("Start at login", "Off", "Enter Start", "Esc Back", "192.0.2.17:5443")
+		if strings.Contains(ansi.Strip(m.View().Content), m.state.notice) {
+			t.Fatal("setup notice leaked into start review")
+		}
+		typeKeys(m, "l")
+		see("On", "sign in")
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		typeKeys(m, "b")
+		see("Off")
+		if len(m.controls.actions) != 0 {
+			t.Fatal("review changed the Agent")
+		}
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		requireAction(t, m, action{kind: controlBackground, value: "background"})
+		m.openPanel(homePanel)
+		m.state.background = &background.Status{Settings: background.NewSettings(m.state.cfg, app.Remote, true), Live: background.Live{Ready: true, Connected: true}}
+		see("Serving", "P Pause", "S Stop", "Ctrl-C Close")
+		typeKeys(m, "p")
+		requireAction(t, m, action{kind: controlBackground, value: "pause"})
+		m.state.background.Paused = true
+		see("Paused", "P Resume")
+		typeKeys(m, "p")
+		requireAction(t, m, action{kind: controlBackground, value: "resume"})
+		typeKeys(m, "s")
+		see("Y Stop", "Esc Back", "login will turn off")
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		if len(m.controls.actions) != 0 {
+			t.Fatal("stop did not require confirmation")
+		}
+		typeKeys(m, "sy")
+		requireAction(t, m, action{kind: controlBackground, value: "stop"})
 	}
 }

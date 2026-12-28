@@ -1,0 +1,35 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "background",
+    srcs = [
+        "agent.go",
+        "job.go",
+    ],
+    importpath = "github.com/AbhinavSingh95/mica-mesh/internal/background",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/app",
+        "//internal/config",
+        "//internal/setup",
+        "//protocol/mesh/v1:mesh",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "background_test",
+    size = "small",
+    srcs = ["job_test.go"],
+    embed = [":background"],
+    deps = [
+        "//internal/app",
+        "//internal/config",
+    ],
+)
+
+filegroup(
+    name = "format_srcs",
+    srcs = glob(["*.go"]) + ["BUILD.bazel"],
+    visibility = ["//:__pkg__"],
+)

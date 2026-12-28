@@ -91,6 +91,8 @@ You can also start the Controller directly with `mica-mesh controller --local`.
 5. When setup is complete, the Agent stays stopped. Press **S** to start serving (`/start`).
 6. The Agent loads the model and connects to the Controller. When it is ready and connected, the Agent card shows `● Serving`.
 
+To close the Agent terminal while you work, choose **B** at **Prepared** and press **Enter**. Reopen its controls with `mica-mesh agent`. See [Background Agent](cli.md#background-agent) for pause, stop and start at login.
+
 ### Check the connection
 
 1. Wait for **1 ready** on the Controller. Keep both roles running.
@@ -166,7 +168,7 @@ Use a build with remote support. The earlier `0.1.0-rc.15` package does not have
 2. At **Where is the Controller?**, choose **Remote Controller** or press **R**. The Agent checks for a saved credential on this Mac.
 3. At **Review setup**, check the Controller address. If you see **Join a Controller**, ask the owner for a fresh invitation file. Press **Enter**, drag the file into the terminal and press **Enter** again. You can also paste the file path. The invitation works once and expires after ten minutes.
 4. The Agent checks its local files. **Prepared** means you can go straight to step 5. **Local copy found** means this version needs to verify your copy. **Download needed** means the model is missing. Press **D** for the source, exact size and destination. Press **Esc** to return, then **Y** to approve preparation.
-5. Press **S** and wait for **Serving**. Leave this terminal open. The Agent connects out to the Controller.
+5. Press **S** to serve in this terminal, or **B** then **Enter** to [run in the background](cli.md#background-agent). The Agent connects out to the Controller. Wait for **Serving**.
 6. In a new terminal, run `mica-mesh connect`. On the enrolled Mac, press **R** for **Remote Controller**. On another device, paste the **Base URL** from the Agent’s **A** menu. The **Agent link** uses a separate port.
 7. Check the HTTPS address. Enter the owner API key or press **Ctrl-K** if a [private key file](cli.md#connect) is available. The invitation only enrols the Agent.
 8. Select your app for [setup instructions](cli.md#app-guides). To test the connection, press **M** from **Applications**, choose a model if prompted and press **T**.

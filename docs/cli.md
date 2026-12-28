@@ -7,7 +7,7 @@ This reference is for operators and script authors. It lists each `mica-mesh` co
 ```text
 mica-mesh                 Open the guided role picker (also: mica-mesh ui)
 mica-mesh controller      Run the Controller
-mica-mesh agent           Run an Agent
+mica-mesh agent           Set up an Agent or manage the background Agent
 mica-mesh connect         Configure apps and test models
 mica-mesh open codex      Start Codex with your saved Mica profile
 mica-mesh owner-key DIR   Issue the owner API key
@@ -64,7 +64,7 @@ Agents choose the models to serve. The Controller lists each verified model once
 
 The Controller shows the model and state of each connected Agent. Press **A** for membership details, **U** for usage or **L** for logs. Use `connect` in another terminal to test the API.
 
-On the Agent, setup skips the model choice if your configuration supplies a model file. Giving Agent options on the command line opens the stopped workspace directly.
+If a [background Agent](#background-agent) exists, guided Agent opens its controls. Stop that Agent before you change its settings. Otherwise, Agent options open the stopped workspace directly. Setup skips model selection if your configuration supplies a model file.
 
 At **Review setup**, a remote Agent can ask for an invitation. Once you choose the connection and have access, the Agent checks the local setup record. It stays stopped.
 
@@ -73,9 +73,33 @@ At **Review setup**, a remote Agent can ask for an invitation. Once you choose t
 | **Join a Controller** | Press **Enter** and provide the invitation file from the owner. |
 | **Download needed** | Press **D** to review the size, source and destination. Press **Esc** to return and **Y** to approve the download. |
 | **Local copy found** | Press **Y** to verify the copy for this version. The Agent downloads a model only if the file is missing. |
-| **Prepared** | Press **S** to start serving. For an optional local startup test, press **V**. |
+| **Prepared** | Press **S** to serve in this terminal, **B** to review background serving when available, or **V** to test startup. |
 
 Both roles use the same loopback policy for **This device only** as for `--local`. On this build, only **L** confirms LAN access. **Enter** and **N** never open LAN access. Package `0.1.0-rc.15` shows **N** for **Start on LAN** and **L** for **This Mac only**. Follow the labels on your screen.
+
+## Background Agent
+
+On macOS, choose a managed model and **This device only** or **Remote Controller**. For remote use, enrol first. LAN discovery and manual file paths require a foreground session.
+
+1. At **Prepared**, press **B**. Check the model and Controller.
+2. Leave **Start at login** off to serve until you sign out. Press **L** to start the Agent each time you sign in. **Esc** cancels without making changes.
+3. Press **Enter** to start. Close the terminal with **Ctrl-C**. Your Agent keeps running. A local Controller still needs its own terminal.
+4. Run `mica-mesh agent` to see the model, connection and serving state. Press **P** to pause or resume. Pause lets a current request finish and keeps the model in memory. Power and activity rules still apply after you resume.
+5. To stop, press **S**, then **Y**. Stop can interrupt an active request. It also turns off start at login. Your model files and enrolment stay on this Mac.
+
+The Mac must be awake to serve. After a disconnect, the Agent tries to rejoin the Controller. Check availability in `mica-mesh connect` before sending a new request.
+
+For scripts, use the following commands. The first starts one prepared Agent for the current login session. Use `--remote` for an enrolled Controller or add `--login` to enable start at login.
+
+```sh
+mica-mesh agent background --local
+mica-mesh agent status
+mica-mesh agent pause
+mica-mesh agent resume
+mica-mesh agent stop
+```
+
+Start accepts `--model ID`, `--context-tokens N`, `--mains-only` and `--pause-on-use`. A successful start means macOS accepted the job. Wait for **Serving** before testing. If the Agent is unavailable after a logout or an upgrade, run `mica-mesh agent stop` and open `mica-mesh agent` to set up again.
 
 ## Connect
 
