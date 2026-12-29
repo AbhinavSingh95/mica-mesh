@@ -48,7 +48,7 @@ func BaseURL(raw string) (string, error) {
 }
 
 // ErrAccessDenied lets guided clients request a new key without retrying inference.
-var ErrAccessDenied = errors.New("Access denied. Check the owner API key.")
+var ErrAccessDenied = errors.New("Access denied. Check the API key.")
 
 // Client binds a key to one validated base URL. It never follows redirects.
 type Client struct {
@@ -56,14 +56,14 @@ type Client struct {
 	http      http.Client
 }
 
-// New accepts an owner key only for a verified HTTPS connection.
+// New accepts an API key only for a verified HTTPS connection.
 func New(raw, key string) (*Client, error) {
 	base, err := BaseURL(raw)
 	if err != nil {
 		return nil, err
 	}
 	if key != "" && (!strings.HasPrefix(base, "https://") || !printable(key)) {
-		return nil, errors.New("Use an owner API key only with the HTTPS base URL.")
+		return nil, errors.New("Use an API key only with the HTTPS base URL.")
 	}
 	return &Client{base: base, key: key, http: http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }

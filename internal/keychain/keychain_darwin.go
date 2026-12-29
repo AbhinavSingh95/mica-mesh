@@ -32,7 +32,7 @@ func Read(base string) (string, error) {
 // Save adds a verified key. Replacing one requires a separate Forget action.
 func Save(base, key string) error {
 	if !strings.HasPrefix(base, "https://") || key == "" || len(key) > 256 || strings.ContainsRune(key, 0) {
-		return errors.New("Connect with the HTTPS owner key first.")
+		return errors.New("Connect with the HTTPS API key first.")
 	}
 	account, value := C.CString(base), C.CString(key)
 	defer C.free(unsafe.Pointer(account))

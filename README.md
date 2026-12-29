@@ -23,7 +23,7 @@ flowchart LR
 
 - **Whole requests.** Each request runs from start to finish on one Agent. The mesh does not split a model across machines.
 - **One request per Agent.** An Agent serves one request at a time. There is no queue: when every Agent is busy, the Controller rejects the request at once, and the API returns HTTP 429.
-- **Discovery.** Agents find the Controller with mDNS on the LAN. You can also give the address.
+- **Discovery.** In Open LAN mode, Agents find the Controller with mDNS. You can also give the address.
 - **Stateless requests.** The application sends the whole conversation with each request. The mesh stores no conversations, memory, or retrieval data.
 - **Model selection.** Choose a [release model](docs/cli.md#release-models) for quick tests, general text or coding. Each Agent serves one model. Setup asks before downloading. The Controller routes each request by model ID.
 - **Two roles, two processes.** Start the Controller and Agent in separate terminals. On macOS, you can [run the Agent in the background](docs/cli.md#background-agent) and close its terminal.
@@ -38,7 +38,7 @@ Read [architecture.md](docs/architecture.md) for the request lifecycle, capacity
 | Controller | Apple silicon | 12 or later | Installs from the same package. Needs no model or runtime. |
 | Controller | Intel | 12 or later | Runs a plain CLI built with `bazel build --config=intel`. Passed the two-Mac test as the Controller. |
 
-LAN mode uses a trusted network with multicast discovery and TCP in both directions. Remote mode uses an owner API key and enrolled Agents. See the [remote setup](docs/api.md#remote-controller) and [security model](SECURITY.md).
+For two devices on one network, use [Private LAN](docs/getting-started.md#use-two-macs-on-a-lan) in the development build. The Controller invites each Agent and encrypts the connection. Open LAN discovery has no encryption or authentication. For other networks, use a [remote Controller](docs/api.md#remote-controller) with HTTPS and separate app keys. Read the [security model](SECURITY.md) before sharing code.
 
 ## Quick start on one Mac
 
@@ -51,7 +51,7 @@ A maintainer provides the package. Install it, then open a new terminal.
 
 Keep the Controller and Agent running. Connect can close after the test. Press **A** in the Controller for Agents, **U** for usage or **L** for logs.
 
-To join a remote Controller, select **Agent**, choose a model, then select **Remote Controller**. See [Join a remote Controller](docs/getting-started.md#join-a-remote-controller) for the invitation and app setup steps.
+To join a remote Controller, select **Agent**, choose a model, then select **Private LAN or remote**. See [Join a remote Controller](docs/getting-started.md#join-a-remote-controller) for the invitation and app setup steps.
 
 ## Call the API
 

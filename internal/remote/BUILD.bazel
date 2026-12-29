@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "enrol.go",
         "join.go",
+        "lan.go",
         "owner.go",
         "store.go",
         "usage.go",

@@ -129,6 +129,29 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 			if err == nil {
 				_, err = stdout.Write(data)
 			}
+		case "app-key":
+			switch {
+			case c.revoke:
+				err = remote.RevokeAppKey(c.remoteDir, c.appName)
+				if err == nil {
+					_, err = fmt.Fprintln(stderr, "Revoked. New requests with this key will fail.")
+				}
+			case c.appName == "":
+				var names []string
+				names, err = remote.AppKeys(c.remoteDir)
+				if err == nil && len(names) > 0 {
+					_, err = fmt.Fprintln(stdout, strings.Join(names, "\n"))
+				}
+				if err == nil && len(names) == 0 {
+					_, err = fmt.Fprintln(stderr, "No app keys. Run mica-mesh app-key DIR NAME to create one.")
+				}
+			default:
+				var key string
+				key, err = remote.IssueAppKey(c.remoteDir, c.appName)
+				if err == nil {
+					_, err = fmt.Fprintln(stdout, key)
+				}
+			}
 		case "owner-key":
 			var key string
 			key, err = remote.IssueOwnerKey(c.remoteDir, c.rotate)
@@ -152,7 +175,7 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 				if c.roles == config.RoleWorker {
 					listener = c.cfg.WorkerListen
 				}
-				_, err = fmt.Fprintf(stderr, "%s listens on %s. Devices on your LAN can connect.\n", c.name, listener)
+				_, err = fmt.Fprintf(stderr, "%s listens on %s. Devices on your LAN can connect without encryption or authentication.\n", c.name, listener)
 			}
 			if err == nil {
 				var process *app.Process
@@ -299,6 +322,7 @@ Usage:
   mica-mesh connect         Configure apps and test models
   mica-mesh open APP        Start Codex, LLM or Aider Ask
   mica-mesh agent           Run an Agent
+  mica-mesh app-key DIR     List, issue or revoke app keys
   mica-mesh owner-key DIR   Issue the remote Controller owner key
   mica-mesh invite          Create a one-time Agent invitation
   mica-mesh enrol FILE      Enrol this Agent with its Controller
@@ -334,6 +358,7 @@ var options = []option{
 	{"--remote", "Connect to the enrolled remote Controller", "agent"},
 	{"--session-listen HOST:PORT", "Remote Agent listener (default HTTPS host, port 5443)", "controller"},
 	{"--remote DIR", "Serve HTTPS with credentials from DIR (use --plain)", "controller"},
+	{"--revoke", "Block new requests with the named key", "app-key"},
 	{"--rotate", "Replace the owner key. Restart the Controller to apply", "owner-key"},
 	{"--plain", "Run without the guided screen", "controller agent connect"},
 	{"--base-url URL", "Controller app URL ending in /v1", "connect"},
@@ -360,7 +385,7 @@ var options = []option{
 	{"--yes", "Prepare files without asking (scripts)", "setup"},
 	{"--config PATH", "JSON config (~/.config/mica-mesh/config.json)", "controller agent start status run doctor"},
 	{"--verbose", "Show check details", "doctor"},
-	{"-h, --help", "Show this help", "controller agent connect open start status run doctor setup version owner-key enrol invite revoke usage"},
+	{"-h, --help", "Show this help", "controller agent connect open start status run doctor setup version owner-key app-key enrol invite revoke usage"},
 }
 
 var commandSummaries = map[string]string{
@@ -368,6 +393,7 @@ var commandSummaries = map[string]string{
 	"invite":    "Usage: mica-mesh invite DIR HTTPS_ORIGIN\n\nIssue a ten-minute Agent invitation. Transfer it privately.\n",
 	"enrol":     "Usage: mica-mesh enrol INVITATION_FILE\n\nSave this Mac's remote Agent credential. The runtime stays stopped.\n",
 	"revoke":    "Usage: mica-mesh revoke DIR ENROLMENT_ID\n\nWithdraw an invitation or invalidate an Agent credential.\n",
+	"app-key":   "Usage: mica-mesh app-key [--revoke] DIR [NAME]\n\nOmit NAME to list app keys. Supply a new name to print its key once.\nUse a separate key per app. Keep it private.\n",
 	"owner-key": "Usage: mica-mesh owner-key [--rotate] DIR\n\nPrint the new owner API key once. Store it privately.\n",
 	"open": `Usage: mica-mesh open APP
 
@@ -378,7 +404,7 @@ Press O to open. Later runs check the saved model and open the app.
   llm     Chat with a separate history
   aider   Ask mode in a private folder with Git off
 
-For HTTPS, use the Controller owner key. LLM asks before saving a key
+For HTTPS, use an app key. LLM asks before saving a key
 in its own private keys.json. Press Ctrl-L to reuse it next time.
 `,
 	"connect": `Usage: mica-mesh connect [--base-url URL] [--plain [--test MODEL_ID]]
@@ -386,11 +412,12 @@ in its own private keys.json. Press Ctrl-L to reuse it next time.
 
 Choose this device or the Agent’s saved Controller (R).
 Paste a base URL or the full Chat Completions or Responses URL.
-For HTTPS, paste the owner key or use Ctrl-K for a private key file.
+For HTTPS, paste an app key or use Ctrl-K for a private key file.
 On macOS, K in Applications manages Keychain. Ctrl-R uses a saved key.
 Choose an app. Connect selects a single compatible model for review.
 Press S to save a separate profile for Codex, LLM or Aider Ask.
 Press O to open the app or use mica-mesh open APP later.
+Press P in Applications for privacy details.
 Press M for models and API details, then T to test a selected model.
 Availability updates every five seconds. R checks again.
 On the Controller picker, press P to view or remove saved profiles.
@@ -402,7 +429,8 @@ Use --app codex, llm, aider, chat or curl with --model to preview steps as JSON.
 `,
 	"controller": `Usage: mica-mesh controller [--local] [--plain] [options]
 
-Choose local or LAN access. Agents provide the models.
+Choose this device or Private LAN. Press P to pair Agents on Private LAN.
+Open LAN has no encryption. Use /privacy to check access.
 Use --local to start immediately on this device. Press L to confirm LAN access.
 A Agents · U Usage · L Logs. Use mica-mesh connect to test the API.
 --plain runs a foreground service. Use run to send prompts.
@@ -414,7 +442,7 @@ If a background Agent exists, this opens its controls.
 Choose a model, choose where the Controller runs, then review your choices.
 Use the arrow keys and Enter. Press Esc to go back.
 Use --local or --remote to open the workspace directly.
-For a remote Controller, use /enrol once with the owner's invitation file.
+For Private LAN or remote, use /enrol with a trusted invitation file.
 At review, press D for file details if setup needs your approval.
 Y prepares the model. S starts serving in this terminal.
 B reviews background serving on macOS with a local or remote Controller.
@@ -465,6 +493,7 @@ var examples = map[string]string{
 	"invite":     "umask 077\nmica-mesh invite /var/lib/mica-mesh https://mesh.example.org:8443 > invitation",
 	"enrol":      "mica-mesh enrol invitation",
 	"revoke":     "mica-mesh revoke /var/lib/mica-mesh ENROLMENT_ID",
+	"app-key":    "mica-mesh app-key /var/lib/mica-mesh editor",
 	"owner-key":  "mica-mesh owner-key /var/lib/mica-mesh",
 	"open":       "mica-mesh open codex\nmica-mesh open llm\nmica-mesh open aider",
 	"connect":    "mica-mesh connect\nmica-mesh connect --base-url https://mesh.example.org/v1\nmica-mesh connect --plain",

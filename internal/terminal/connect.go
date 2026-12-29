@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -39,6 +40,7 @@ const (
 	confirmLLMKey
 	manageKey
 	forgetKey
+	appPrivacy
 )
 
 type connectJob struct {
@@ -381,12 +383,12 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if key == "ctrl+l" && m.opening && m.profile.App == "llm" && m.key == "" {
 				value, err := (setup.Layout{}).LLMKey(m.profile)
 				if err != nil || value == "" {
-					m.notice = "No usable LLM key. Paste the owner key."
+					m.notice = "No usable LLM key. Paste the API key."
 					break
 				}
 				m.key = value
 			} else if key == "ctrl+k" && m.canUseFile() {
-				value, err := remote.ReadOwnerKeyFile(m.keyFile)
+				value, err := remote.ReadAPIKeyFile(m.keyFile)
 				if err != nil {
 					m.notice = err.Error()
 					break
@@ -397,7 +399,7 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 			if m.key == "" {
-				m.notice = "Enter the owner API key."
+				m.notice = "Enter the API key."
 				break
 			}
 			m.start("")
@@ -436,6 +438,11 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.keychainAction(key)
 		case chooseApp:
 			switch key {
+			case "p", "P":
+				if m.models != nil {
+					m.stopPoll()
+					m.step, m.notice, m.scroll = appPrivacy, "", 0
+				}
 			case "k", "K":
 				if m.canManageKey() {
 					m.stopPoll()
@@ -677,7 +684,7 @@ func (m *connectScreen) escape(exit bool) tea.Cmd {
 		} else {
 			m.step, m.guide = chooseApp, nil
 		}
-	case manageKey:
+	case manageKey, appPrivacy:
 		m.step = chooseApp
 	case forgetKey:
 		m.step = manageKey
@@ -848,7 +855,7 @@ func (m *connectScreen) settingsView() string {
 		}
 	}
 	if m.key != "" {
-		body += "\n" + m.styles.muted.Render("    API key            Owner key")
+		body += "\n" + m.styles.muted.Render("    API key            Required")
 	}
 	if !m.roomy() {
 		body += "\n" + limits
@@ -880,7 +887,7 @@ func (m *connectScreen) chatFieldsView() string {
 
 func (m *connectScreen) scrollable() bool {
 	switch m.step {
-	case enterKey, manageKey, forgetKey, appSettings, appGuide, previewFiles, chatFields, previewApp, savedApp, waitApp, disconnectApp, confirmLLMKey:
+	case enterKey, manageKey, forgetKey, appPrivacy, appSettings, appGuide, previewFiles, chatFields, previewApp, savedApp, waitApp, disconnectApp, confirmLLMKey:
 		return true
 	}
 	return false
@@ -914,25 +921,31 @@ func (m *connectScreen) content() (string, int) {
 		if !m.roomy() && len(choices) > 4 {
 			footer = "↑/↓ Select · Enter · P Apps · Esc"
 		}
+	case appPrivacy:
+		body = m.connectionPrivacy()
+		footer = "Esc Back"
 	case enterBase:
 		value := m.base
 		if len(value) > w-4 {
 			value = "…" + value[len(value)-w+5:]
 		}
 		body = m.heading("Controller URL", "App connection") + "\n\n› " + value + "▏\n\nUse the base URL or full endpoint."
+		if openLAN(m.base) {
+			body += "\n" + m.styles.waiting.Render("Unencrypted LAN · Use HTTPS")
+		}
 		footer = "Enter Continue · Ctrl-U Clear · Esc Back"
 	case manageKey:
 		body = m.heading("Keychain", "This Mac") + "\n" + m.base
-		body += "\n\nSave this Controller’s owner key.\nPress Ctrl-R at the key prompt to use it."
+		body += "\n\nSave this Controller’s API key.\nPress Ctrl-R at the key prompt to use it."
 		footer = "S Save · F Forget · Esc Back"
 	case forgetKey:
 		body = m.heading("Forget saved key?", "Keychain") + "\n" + m.base
 		body += "\n\nThis keeps app keys and the current session."
 		footer = "Y Forget · Esc Cancel"
 	case enterKey:
-		body = m.heading("Owner API key", "Session only") + "\n" + m.styles.muted.Render(m.base)
+		body = m.heading("API key", "Session only") + "\n" + m.styles.muted.Render(m.base)
 		if m.roomy() {
-			body += "\n\nPaste the key from the Controller owner."
+			body += "\n\nCheck the address. Paste a key issued for this app."
 		}
 		body += "\n› " + strings.Repeat("•", min(len(m.key), w-4)) + "▏"
 		footer = "Enter Connect · Ctrl-U Clear · Esc Back"
@@ -1043,4 +1056,22 @@ func (m *connectScreen) content() (string, int) {
 		content += "\n"
 	}
 	return content + "\n" + foot, last
+}
+
+func openLAN(base string) bool {
+	u, err := url.Parse(base)
+	return err == nil && u.Scheme == "http" && net.ParseIP(u.Hostname()).IsPrivate()
+}
+
+func (m *connectScreen) connectionPrivacy() string {
+	text := m.styles.accent.Bold(true).Render("Privacy") + "\n" + m.styles.muted.Render(m.base) + "\n\n"
+	switch {
+	case strings.HasPrefix(m.base, "https://"):
+		text += "HTTPS · Encrypted to the Controller. Use a separate API key for each app."
+	case openLAN(m.base):
+		text += m.styles.waiting.Render("Unencrypted LAN · Other devices may read or change traffic. Use HTTPS.")
+	default:
+		text += "Local API · The Controller may still send your request to another device."
+	}
+	return text + "\n\nThe Controller and serving Agent can read prompts, code, tool results and replies. Check /privacy on the Controller for the Agent connection.\n\nApps can save history and keys. Mica keeps no chat history."
 }

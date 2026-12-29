@@ -68,7 +68,7 @@ func chatGuide(base string, model Model) ([]Step, error) {
 	}
 	key := "Leave the key blank. If required, use local."
 	if strings.HasPrefix(base, "https://") {
-		key = "Enter the owner API key in your app."
+		key = "Enter the API key in your app."
 	}
 	return []Step{
 		{"Base URL", "Select Chat Completions. " + key, base},
@@ -81,7 +81,7 @@ func chatGuide(base string, model Model) ([]Step, error) {
 }
 
 const keyPrompt = `  set +x
-  printf 'Owner API key  ' >&2
+  printf 'API key  ' >&2
   IFS= read -rs mica_key || exit 1
   printf '\n' >&2`
 
@@ -92,7 +92,7 @@ func curlExample(base, model string) Step {
 	hint := "Run in zsh or Bash to send one text request."
 	if strings.HasPrefix(base, "https://") {
 		// Keep the key out of curl arguments and the parent shell.
-		hint = "Run in zsh or Bash. Enter the owner key at the hidden prompt."
+		hint = "Run in zsh or Bash. Enter the API key at the hidden prompt."
 		start = `(
 ` + keyPrompt + `
   printf 'Authorization: Bearer %s\n' "$mica_key" |
@@ -151,7 +151,7 @@ func aiderStart(base string) ([]Step, string) {
 	if strings.HasPrefix(base, "https://") {
 		steps = append(steps, Step{
 			"Set the key for this terminal",
-			"Run in a second terminal. Paste the owner key at the blank line and press Enter. Input is hidden. Skip if already set.",
+			"Run in a second terminal. Paste the API key at the blank line and press Enter. Input is hidden. Skip if already set.",
 			"read -rs MICA_MESH_API_KEY",
 		})
 		start = `AIDER_OPENAI_API_KEY="${MICA_MESH_API_KEY:?}" aider`

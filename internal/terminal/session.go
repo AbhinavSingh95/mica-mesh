@@ -135,6 +135,7 @@ func capacityFresh(at, now time.Time) bool {
 // The coordinator owns role transitions. Operation channels hold one terminal
 // result; replaceable progress lives in observations. No effect runs in tea.Cmd.
 type operationResult struct {
+	pairing      pairingState
 	background   *background.Status
 	kind         flow
 	enrolment    enrolment
@@ -348,9 +349,9 @@ func (s *session) checkRemote(a action) {
 // runtime port and serving rules chosen in this session.
 func (s *session) setNetwork(mode app.NetworkMode) {
 	cfg := &s.options.Config
-	if mode == app.Local {
+	if mode == app.Local || mode == app.PrivateLAN {
 		cfg.LocalDefaults(s.options.Role)
-	} else if s.options.Network == app.Local {
+	} else if s.options.Network == app.Local || s.options.Network == app.PrivateLAN {
 		initial := s.initial.Config
 		cfg.ControllerListen, cfg.ControllerAddress = initial.ControllerListen, initial.ControllerAddress
 		cfg.WorkerListen, cfg.HTTPListen = initial.WorkerListen, initial.HTTPListen
@@ -400,6 +401,11 @@ func invitationPath(input string) string {
 }
 
 func (s *session) completeOperation(r operationResult) {
+	if r.kind == managingPairing {
+		s.state.pairing = r.pairing
+		s.publish()
+		return
+	}
 	if r.kind == managingBackground {
 		s.applyBackground(r.background, r.err)
 		return
@@ -556,7 +562,7 @@ func (s *session) completeOperation(r operationResult) {
 	s.publish()
 }
 func (s *session) beginNetwork() {
-	if s.options.Network != app.LAN {
+	if s.options.Network != app.LAN && s.options.Network != app.PrivateLAN {
 		s.startRole()
 		return
 	}
@@ -577,7 +583,11 @@ func (s *session) beginNetwork() {
 				if o.Config.AdvertiseAddress != "" && v.IPv4 != o.Config.AdvertiseAddress {
 					continue
 				}
-				if ip := net.ParseIP(host); ip != nil && !ip.IsUnspecified() && ip.String() != v.IPv4 {
+				if o.Network == app.PrivateLAN {
+					if !net.ParseIP(v.IPv4).IsPrivate() {
+						continue
+					}
+				} else if ip := net.ParseIP(host); ip != nil && !ip.IsUnspecified() && ip.String() != v.IPv4 {
 					continue
 				}
 				filtered = append(filtered, v)
@@ -585,6 +595,9 @@ func (s *session) beginNetwork() {
 			r.interfaces = filtered
 			if len(filtered) == 0 {
 				r.err = errors.New("No usable LAN interface. Check your network connection.")
+				if o.Network == app.PrivateLAN {
+					r.err = errors.New("Join a private IPv4 network or start locally.")
+				}
 			}
 		}
 		out <- r
@@ -704,7 +717,18 @@ func (s *session) startRole() {
 		return "", errors.New("waiting for Controller selection")
 	}
 	go func() {
-		p, err := e.start(ctx, o.Config, o.Role, app.Options{Network: o.Network, ResolveController: resolver, RemoteDir: o.RemoteDir})
+		opts := app.Options{Network: o.Network, ResolveController: resolver, RemoteDir: o.RemoteDir}
+		if o.Network == app.PrivateLAN {
+			root, err := o.Layout.ManagedDataRoot()
+			if err != nil {
+				out <- operationResult{kind: starting, err: err}
+				return
+			}
+			opts.RemoteDir = filepath.Join(root, "Private LAN")
+			opts.PairListen = net.JoinHostPort(o.Config.AdvertiseAddress, "8443")
+			o.Config.AdvertiseAddress = ""
+		}
+		p, err := e.start(ctx, o.Config, o.Role, opts)
 		out <- operationResult{kind: starting, process: p, err: err}
 	}()
 }
@@ -795,6 +819,10 @@ func (s *session) handle(ctx context.Context, a action) error {
 		return nil
 	}
 	switch a.kind {
+	case listAccess, inviteAgent, revokeAccess:
+		if s.state.network == app.PrivateLAN && s.state.phase == running && s.operation == nil {
+			s.managePairing(a)
+		}
 	case backStep:
 		if s.state.role == config.RoleController && s.state.phase == choosingNetwork {
 			if s.state.step == noGuide {
@@ -826,7 +854,7 @@ func (s *session) handle(ctx context.Context, a action) error {
 		shortcut := !s.state.choosingSetup() && s.state.network == app.LAN
 		if s.state.role == config.RoleWorker && a.network == app.Remote && (s.state.step == connectionStep || shortcut) {
 			s.checkRemote(a)
-		} else if s.state.step == connectionStep && (a.network == app.Local || a.network == app.LAN) {
+		} else if s.state.step == connectionStep && (a.network == app.Local || a.network == app.LAN || a.network == app.PrivateLAN && s.state.role == config.RoleController) {
 			s.state.notice = ""
 			s.setNetwork(a.network)
 		}
@@ -1206,11 +1234,16 @@ func (s *session) applyPoll(p pollResult) {
 		s.state.startupVerified = p.agent.Report.RuntimeState == meshv1.RuntimeState_RUNTIME_STATE_READY
 	}
 	s.state.statusAt = p.started
+	joined := len(p.status.GetWorkers()) > len(s.state.status.GetWorkers())
 	s.state.status = p.status
 	s.state.statusError = p.err != nil
 	s.lastPoll = p.started
 	if p.err != nil {
 		s.state.status = nil
+	}
+	if joined && s.state.network == app.PrivateLAN && len(s.state.pairing.devices) > 0 && s.operation == nil {
+		s.managePairing(action{kind: listAccess})
+		return
 	}
 	s.publish()
 }

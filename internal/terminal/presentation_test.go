@@ -52,6 +52,7 @@ func TestControllerReviewKeepsSelectionAndNetworkWarningVisible(t *testing.T) {
 			t.Fatalf("unexpected Controller connection choices: %s", text)
 		}
 		m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 		requireAction(t, m, action{kind: setConnection, network: app.LAN})
 		m.state.step, m.state.phase = reviewStep, choosingNetwork
@@ -102,7 +103,7 @@ func TestRoleAndAgentActionsStayTogether(t *testing.T) {
 			want []string
 		}{
 			{modelStep, []string{"Choose a model", "1 of 3", "Qwen2.5 0.5B", "491.4 MB", "Qwen2.5 1.5B", "1.12 GB", "Qwen2.5 Coder 7B", "4.68 GB", "Fit unknown", "P Save profile", "Enter Continue", "Esc Back"}},
-			{connectionStep, []string{"Where is the Controller?", "2 of 3", "This device only", "Local network", "Remote Controller", "[R]", "Enter Continue", "Esc Back"}},
+			{connectionStep, []string{"Where is the Controller?", "2 of 3", "This device only", "Private LAN or remote", "Open LAN", "[R]", "Enter Continue", "Esc Back"}},
 			{reviewStep, []string{"Review setup", "3 of 3", "Stopped", "Qwen2.5 0.5B", "Local network", "Start serving", "Esc Back"}},
 		} {
 			m.state.step = step.step
@@ -1174,5 +1175,26 @@ func TestBackgroundReviewAndControls(t *testing.T) {
 		}
 		typeKeys(m, "sy")
 		requireAction(t, m, action{kind: controlBackground, value: "stop"})
+	}
+}
+
+func TestPairedAgentDirectsAppsToTheController(t *testing.T) {
+	m := newScreen(Options{Config: config.Default(), Role: config.RoleWorker, Network: app.Remote})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.state.phase = running
+	m.state.enrolment.info.PrivateLAN = true
+	m.state.enrolment.info.Address = "192.168.1.5:5443"
+	m.state.agent.Membership.Registered = true
+	text := ansi.Strip(m.View().Content)
+	if !strings.Contains(text, "On the Controller device") || !strings.Contains(text, "[P] Privacy") || strings.Contains(text, "API details") {
+		t.Fatal(text)
+	}
+	typeKeys(m, "p")
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "Both devices verify") || !strings.Contains(text, "serving Agent") {
+		t.Fatal(text)
+	}
+	m.activateCommand("status")
+	if text := ansi.Strip(m.View().Content); strings.Contains(text, "HTTPS base URL") {
+		t.Fatal(text)
 	}
 }

@@ -186,7 +186,7 @@ func (m *connectScreen) appsView() (string, string) {
 		footer += " · Enter " + action
 	}
 	if m.models != nil {
-		footer += " · M Models · R Recheck"
+		footer += " · M Models · P Privacy · R Recheck"
 	}
 	if m.canManageKey() {
 		footer += " · K Keychain"
@@ -213,6 +213,9 @@ func (m *connectScreen) appsView() (string, string) {
 		}
 	}
 	var b strings.Builder
+	if m.models != nil && openLAN(m.base) {
+		b.WriteString(m.styles.waiting.Render("Unencrypted LAN · Use HTTPS") + "\n")
+	}
 	if m.roomy() {
 		if m.models != nil {
 			line := spread(summary, m.styles.muted.Render(m.base), w)

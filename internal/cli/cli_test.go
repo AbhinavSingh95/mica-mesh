@@ -192,3 +192,29 @@ data: [DONE]
 		t.Fatalf("exit %d: %s %s", code, &out, &diag)
 	}
 }
+
+func TestAppKeyCommands(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "controller")
+	run := func(want int, args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if got := cli.Main(t.Context(), args, nil, &stdout, &stderr); got != want || strings.Contains(stderr.String(), "app.editor.") {
+			t.Fatalf("%s exit %d or leaked secret", args[0], got)
+		}
+		return stdout.String()
+	}
+	run(0, "owner-key", dir)
+	key := run(0, "app-key", dir, "editor")
+	if !strings.HasPrefix(key, "app.editor.") || run(0, "app-key", dir) != "editor\n" {
+		t.Fatal("expected one named key")
+	}
+	if run(1, "app-key", dir, "editor") != "" {
+		t.Fatal("duplicate key issued")
+	}
+	run(1, "app-key", dir, "../owner")
+	run(1, "app-key", "--revoke", dir)
+	run(0, "app-key", "--revoke", dir, "editor")
+	if run(0, "app-key", dir) != "" {
+		t.Fatal("revoked key still listed")
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/doctor"
 	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
+	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 )
@@ -868,5 +869,90 @@ func TestReopenBackgroundAgentKeepsWorkspaceOnStop(t *testing.T) {
 	got := h.await(t, func(s sessionSnapshot) bool { return s.background == nil && !s.operationBusy })
 	if got.phase != idle || got.step != reviewStep || got.network != app.Local || got.cfg.Model != cfg.Model || !got.cfg.MainsOnly || got.cfg.ContextTokens != 32768 || !got.modelPrepared {
 		t.Fatalf("wrong stopped workspace: %+v", got)
+	}
+}
+
+func TestPrivateLANGuide(t *testing.T) {
+	root := t.TempDir()
+	e := testEffects()
+	e.interfaces = func() ([]discovery.InterfaceAddress, error) {
+		return []discovery.InterfaceAddress{{Name: "public", IPv4: "192.0.2.5"}, {Name: "wifi", IPv4: "192.168.2.3"}}, nil
+	}
+	start := e.start
+	e.start = func(ctx context.Context, c config.Config, r config.Role, o app.Options) (*roleHandle, error) {
+		if o.PairListen != "192.168.2.3:8443" || o.Network != app.PrivateLAN || o.RemoteDir != filepath.Join(root, "Private LAN") || config.ValidateLocal(c, r) != nil {
+			return nil, errors.New("unsafe listeners")
+		}
+		h, err := start(ctx, c, r, o)
+		if err != nil {
+			return nil, err
+		}
+		h.endpoint = o.PairListen
+		h.pairing, err = remote.OpenAuthority(o.RemoteDir)
+		return h, err
+	}
+	h := startSession(t, Options{Config: config.Default(), Role: config.RoleController, GuidedSetup: true, Layout: setup.Layout{DataRoot: root}}, e)
+	h.await(t, func(s sessionSnapshot) bool { return s.step == connectionStep })
+	h.act(action{kind: setConnection, network: app.PrivateLAN})
+	s := h.await(t, func(s sessionSnapshot) bool { return s.phase == choosingNetwork })
+	if len(s.interfaces) != 1 || s.interfaces[0].Name != "wifi" {
+		t.Fatal("wrong interfaces")
+	}
+	m := newScreen(Options{})
+	m.state = s
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	text := m.View().Content
+	if !strings.Contains(text, "192.168.2.3") || !strings.Contains(text, "L Start on LAN") || strings.Contains(text, "unencrypted") {
+		t.Fatal(text)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.controls.actions) > 0 {
+		t.Fatal("opened LAN without consent")
+	}
+	typeKeys(m, "l")
+	requireAction(t, m, action{kind: acceptNetwork})
+	h.act(action{kind: acceptNetwork})
+	m.state = h.await(t, func(s sessionSnapshot) bool { return s.phase == running })
+	if m.peerCommand() != "" || !strings.Contains(m.View().Content, "Pairing") {
+		t.Fatal(m.View().Content)
+	}
+	typeKeys(m, "p")
+	requireAction(t, m, action{kind: listAccess})
+	typeKeys(m, "i")
+	requireAction(t, m, action{kind: inviteAgent})
+	h.act(action{kind: inviteAgent})
+	m.state = h.await(t, func(s sessionSnapshot) bool { return s.pairing.created != "" })
+	file := m.state.pairing.created
+	data, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(data), "192.168.2.3:8443") {
+		t.Fatal("missing private invitation")
+	}
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("unsafe invitation permissions")
+	}
+	for _, size := range []tea.WindowSizeMsg{{Width: 40, Height: 12}, {Width: 80, Height: 24}, {Width: 200, Height: 60}} {
+		m.Update(size)
+		text := m.View().Content
+		if strings.Contains(text, "Token") || !strings.Contains(text, "C Copy path") || !strings.Contains(text, "X Revoke") {
+			t.Fatal(text)
+		}
+	}
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'c'})
+	if cmd == nil || fmt.Sprint(cmd()) != file {
+		t.Fatal("clipboard should receive only the file path")
+	}
+	typeKeys(m, "x")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.revokeID != "" || m.panelKind != pairingPanel || len(m.controls.actions) != 0 {
+		t.Fatal("cancel changed access")
+	}
+	typeKeys(m, "xy")
+	requireAction(t, m, action{kind: revokeAccess, value: m.state.pairing.devices[0].ID})
+	h.act(action{kind: revokeAccess, value: m.state.pairing.devices[0].ID})
+	h.await(t, func(s sessionSnapshot) bool {
+		return len(s.pairing.devices) == 0 && s.pairing.notice == "Access revoked."
+	})
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("withdrawn invitation file still present")
 	}
 }

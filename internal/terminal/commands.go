@@ -22,6 +22,8 @@ const (
 	backgroundPanel
 	stopBackgroundPanel
 	agentsPanel
+	pairingPanel
+	privacyPanel
 	usagePanel
 	logsPanel
 	diagnosisPanel
@@ -35,6 +37,12 @@ type menuCommand struct{ name, description, unavailable string }
 // status poller, runtime, or log owner.
 func (m *screen) commands() []menuCommand {
 	commands := []menuCommand{{"status", "Show role health and addresses", ""}}
+	if m.state.role != 0 {
+		commands = append(commands, menuCommand{"privacy", "See who can read your requests", ""})
+	}
+	if m.state.network == app.PrivateLAN && m.state.phase == running {
+		commands = append(commands, menuCommand{"pairing", "Invite an Agent or revoke access", ""})
+	}
 	if m.state.role == config.RoleController || m.state.network == app.Remote {
 		commands = append(commands, menuCommand{"api", "Show API details for apps", ""})
 	}
@@ -135,6 +143,7 @@ func (m *screen) matchingCommands() []menuCommand {
 
 func (m *screen) openPanel(panel panelKind) {
 	m.panelKind, m.scroll = panel, 0
+	m.revokeID = ""
 	m.menu, m.editing, m.logsPaused = false, false, false
 	m.notice = ""
 	if panel == logsPanel && m.console != nil {
@@ -155,6 +164,11 @@ func (m *screen) activateCommand(name string) {
 		m.send(action{kind: toggleMains})
 	case "activity":
 		m.send(action{kind: toggleActivity})
+	case "privacy":
+		m.openPanel(privacyPanel)
+	case "pairing":
+		m.openPanel(pairingPanel)
+		m.send(action{kind: listAccess})
 	case "enrol":
 		m.editing, m.input = true, enrolAgent
 		m.prompt.Reset()
@@ -289,13 +303,14 @@ func (m *screen) connectionChoices() []connectionChoice {
 	if m.state.role == config.RoleController {
 		return []connectionChoice{
 			{app.Local, "This device only", "Run an Agent in a second terminal."},
-			{app.LAN, "Local network (LAN)", "Allow Agents on your trusted network."},
+			{app.PrivateLAN, "Private LAN", "Invite Agents over an encrypted connection."},
+			{app.LAN, "Open LAN · unencrypted", "Any device on this network can join."},
 		}
 	}
 	return []connectionChoice{
 		{app.Local, "This device only", "Run the Controller in another terminal."},
-		{app.LAN, "Local network (LAN)", "Find a Controller on a trusted network."},
-		{app.Remote, "Remote Controller  [R]", "Use a saved connection or an invitation file."},
+		{app.Remote, "Private LAN or remote  [R]", "Use an invitation file or a saved connection."},
+		{app.LAN, "Open LAN · unencrypted", "Find a Controller without verifying its identity."},
 	}
 }
 

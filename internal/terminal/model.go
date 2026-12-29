@@ -37,6 +37,7 @@ const (
 	checkingRemote
 	enrolling
 	managingBackground
+	managingPairing
 )
 
 // Setup choices are separate from the operation in progress. A file check or
@@ -67,6 +68,9 @@ const (
 	changeAddress
 	changePort
 	enrolAgent
+	listAccess
+	inviteAgent
+	revokeAccess
 	selectModel
 	toggleMains
 	toggleActivity
@@ -98,6 +102,7 @@ func newControls() controls {
 }
 
 type sessionSnapshot struct {
+	pairing                    pairingState
 	background                 *background.Status
 	manualRuntime              bool
 	backgroundIssue            string
@@ -146,8 +151,10 @@ func (m *screen) canSelectModel() bool {
 
 type observationMsg struct{}
 type screen struct {
-	login bool
-	state sessionSnapshot
+	pairIndex int
+	revokeID  string
+	login     bool
+	state     sessionSnapshot
 	display
 	selection int
 	prompt    textarea.Model
@@ -330,6 +337,18 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		previous := m.state
 		m.state = m.mailbox.snapshot()
 		m.updateSelection(previous)
+		if m.panelKind == pairingPanel {
+			devices := m.state.pairing.devices
+			m.pairIndex = min(m.pairIndex, max(0, len(devices)-1))
+			if path := m.state.pairing.created; path != "" && path != previous.pairing.created {
+				for i, item := range devices {
+					if item.Invitation == path {
+						m.pairIndex = i
+					}
+				}
+				m.scroll = 0
+			}
+		}
 		if (previous.background == nil) != (m.state.background == nil) || previous.role != m.state.role || previous.step == reviewStep && m.state.step == connectionStep {
 			m.openPanel(homePanel)
 			m.prompt.Reset()
@@ -362,6 +381,13 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.menu {
 			m.menuKey(v)
+			break
+		}
+		if m.panelKind == pairingPanel && m.revokeID != "" {
+			if !v.IsRepeat && (key == "y" || key == "Y") {
+				m.send(action{kind: revokeAccess, value: m.revokeID})
+			}
+			m.revokeID = ""
 			break
 		}
 		if key == "/" && !m.editing {
@@ -423,6 +449,12 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if key == "f3" {
 			if m.state.phase != stopping {
 				m.activateCommand("roles")
+			}
+			break
+		}
+		if m.panelKind == pairingPanel {
+			if !v.IsRepeat && !m.state.operationBusy && m.width >= 40 && m.height >= 12 {
+				return m, m.pairingKey(key)
 			}
 			break
 		}
@@ -541,6 +573,10 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
+		if m.state.enrolment.info.PrivateLAN && m.state.phase == running && strings.EqualFold(key, "p") {
+			m.activateCommand("privacy")
+			break
+		}
 		if m.state.role == config.RoleWorker && m.state.network == app.Remote && (key == "a" || key == "A") {
 			m.activateCommand("api")
 			break
@@ -563,6 +599,8 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.activateCommand("remote")
 			case key == "m" || key == "M":
 				m.activateCommand("model")
+			case (key == "e" || key == "E") && m.state.network == app.Remote && m.state.enrolment.info.Address != "":
+				m.activateCommand("enrol")
 			case key == "enter" && m.state.needsEnrolment():
 				m.activateCommand("enrol")
 			case key == "enter" && !m.state.modelPrepared:
@@ -579,6 +617,10 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.state.role == config.RoleController && m.state.phase == running && !v.IsRepeat {
 			switch key {
+			case "p", "P":
+				if m.state.network == app.PrivateLAN {
+					m.activateCommand("pairing")
+				}
 			case "a", "A":
 				m.activateCommand("agents")
 			case "l", "L":

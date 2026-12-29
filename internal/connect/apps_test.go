@@ -91,7 +91,7 @@ func TestChatAppFieldsUseTheSelectedLimits(t *testing.T) {
 		key, input, output, context, bytes string
 	}{
 		{LocalURL, Model{ID: "small", Context: 2048, InputBytes: 16384, Output: 512}, "blank", "1536", "512", "2048", "16384"},
-		{"https://mesh.example/v1", Model{ID: "coder", Context: 32768, InputBytes: 131072, Output: 256, Capacity: &Capacity{Ready: 1, ReadyContext: 8192}}, "owner", "32512", "256", "32768", "131072"},
+		{"https://mesh.example/v1", Model{ID: "coder", Context: 32768, InputBytes: 131072, Output: 256, Capacity: &Capacity{Ready: 1, ReadyContext: 8192}}, "API key", "32512", "256", "32768", "131072"},
 	} {
 		steps, err := Guide("chat", tc.base, tc.model)
 		if err != nil {

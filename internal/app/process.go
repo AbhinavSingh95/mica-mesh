@@ -9,18 +9,20 @@ import (
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/controller"
 	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
+	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/worker"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"google.golang.org/grpc"
 )
 
-// NetworkMode selects LAN discovery or explicit loopback connections.
+// NetworkMode selects the listeners and trust policy for one process.
 type NetworkMode int
 
 const (
 	LAN NetworkMode = iota
 	Local
 	Remote
+	PrivateLAN // Controller only. Invited Agents use the Remote session transport.
 )
 
 // OwnerPause is separate from automatic power and activity rules.
@@ -32,8 +34,9 @@ const OwnerPause = "Paused by owner"
 // Local bypasses this override and all LAN discovery effects.
 type Options struct {
 	Paused            func() bool // Optional owner pause. Active requests keep their slot.
+	PairListen        string      // Private LAN enrolment listener on one selected interface.
 	SessionListen     string      // Remote Controller mutual TLS listener.
-	RemoteDir         string      // Controller credentials when Network is Remote.
+	RemoteDir         string      // Private directory for this role’s credentials.
 	Network           NetworkMode
 	ResolveController func(context.Context, string) (string, error)
 }
@@ -55,6 +58,7 @@ type Process struct {
 	cancel                      context.CancelFunc
 	done                        chan struct{}
 	err                         error // Written once before done closes; readers first wait for done.
+	pairing                     *remote.Authority
 	controllerAddress           string
 	advertisedControllerAddress string
 	advertiseErr                error // Why Agents cannot discover this Controller; nil when advertised.
@@ -70,6 +74,9 @@ type Process struct {
 	endpoint                    string
 	membership                  worker.MembershipStatus
 }
+
+// Pairing is available only to a private LAN Controller owner.
+func (p *Process) Pairing() *remote.Authority { return p.pairing }
 
 // ControllerRequests reports session totals for a running Controller.
 func (p *Process) ControllerRequests() controller.RequestCounts { return p.controller.Requests() }

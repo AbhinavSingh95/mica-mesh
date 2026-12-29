@@ -36,6 +36,10 @@ func (m *screen) View() tea.View {
 			title += "  " + m.styles.muted.Render("Setup")
 		} else if m.state.network == app.Local {
 			title += "  " + m.styles.muted.Render("Local")
+		} else if m.state.network == app.PrivateLAN || m.state.enrolment.info.PrivateLAN {
+			title += "  " + m.styles.muted.Render("Private LAN")
+		} else if m.state.needsEnrolment() {
+			title += "  " + m.styles.muted.Render("Invitation")
 		} else if m.state.network == app.Remote {
 			title += "  " + m.styles.muted.Render("Remote")
 		} else {
@@ -71,6 +75,10 @@ func (m *screen) View() tea.View {
 			controls = "↑/↓ Select · Enter Choose · " + m.profileShortcut() + " · Esc Back · PgUp/PgDn Details"
 		}
 		body = m.panel(m.modelView(), controls, budget)
+	case m.panelKind == pairingPanel:
+		body = m.pairingView(budget)
+	case m.panelKind == privacyPanel:
+		body = m.panel(m.privacyView(), m.panelControls(), budget)
 	case m.panelKind == usagePanel:
 		body = m.homeMenu(m.usageView(), "Esc Back · / Commands · "+m.exitHint(), budget)
 	case m.panelKind == apiPanel:
@@ -93,7 +101,7 @@ func (m *screen) View() tea.View {
 			} else {
 				label += "\nDrag the file here or paste its path."
 				if m.roomy() {
-					label += "\nThe owner issues this file with mica-mesh invite. It works once for 10 minutes."
+					label += "\nUse a file from a trusted Controller. It works once for 10 minutes."
 				}
 			}
 		}
@@ -308,7 +316,14 @@ func (m *screen) networkView(budget int) string {
 	}
 	text := m.section("Network access")
 	footer := "Esc Back"
-	if m.state.role == config.RoleController {
+	private := m.state.network == app.PrivateLAN
+	if private {
+		footer = "M Start locally · Esc Back"
+		text = m.heading("Choose a network", "Only invited Agents can join.")
+		if m.roomy() {
+			text += gap + "Agent traffic is encrypted. Apps stay on this device."
+		}
+	} else if m.state.role == config.RoleController {
 		if m.state.step == reviewStep {
 			text = m.heading("LAN access", "Confirm connection")
 			footer = "M Start locally · Esc Back"
@@ -327,12 +342,14 @@ func (m *screen) networkView(budget int) string {
 	if m.roomy() {
 		warning = "Use a trusted LAN. Mesh traffic is unencrypted."
 	}
-	text += gap + m.styles.waiting.Render(warning)
+	if !private {
+		text += gap + m.styles.waiting.Render(warning)
+	}
 	footer = m.styles.selected.Bold(true).Render(" L Start on LAN ") + " · " + footer
 	if len(choices) > 1 {
 		footer = "↑/↓ Select · " + footer
 	}
-	if m.roomy() {
+	if m.roomy() && !private {
 		text += gap + m.styles.muted.Render("Address to share on the LAN")
 	}
 	// Keep the selected address and the confirmation key visible together.
@@ -384,7 +401,7 @@ func (m *screen) phaseLabel() string {
 // peerCommand uses the running Controller's actual bound port. Only numeric
 // endpoints from the current session may appear in a copyable command.
 func (m *screen) peerCommand() string {
-	if m.state.network == app.Remote {
+	if m.state.network == app.Remote || m.state.network == app.PrivateLAN {
 		return ""
 	}
 	local := m.state.network == app.Local
@@ -498,7 +515,14 @@ func (m *screen) controllerView(budget int) string {
 			m.styles.muted.Render("API   ")+cleanText(m.state.apiBaseURL)+"  "+m.styles.accent.Render("/api"),
 			m.styles.muted.Render("Test  ")+m.styles.accent.Render(m.connectCommand()))
 	}
-	return m.homeMenu(strings.Join(rows, "\n"), "A Agents · U Usage · L Logs · / Commands · "+m.exitHint(), budget)
+	footer := "A Agents · U Usage · L Logs · / Commands · " + m.exitHint()
+	if m.state.network == app.PrivateLAN {
+		footer = m.shortcut("P", "Pairing") + " · A Agents · / Commands · " + m.exitHint()
+		if m.roomy() {
+			rows = append(rows, m.styles.muted.Render("Encrypted Agent links · Apps on this device · /privacy"))
+		}
+	}
+	return m.homeMenu(strings.Join(rows, "\n"), footer, budget)
 }
 
 // Diagnosis uses the normal status feed; checking files must not freeze health
@@ -725,8 +749,13 @@ func (m *screen) reviewSettings() string {
 	mode := "Local network"
 	if m.state.network == app.Local {
 		mode = "This device only"
+	} else if m.state.needsEnrolment() {
+		mode = "Invitation required"
 	} else if m.state.network == app.Remote {
 		mode = "Remote"
+		if m.state.enrolment.info.PrivateLAN {
+			mode = "Private LAN · encrypted"
+		}
 	}
 	out := m.styles.muted.Render("Model       ") + cleanText(modelName(m.state.cfg.Model))
 	out += "\n" + m.styles.muted.Render("Context     ") + m.state.contextLabel()
@@ -809,6 +838,9 @@ func (m *screen) idleWorkspace(budget int) string {
 		}
 		footer = "[S] Start with prepared files · " + footer
 	}
+	if m.state.phase == idle && m.state.network == app.Remote && m.state.enrolment.info.Address != "" {
+		out += "\n" + m.shortcut("E", "Use another invitation")
+	}
 	if m.state.startupVerified {
 		out += "\n" + m.styles.ready.Render("✓ Startup verified this session")
 	}
@@ -884,12 +916,16 @@ func (m *screen) liveAgentView(budget int) string {
 		}
 	}
 	if m.state.phase == running {
-		if m.state.network == app.Remote {
+		if m.state.enrolment.info.PrivateLAN {
+			footer = m.shortcut("P", "Privacy") + " · " + footer
+		} else if m.state.network == app.Remote {
 			footer = m.shortcut("A", "API details") + " · " + footer
 		}
 		switch {
 		case m.state.agent.Membership.Registered && m.roomy():
-			if m.state.network == app.Local || m.state.network == app.Remote && m.state.enrolment.info.APIBaseURL != "" {
+			if m.state.enrolment.info.PrivateLAN {
+				out += "\n\n" + m.styles.muted.Render("On the Controller device  ") + m.styles.accent.Render("mica-mesh connect")
+			} else if m.state.network == app.Local || m.state.network == app.Remote && m.state.enrolment.info.APIBaseURL != "" {
 				out += "\n\n" + m.styles.muted.Render("New terminal  ") + m.styles.accent.Render("mica-mesh connect")
 			} else {
 				out += "\n\n" + m.styles.muted.Render("Leave this terminal open. Use /status for details or /stop to stop serving.")
@@ -902,7 +938,7 @@ func (m *screen) liveAgentView(budget int) string {
 				}
 				out += "\n" + where + "\n" + m.commandExample(command)
 				if m.state.network == app.LAN {
-					out += "\nIf asked, choose Local network (LAN)."
+					out += "\nIf asked, choose Open LAN only on a trusted network."
 				}
 			} else if m.state.network == app.Remote {
 				if m.state.agent.Membership.Problem == "" {
@@ -1053,7 +1089,9 @@ func (m *screen) agentDetails() string {
 		connections = [][2]string{{"Outbound session", controller}}
 		if info.Address != "" && info.Address == controller {
 			api := info.APIBaseURL
-			if api == "" {
+			if info.PrivateLAN {
+				api = "On the Controller device"
+			} else if api == "" {
 				api = "Ask the owner for the HTTPS base URL"
 			}
 			connections = append(connections, [2]string{"Application API", api}, [2]string{"Credential expiry", info.ExpiresAt.Local().Format("02 Jan 2006")})

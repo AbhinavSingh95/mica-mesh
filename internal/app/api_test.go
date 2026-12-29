@@ -142,12 +142,16 @@ func TestControllerExplainsRejectedChatRequests(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		body, err := io.ReadAll(r.Body)
 		r.Body.Close()
+		if err != nil || !strings.Contains(string(body), tc.detail) {
+			t.Errorf("HTTP %d response missing %q", r.StatusCode, tc.detail)
+		}
 		id := r.Header.Get("X-Request-Id")
 		got := logs.String()
 		if r.StatusCode != tc.status || id == "" || strings.Count(got, id) != 1 ||
 			!strings.Contains(got, fmt.Sprintf("http_status=%d", tc.status)) || !strings.Contains(got, tc.code) ||
-			!strings.Contains(got, tc.detail) || strings.Contains(got, "private-") {
+			strings.Contains(got, tc.detail) || strings.Contains(got, "private-") {
 			t.Errorf("HTTP %d, request %q, log %q", r.StatusCode, id, got)
 		}
 	}

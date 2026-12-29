@@ -23,7 +23,7 @@ Mica Mesh is a release candidate. The latest candidate is `0.1.0-rc.15`.
 
 An Intel Mac (macOS 12 or later) can run the Controller with a plain CLI built from source. CI checks this build on an Intel runner, and it passed the two-Mac test as the Controller. See [development](development.md) to build it and the [two-Mac test](two-mac-test.md) to use it.
 
-The LAN setup in this guide uses a trusted network. For an Agent on another network, follow the [remote Controller setup](api.md#remote-controller).
+Use Private LAN in the development build to connect two trusted devices. For an Agent on another network, follow the [remote Controller setup](api.md#remote-controller).
 
 ## Install the package
 
@@ -124,7 +124,7 @@ Choose **Chat apps** to copy individual settings or **curl** for a test command.
 For manual setup, select **OpenAI-compatible Chat Completions** in your app. From **Applications**, press **M**. Choose a model if prompted. Use these shortcuts on the model settings screen.
 
 1. Press **B** to copy the base URL ending in `/v1`. If the app asks for a full endpoint, press **C** to copy the URL ending in `/v1/chat/completions`.
-2. For local use, leave the API key blank. If the app requires a value, enter `local`. For a remote Controller, use the HTTPS URL and the owner key.
+2. For local use, leave the API key blank. If the app requires a value, enter `local`. For a remote Controller, use the HTTPS URL and an app key.
 3. Refresh the app's model list. If the app needs a model ID, press **M** in Connect and paste the ID into the app.
 4. Select text chat. Leave tools and vision off. Set the output limit to 512 tokens or less. Send a short prompt.
 
@@ -165,12 +165,12 @@ To reuse prepared files, press **S** at **Review setup** or in the workspace. Th
 Use a build with remote support. The earlier `0.1.0-rc.15` package does not have these controls. The Controller runs on the owner's Linux server. You only need the Agent terminal on this Mac.
 
 1. Run `mica-mesh` and choose **Agent**. Select the model your app will request. Press **Enter**.
-2. At **Where is the Controller?**, choose **Remote Controller** or press **R**. The Agent checks for a saved credential on this Mac.
+2. At **Where is the Controller?**, choose **Private LAN or remote** or press **R**. The Agent checks for a saved credential on this Mac.
 3. At **Review setup**, check the Controller address. If you see **Join a Controller**, ask the owner for a fresh invitation file. Press **Enter**, drag the file into the terminal and press **Enter** again. You can also paste the file path. The invitation works once and expires after ten minutes.
 4. The Agent checks its local files. **Prepared** means you can go straight to step 5. **Local copy found** means this version needs to verify your copy. **Download needed** means the model is missing. Press **D** for the source, exact size and destination. Press **Esc** to return, then **Y** to approve preparation.
 5. Press **S** to serve in this terminal, or **B** then **Enter** to [run in the background](cli.md#background-agent). The Agent connects out to the Controller. Wait for **Serving**.
 6. In a new terminal, run `mica-mesh connect`. On the enrolled Mac, press **R** for **Remote Controller**. On another device, paste the **Base URL** from the Agent’s **A** menu. The **Agent link** uses a separate port.
-7. Check the HTTPS address. Enter the owner API key or press **Ctrl-K** if a [private key file](cli.md#connect) is available. The invitation only enrols the Agent.
+7. Check the HTTPS address. Enter the API key or press **Ctrl-K** if a [private key file](cli.md#connect) is available. The invitation only enrols the Agent.
 8. Select your app for [setup instructions](cli.md#app-guides). To test the connection, press **M** from **Applications**, choose a model if prompted and press **T**.
 
 If an older connection lacks the app URL, ask the owner for the HTTPS base URL ending in `/v1`.
@@ -181,7 +181,20 @@ Use `/stop` to stop serving. Next time, run `mica-mesh agent --remote` to open t
 
 ## Use two Macs on a LAN
 
-In this example, the Controller runs on one Mac and the Agent runs on another Mac. Both Macs must be on the same LAN. See the [two-Mac test](two-mac-test.md) for a complete test procedure.
+Use the development build on both devices. Choose a trusted Agent. It can read the requests it serves. Run your app on the Controller device.
+
+1. Run `mica-mesh controller`. Choose **Private LAN**. Check the private IPv4 address and press **L** to start.
+2. Press **P** for **Pairing**, then **I** to invite one Agent. Press **C** to copy the file path. In Finder, use **Shift-Command-G** and paste the path to locate the file.
+3. Send only the `.mica` file to the Agent through a trusted private channel. It works once for ten minutes. Keep the Controller running.
+4. On the Agent, run `mica-mesh agent`. Choose a model and **Private LAN or remote**. Press **Enter** to join. If you already have a saved Controller, press **E** to change it. Drag in the file and press **Enter**. Successful pairing replaces the saved connection.
+5. Review any download, then press **S** to serve. On the Controller, press **R** in **Pairing** to refresh. Compare the first eight characters of the enrolment ID with `/status` on the Agent.
+6. Run `mica-mesh connect` on the Controller device. Choose **This device**. Use **P** in **Applications** to see how your data travels.
+
+The Controller accepts invitations on TCP 8443 and encrypted Agent sessions on TCP 5443. It keeps app and control access on loopback. If the address changes, issue a fresh invitation. To withdraw an invitation or remove a device, press **P** on the Controller, select its ID with **←/→**, then press **X** and confirm with **Y**.
+
+## Open LAN for compatibility
+
+Open LAN allows unverified devices and sends requests without encryption. Use it only on a trusted network with non-sensitive data. See the [two-Mac test](two-mac-test.md) for the original discovery checks.
 
 ### Start the Controller
 
@@ -191,7 +204,7 @@ In this example, the Controller runs on one Mac and the Agent runs on another Ma
    mica-mesh controller
    ```
 
-2. At **Controller access**, choose **Local network (LAN)**.
+2. At **Controller access**, choose **Open LAN · unencrypted**.
 3. At **LAN access**, check the listener and app API addresses. Select the interface that connects the two Macs.
 4. Use a trusted LAN. Mesh traffic is unencrypted. Press **L** to start on the LAN.
 5. Type `/agents` in the Controller for the Agent command with the selected address. Use `/status` to see the **Controller endpoint**.
@@ -204,7 +217,7 @@ In this example, the Controller runs on one Mac and the Agent runs on another Ma
    mica-mesh agent
    ```
 
-2. Choose the model to serve. Select **Local network (LAN)**.
+2. Choose the model to serve. Select **Open LAN · unencrypted**.
 3. At **Review setup**, confirm the model and connection. If preparation is needed, press **D** for file details, **Esc** to return and **Y** to approve.
 4. Press **S** to start. At **Network access**, select the interface that connects the two Macs. Press **L** to confirm LAN access.
 5. The Agent starts its runtime and looks for a Controller on the LAN.

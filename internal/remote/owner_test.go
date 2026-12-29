@@ -121,7 +121,7 @@ func TestControllerStateHasOneWriter(t *testing.T) {
 	}
 }
 
-func TestReadOwnerKeyFile(t *testing.T) {
+func TestReadAPIKeyFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "controller")
 	key, err := IssueOwnerKey(dir, false)
 	if err != nil {
@@ -131,7 +131,7 @@ func TestReadOwnerKeyFile(t *testing.T) {
 	if err := os.WriteFile(file, []byte(key+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ReadOwnerKeyFile(file); err != nil || got != key {
+	if got, err := ReadAPIKeyFile(file); err != nil || got != key {
 		t.Fatal("cannot use private copy of issued key")
 	}
 	link := file + ".link"
@@ -140,7 +140,7 @@ func TestReadOwnerKeyFile(t *testing.T) {
 	}
 	reject := func(path string) {
 		t.Helper()
-		got, err := ReadOwnerKeyFile(path)
+		got, err := ReadAPIKeyFile(path)
 		if got != "" || err == nil || strings.Contains(err.Error(), key) || strings.Contains(err.Error(), path) {
 			t.Fatal("unsafe credential accepted or exposed")
 		}
@@ -157,4 +157,32 @@ func TestReadOwnerKeyFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	reject(file)
+}
+
+func TestAppKeyVerifierAndPrivateCopy(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "controller")
+	if _, err := IssueOwnerKey(dir, false); err != nil {
+		t.Fatal(err)
+	}
+	key, err := IssueAppKey(dir, "work-chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "app-work-chat.sha256")
+	if data, err := os.ReadFile(path); err != nil || strings.Contains(string(data), key) {
+		t.Fatal("expected a verifier only")
+	}
+	client := filepath.Join(t.TempDir(), "owner.key")
+	if err := os.WriteFile(client, []byte(key), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadAPIKeyFile(client); err != nil || got != key {
+		t.Fatal("cannot load an app key")
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if AcceptsAppKey(dir, key) {
+		t.Fatal("accepted insecure verifier file")
+	}
 }
