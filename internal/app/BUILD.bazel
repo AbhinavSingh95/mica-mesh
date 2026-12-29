@@ -4,6 +4,7 @@ go_library(
     name = "app",
     srcs = [
         "app.go",
+        "identity.go",
         "process.go",
     ],
     importpath = "github.com/AbhinavSingh95/mica-mesh/internal/app",

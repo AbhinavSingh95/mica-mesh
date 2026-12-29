@@ -31,7 +31,7 @@ type command struct {
 	remoteDir           string
 	sessionListen       string
 	remoteAgent, login  bool
-	rotate              bool
+	rotate, revoke      bool
 	cfg                 config.Config
 	roles               config.Role
 	assets              config.AssetFields
@@ -42,7 +42,7 @@ type command struct {
 
 func parse(args []string) (command, error) {
 	c := command{name: args[0]}
-	if !slices.Contains([]string{"controller", "agent", "connect", "start", "status", "run", "setup", "doctor", "owner-key", "invite", "revoke", "enrol", "usage"}, c.name) {
+	if !slices.Contains([]string{"controller", "agent", "connect", "start", "status", "run", "setup", "doctor", "owner-key", "app-key", "invite", "revoke", "enrol", "usage"}, c.name) {
 		return c, unknownCommand(c.name)
 	}
 	f := flag.NewFlagSet(c.name, flag.ContinueOnError)
@@ -91,6 +91,17 @@ func parse(args []string) (command, error) {
 			return c, nil
 		}
 		return c, fmt.Errorf("see mica-mesh %s --help", c.name)
+	}
+	if c.name == "app-key" {
+		f.BoolVar(&c.revoke, "revoke", false, "revoke a named app key")
+		if err := f.Parse(args[1:]); err != nil {
+			return c, err
+		}
+		if f.Arg(0) == "" || f.NArg() > 2 || (c.revoke || f.NArg() == 2) && f.Arg(1) == "" {
+			return c, errors.New("see mica-mesh app-key --help")
+		}
+		c.remoteDir, c.appName = f.Arg(0), f.Arg(1)
+		return c, nil
 	}
 	if c.name == "owner-key" || c.name == "usage" {
 		if c.name == "owner-key" {

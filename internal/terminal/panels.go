@@ -68,7 +68,7 @@ func (m *screen) commandMenuView(budget int) (string, *tea.Cursor) {
 func (m *screen) helpView() string {
 	text := m.section("Help") + "\n\nRun one role in each terminal.\nController routes requests. Agent runs the model.\nUse mica-mesh connect in another terminal to test the API.\n\nType / to find a command. Use ↑/↓, Tab and Enter.\n"
 	if m.state.role == config.RoleController && m.state.step != noGuide {
-		text = m.section("Controller access") + "\n\nEnter starts local access. For a trusted LAN, select an address and press L.\n" +
+		text = m.section("Controller access") + "\n\nEnter starts local access. Use Private LAN to invite Agents. Choose an address and press L, then P for Pairing.\n" +
 			"Agents provide the models. Use /agents to connect one.\n"
 	}
 	if m.state.role == config.RoleWorker {
@@ -78,9 +78,11 @@ func (m *screen) helpView() string {
 				"At model selection, P saves a local hardware profile. This is optional.\n" +
 				"Memory estimates include runtime buffers and context. ! marks models with limited memory.\n" +
 				"Choose where the Controller runs. It sends requests to this Agent.\n" +
-				"This device only uses a second terminal. LAN requires a trusted network.\n" +
-				"Remote uses a saved credential or an invitation file from the owner.\n" +
+				"Use Private LAN or remote for an encrypted link. Open LAN is unencrypted.\n" +
+				"Use a saved credential or an invitation from a trusted owner.\n" +
 				"Press Enter to continue or Esc to go back.\n"
+		} else if m.state.enrolment.info.PrivateLAN {
+			text += "Run mica-mesh connect on the Controller device. Use /status to check your enrolment ID.\n"
 		} else if m.state.network == app.Remote {
 			text += "Use /enrol once with an invitation file from the owner.\nPress A for API details. Use /status for the last request ID.\n"
 		} else if m.state.network == app.LAN {
@@ -131,7 +133,11 @@ func (m *screen) statusView() string {
 		if endpoint == "" {
 			endpoint = m.listener()
 		}
-		connections := [][2]string{{"Controller endpoint", endpoint}}
+		label := "Controller endpoint"
+		if m.state.network == app.PrivateLAN {
+			label = "Pairing address"
+		}
+		connections := [][2]string{{label, endpoint}}
 		if m.state.apiBaseURL != "" {
 			connections = append(connections, [2]string{"Application API", m.state.apiBaseURL})
 		}
@@ -208,6 +214,9 @@ func (s *sessionSnapshot) apiFields() []apiField {
 
 func (m *screen) apiView() string {
 	out := m.heading("API details", "OpenAI-compatible")
+	if m.state.enrolment.info.PrivateLAN {
+		return out + "\n\nApps run on the Controller device. Open /api there."
+	}
 	fields := m.state.apiFields()
 	remote := m.state.network == app.Remote
 	if len(fields) == 0 {
@@ -341,6 +350,9 @@ func (m *screen) agentsView() string {
 		if action != "" {
 			out += "\n" + action
 		}
+	}
+	if m.state.network == app.PrivateLAN {
+		return strings.TrimSpace(out + "\n\nUse /pairing to invite an Agent or revoke access.")
 	}
 	if command := m.peerCommand(); command != "" {
 		where := "On the Agent device"
@@ -615,4 +627,21 @@ func (m *screen) modelView() string {
 		out += "\n\n/setup  Prepare and verify model files.\n/start  Start the Agent with prepared files."
 	}
 	return out
+}
+
+func (m *screen) privacyView() string {
+	text := m.section("Privacy") + "\n"
+	switch {
+	case m.state.choosingSetup() || m.state.needsEnrolment():
+		text += "Choose this device to keep mesh traffic local. Private LAN and remote Agents use encrypted connections."
+	case m.state.network == app.PrivateLAN || m.state.enrolment.info.PrivateLAN:
+		text += "Private LAN · Encrypted Agent connection\nBoth devices verify each other. Apps connect on the Controller device."
+	case m.state.network == app.Remote:
+		text += "Remote · HTTPS for apps, mutual TLS for Agents. Only use invitations from an owner you trust."
+	case m.state.network == app.Local:
+		text += "This device only · Local processes can use the API without a key."
+	default:
+		text += m.styles.waiting.Render("Open LAN · No encryption or device verification.") + "\nUse Private LAN to protect requests in transit."
+	}
+	return text + "\n\nThe Controller and serving Agent can read requests and replies, including code and tool results.\n\nMica does not save chat history. Apps can keep their own history."
 }

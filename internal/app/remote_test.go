@@ -781,3 +781,202 @@ func TestRemoteTrustBoundaries(t *testing.T) {
 		}
 	})
 }
+
+func TestPrivateLANPairing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	dir := filepath.Join(t.TempDir(), "controller")
+	cfg := localConfig()
+	p, err := startWithDiscovery(ctx, cfg, config.RoleController, nil, localListener(t, cfg.ControllerListen), nil, localListener(t, cfg.HTTPListen), Options{
+		Network: PrivateLAN, RemoteDir: dir, PairListen: "127.0.0.1:0", SessionListen: "127.0.0.1:0",
+	}, discoveryEffects{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := p.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	address := p.AdvertisedControllerAddress()
+	authority := p.Pairing()
+	path, err := authority.InviteLAN(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(data, []byte("PRIVATE KEY")) {
+		t.Fatal("missing or unsafe invitation")
+	}
+	other, err := remote.OpenAuthority(filepath.Join(t.TempDir(), "other"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := other.InviteLAN(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := filepath.Join(t.TempDir(), "agent")
+	if err := remote.EnrolFile(ctx, wrong, mac); err == nil || !strings.Contains(err.Error(), "verify the private Controller") {
+		t.Fatalf("wrong issuer: %v", err)
+	}
+	if err := remote.EnrolFile(ctx, path, mac); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.EnrolFile(ctx, path, mac); err == nil || !strings.Contains(err.Error(), "already used") {
+		t.Fatal("reused invitation")
+	}
+	info, identity, err := remote.AgentIdentity(mac)
+	if err != nil || !info.PrivateLAN || info.APIBaseURL != "" || identity.RootCAs == nil {
+		t.Fatalf("saved identity: %+v (%v)", info, err)
+	}
+	access, err := authority.Access()
+	if err != nil || len(access) != 1 || access[0].ID != info.EnrolmentID || access[0].Invitation != "" {
+		t.Fatal("pairing did not show up in access list")
+	}
+	identity.Certificates = nil
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 3 * time.Second}, "tcp", info.Address, identity)
+	if err == nil {
+		defer conn.Close()
+		if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Read(make([]byte, 1)); err == nil || !strings.Contains(err.Error(), "certificate required") {
+			t.Fatalf("session without certificate: %v", err)
+		}
+	}
+	transport := &http.Transport{TLSClientConfig: identity}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 3 * time.Second}
+	res, err := client.Get("https://" + address + "/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotFound || res.TLS.Version != tls.VersionTLS13 {
+		t.Fatal("LAN exposed the application API or used weak TLS")
+	}
+	m := remoteMesh{t: t, ctx: ctx, dir: dir, cfg: cfg, controller: p}
+	rt := fakeruntime.New()
+	rt.Events = []mesh.Event{{Kind: mesh.EventStarted}, {Kind: mesh.EventTextDelta, Text: "paired"}, {Kind: mesh.EventCompleted, FinishReason: "stop"}}
+	agent := m.startAgent(mac, cfg.ModelDescriptor, rt)
+	m.waitReady(agent, "")
+	resp, err := m.post(ctx, cfg.Model, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != 200 || !bytes.Contains(body, []byte("paired")) {
+		t.Fatalf("inference: %d %s %v", resp.StatusCode, body, err)
+	}
+	if err := remote.Revoke(dir, info.EnrolmentID); err != nil {
+		t.Fatal(err)
+	}
+	m.waitOffline(agent)
+}
+
+func TestPrivateLANRejectsExposedListeners(t *testing.T) {
+	for _, field := range []string{"API", "control", "pairing", "sessions"} {
+		cfg := localConfig()
+		opt := Options{Network: PrivateLAN, RemoteDir: t.TempDir(), PairListen: "192.168.1.1:8443"}
+		switch field {
+		case "API":
+			cfg.HTTPListen = "0.0.0.0:0"
+		case "control":
+			cfg.ControllerListen = "0.0.0.0:0"
+		case "pairing":
+			opt.PairListen = "0.0.0.0:0"
+		case "sessions":
+			opt.SessionListen = "0.0.0.0:0"
+		}
+		if p, err := Start(t.Context(), cfg, config.RoleController, opt); err == nil {
+			p.Close()
+			t.Errorf("allowed exposed %s", field)
+		}
+	}
+}
+
+func TestLiveAppKeyRevocation(t *testing.T) {
+	withRemoteMesh(t, func(m *remoteMesh) {
+		issue := func(name string) string {
+			key, err := remote.IssueAppKey(m.dir, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return key
+		}
+		check := func(key string, want int) {
+			t.Helper()
+			req, err := http.NewRequestWithContext(m.ctx, "GET", m.controller.APIBaseURL()+"/models", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+key)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil || resp.StatusCode != want || strings.Contains(string(body), key) {
+				t.Fatalf("status %d, want %d and no credential disclosure", resp.StatusCode, want)
+			}
+		}
+		editor, chat := issue("editor"), issue("chat")
+		check(editor, 200)
+		check(strings.Replace(editor, "editor", "chat", 1), 401)
+		if err := remote.RevokeAppKey(m.dir, "editor"); err != nil {
+			t.Fatal(err)
+		}
+		check(editor, 401)
+		check(chat, 200)
+		check(m.key, 200)
+		check(issue("editor"), 200)
+		check(editor, 401)
+	})
+}
+
+func TestControllerCertificateRenewal(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "controller")
+	authority, err := remote.OpenAuthority(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := serverIdentity{dir: dir}
+	install := func() {
+		pair, err := authority.LANCertificate(net.IPv4(127, 0, 0, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		der, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, block := range map[string]*pem.Block{"server.crt": {Type: "CERTIFICATE", Bytes: pair.Certificate[0]}, "server.key": {Type: "PRIVATE KEY", Bytes: der}} {
+			if err := os.WriteFile(filepath.Join(dir, name), pem.EncodeToMemory(block), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	install()
+	now := time.Now()
+	first, err := identity.current(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server.key"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := identity.current(now.Add(time.Hour)); err != nil || got != first {
+		t.Fatal("partial renewal replaced valid pair")
+	}
+	install()
+	second, err := identity.current(now.Add(2 * time.Hour))
+	if err != nil || first.Leaf.Equal(second.Leaf) {
+		t.Fatal("new certificate not picked up")
+	}
+	if _, err := identity.current(second.Leaf.NotAfter); err == nil {
+		t.Fatal("served expired certificate")
+	}
+}

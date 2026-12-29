@@ -60,13 +60,13 @@ func NewServer(base context.Context, c *client.Client, modelsForApp func() []mes
 	}
 }
 
-// RequireOwner checks the owner credential before the API reads or dispatches a request.
-func RequireOwner(next http.Handler, key remote.OwnerKey) http.Handler {
+// RequireKey checks an owner or app credential before the API reads or dispatches a request.
+func RequireKey(next http.Handler, key remote.OwnerKey, dir string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scheme, secret, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-		if !ok || !strings.EqualFold(scheme, "Bearer") || !key.Accepts(secret) {
+		if !ok || !strings.EqualFold(scheme, "Bearer") || !(key.Accepts(secret) || remote.AcceptsAppKey(dir, secret)) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeError(w, &apiError{http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Supply a valid owner API key."})
+			writeError(w, &apiError{http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Supply a valid API key."})
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -611,12 +611,8 @@ func usageOf(c *meshv1.Completed) *usage {
 
 // A chat request can fail before an Agent has a request ID to log.
 func writeChatError(w http.ResponseWriter, id string, e *apiError) {
-	reason := e.Message
-	if e.Code == "unsupported_parameter" {
-		// The response names the field, which can contain arbitrary client text.
-		reason = "Check the response for the unsupported field."
-	}
-	slog.Warn("chat request failed", "http_status", e.status, "code", e.Code, "reason", reason, "request_id", id)
+	// Client-facing explanations may include field names or other user input.
+	slog.Warn("chat request failed", "http_status", e.status, "code", e.Code, "request_id", id)
 	writeError(w, e)
 }
 

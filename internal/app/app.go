@@ -6,12 +6,10 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"google.golang.org/grpc/credentials"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/chatapi"
@@ -28,6 +26,7 @@ import (
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 )
 
 // Run binds configured listeners and owns services, connections and runtime until
@@ -55,6 +54,13 @@ func Start(ctx context.Context, cfg config.Config, roles config.Role, options Op
 			return nil, errors.New("remote Controller needs a credential directory and a loopback --controller-listen address")
 		}
 		err = config.Validate(cfg, roles)
+	case PrivateLAN:
+		host, _, _ := net.SplitHostPort(options.PairListen)
+		ip := net.ParseIP(host)
+		if roles != config.RoleController || options.RemoteDir == "" || ip.To4() == nil || !(ip.IsPrivate() || ip.IsLoopback()) || options.SessionListen != "" {
+			return nil, errors.New("choose a private IPv4 interface and a Controller directory for private LAN")
+		}
+		err = config.ValidateLocal(cfg, roles)
 	case Local:
 		err = config.ValidateLocal(cfg, roles)
 	default:
@@ -114,17 +120,17 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 	if hl != nil {
 		hl = &ownedListener{Listener: hl}
 	}
-	var sl net.Listener
+	var sl, pairing net.Listener
 	var usage *remote.Usage
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, closeListeners(cl, wl, hl, sl))
+			err = errors.Join(err, closeListeners(cl, wl, hl, sl, pairing))
 			if usage != nil {
 				err = errors.Join(err, usage.Close())
 			}
 		}
 	}()
-	if options.Network == Local {
+	if options.Network == Local || options.Network == PrivateLAN {
 		if err := config.ValidateLocal(cfg, roles); err != nil {
 			return nil, err
 		}
@@ -161,32 +167,51 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 			return nil, err
 		}
 	}
-	if options.Network == Remote && roles == config.RoleController {
-		if owner, err = remote.LoadOwnerKey(options.RemoteDir); err != nil {
-			return nil, err
-		}
-		cert, loadErr := tls.LoadX509KeyPair(filepath.Join(options.RemoteDir, "server.crt"), filepath.Join(options.RemoteDir, "server.key"))
-		if loadErr != nil {
-			return nil, fmt.Errorf("load HTTPS identity: %w. Install server.crt and server.key in the Controller directory", loadErr)
-		}
-		hl = tls.NewListener(hl, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
-		scheme = "https"
+	if (options.Network == Remote || options.Network == PrivateLAN) && roles == config.RoleController {
 		authority, err = remote.OpenAuthority(options.RemoteDir)
 		if err != nil {
 			return nil, err
 		}
-		usage, err = remote.OpenUsage(options.RemoteDir)
-		if err != nil {
-			return nil, err
+		var serverTLS *tls.Config
+		host, _, _ := net.SplitHostPort(cfg.HTTPListen)
+		if options.Network == Remote {
+			if owner, err = remote.LoadOwnerKey(options.RemoteDir); err != nil {
+				return nil, err
+			}
+			identity := &serverIdentity{dir: options.RemoteDir}
+			if _, err = identity.current(time.Now()); err != nil {
+				return nil, err
+			}
+			serverTLS = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: identity.certificate}
+			hl = tls.NewListener(hl, serverTLS)
+			scheme = "https"
+			usage, err = remote.OpenUsage(options.RemoteDir)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			host, _, _ = net.SplitHostPort(options.PairListen)
+			cert, err := authority.LANCertificate(net.ParseIP(host))
+			if err != nil {
+				return nil, err
+			}
+			raw, listenErr := net.Listen("tcp4", options.PairListen)
+			if listenErr != nil {
+				return nil, fmt.Errorf("listen for invitations: %w. Choose another interface", listenErr)
+			}
+			serverTLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
+			pairing = tls.NewListener(&ownedListener{Listener: raw}, serverTLS)
 		}
-		sessionTLS = authority.SessionTLS(cert)
+		sessionTLS = authority.SessionTLS(serverTLS)
 		addr := options.SessionListen
 		if addr == "" {
-			host, _, _ := net.SplitHostPort(cfg.HTTPListen)
 			addr = net.JoinHostPort(host, "5443")
 		}
 		raw, listenErr := net.Listen("tcp4", addr)
 		if listenErr != nil {
+			if options.Network == PrivateLAN {
+				return nil, fmt.Errorf("listen for Agents: %w. Free port 5443 or select a different interface", listenErr)
+			}
 			return nil, fmt.Errorf("listen Agent sessions: %w. Select another --session-listen port", listenErr)
 		}
 		sl = &ownedListener{Listener: raw}
@@ -238,14 +263,23 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 		}
 		if apiClient != nil {
 			api := chatapi.NewServer(ctx, apiClient, registry.Models)
-			if options.Network == Remote {
+			stopAPI = func() error { return shutdownAPI(api, apiClient) }
+			if authority != nil {
 				routes := http.NewServeMux()
 				routes.Handle(remote.EnrolPath, authority.EnrolHandler(sl.Addr().(*net.TCPAddr).Port))
-				routes.Handle("/", chatapi.RequireOwner(api.Handler, owner))
-				api.Handler = routes
+				if pairing != nil {
+					// No application routes or control RPCs on the LAN interface.
+					p.pairing = authority
+					p.advertisedControllerAddress = pairing.Addr().String()
+					join := &http.Server{Handler: routes, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 10 * time.Second, MaxHeaderBytes: 8192}
+					launch(func() error { return serve(ctx, join, pairing) })
+					stopAPI = func() error { return errors.Join(stopHTTP(join), shutdownAPI(api, apiClient)) }
+				} else {
+					routes.Handle("/", chatapi.RequireKey(api.Handler, owner, options.RemoteDir))
+					api.Handler = routes
+				}
 			}
 			launch(func() error { return serve(ctx, api, hl) })
-			stopAPI = func() error { return shutdownAPI(api, apiClient) }
 			p.apiBaseURL = scheme + "://" + controllerEndpoint(hl.Addr()) + "/v1"
 			if options.Network == Remote {
 				slog.Info("remote listeners ready", "https", hl.Addr().String(), "agent_sessions", sl.Addr().String(), "path", chatapi.Path)
@@ -307,7 +341,7 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 			slog.Info("Agent listening", "worker_id", id, "worker_address", wl.Addr().String())
 		}
 	}
-	go p.finish(ctx, results, owners, servers, []net.Listener{cl, wl, hl, sl}, stopAdvertisement, stopAPI)
+	go p.finish(ctx, results, owners, servers, []net.Listener{cl, wl, hl, sl, pairing}, stopAdvertisement, stopAPI)
 	return p, nil
 }
 func joinWorker(ctx context.Context, svc *worker.Service, override, explicit string, listen net.Addr, local bool, resolve func(context.Context, string) (string, error), observe func(worker.MembershipStatus), endpointReady func(string), reconnect <-chan struct{}) error {
@@ -393,6 +427,10 @@ func workerEndpointFor(ctx context.Context, override, target string, listen net.
 // context is already canceled, so handlers return promptly. A handler blocked
 // on a stalled client write ends when Close closes its connection.
 func shutdownAPI(api *http.Server, c *client.Client) error {
+	return errors.Join(stopHTTP(api), c.Close())
+}
+
+func stopHTTP(api *http.Server) error {
 	bounded, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var err error
@@ -400,7 +438,7 @@ func shutdownAPI(api *http.Server, c *client.Client) error {
 	if api.Shutdown(bounded) != nil {
 		err = api.Close()
 	}
-	return errors.Join(err, c.Close())
+	return err
 }
 
 func controllerEndpoint(address net.Addr) string {

@@ -24,7 +24,7 @@ func TestConnectKeepsKeysPrivateAndTestsOnlyOnRequest(t *testing.T) {
 	}
 	press(tea.KeyEnter)
 	m.Update(tea.PasteMsg{Content: "private-key"})
-	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Owner API key") || strings.Contains(view, "private-key") || len(m.jobs) != 0 {
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "API key") || strings.Contains(view, "private-key") || len(m.jobs) != 0 {
 		t.Fatal(view)
 	}
 	press(tea.KeyEnter)
@@ -659,7 +659,7 @@ func TestCodexPreviewSaveAndOfflineDisconnect(t *testing.T) {
 	press("8K context", 's')
 	press("Saved apps", tea.KeyEscape, tea.KeyEscape, 'p')
 	press("mica-mesh open codex", tea.KeyEnter)
-	press("Owner API key", 'o')
+	press("API key", 'o')
 	press("Profile saved", tea.KeyEscape)
 	press("No saved apps", 'd', 'y')
 	for _, file := range []string{"mica.config.toml", "models.json"} {
@@ -931,5 +931,27 @@ func TestControllerChoicesFitAndConfirmLAN(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.step != enterBase || m.base != lan || len(m.jobs) != 0 {
 		t.Fatal("review the LAN address before connecting")
+	}
+}
+
+func TestConnectPrivacyDescribesOnlyTheAppLink(t *testing.T) {
+	for _, tc := range []struct{ base, want string }{
+		{connect.LocalURL, "Local API"}, {"http://192.168.1.2:8081/v1", "Unencrypted LAN"}, {"https://mesh.test/v1", "HTTPS"},
+	} {
+		m := &connectScreen{display: display{width: 80, height: 24}, base: tc.base, step: chooseApp, models: []connect.Model{}, key: "private-key"}
+		m.setTheme(true)
+		m.openApps()
+		if view := m.View().Content; !strings.Contains(view, "P Privacy") || tc.want == "Unencrypted LAN" && !strings.Contains(view, tc.want) {
+			t.Fatal(view)
+		}
+		m.Update(tea.KeyPressMsg{Code: 'p'})
+		view := ansi.Strip(m.View().Content)
+		if !strings.Contains(view, tc.want) || !strings.Contains(view, "serving Agent") || strings.Contains(view, m.key) {
+			t.Fatal(view)
+		}
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		if m.step != chooseApp {
+			t.Fatal("did not return to Apps")
+		}
 	}
 }

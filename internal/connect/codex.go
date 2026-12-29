@@ -66,7 +66,7 @@ func (p Profile) Catalog() string {
 func (p Profile) codexLaunch() Step {
 	hint := "Run in your project. Codex starts in read-only mode."
 	if strings.HasPrefix(p.Base, "https://") {
-		hint = "Run in your project. Use the Controller owner key when prompted."
+		hint = "Run in your project. Use the app key when prompted."
 	}
 	return Step{"Start Codex", hint, "mica-mesh open codex"}
 }

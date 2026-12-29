@@ -189,17 +189,21 @@ func (a *Authority) Active(cert *x509.Certificate) bool {
 	return err == nil && (len(fields) == 2 || len(fields) == 3) && fields[0] == "issued" && fields[1] == hex.EncodeToString(digest[:])
 }
 
-func (a *Authority) SessionTLS(server tls.Certificate) *tls.Config {
+// SessionTLS uses the Controller identity and also requires an active Agent certificate.
+func (a *Authority) SessionTLS(server *tls.Config) *tls.Config {
 	roots := x509.NewCertPool()
 	roots.AddCert(a.cert)
-	return &tls.Config{Certificates: []tls.Certificate{server}, MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots,
-		VerifyConnection: func(state tls.ConnectionState) error {
-			if !a.Active(state.PeerCertificates[0]) {
-				return errors.New("Agent credential has been revoked")
-			}
-			return nil
-		},
+	sessions := server.Clone()
+	sessions.MinVersion = tls.VersionTLS13
+	sessions.ClientAuth = tls.RequireAndVerifyClientCert
+	sessions.ClientCAs = roots
+	sessions.VerifyConnection = func(state tls.ConnectionState) error {
+		if !a.Active(state.PeerCertificates[0]) {
+			return errors.New("Agent credential has been revoked")
+		}
+		return nil
 	}
+	return sessions
 }
 
 // Assign records a validated release descriptor against a live enrolment.

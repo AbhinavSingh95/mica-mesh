@@ -79,9 +79,10 @@ func validPort(port string) bool {
 }
 
 type agentFile struct {
-	Address string
-	APIPort string // Empty for credentials saved before we recorded the HTTPS port.
-	PEM     []byte
+	Address   string
+	APIPort   string // Empty for credentials saved before we recorded the HTTPS port.
+	PEM       []byte
+	LANIssuer []byte `json:",omitempty"`
 }
 
 const AgentFile = "remote-agent.json"
@@ -110,12 +111,20 @@ func EnrolFile(ctx context.Context, path, dir string) error {
 	return Enrol(ctx, string(data), dir)
 }
 
-// Enrol verifies the Controller with the system trust store before sending the
-// token. It persists one complete credential and never starts a session.
+// Enrol verifies the Controller before sending the token. A LAN invitation
+// carries its own trust root. Public origins use the system trust store.
 func Enrol(ctx context.Context, invitation, dir string) error {
 	origin, token, ok := strings.Cut(strings.TrimSpace(invitation), "#")
+	var lan lanInvitation
+	private := strings.HasPrefix(origin, "{")
+	if private {
+		if json.Unmarshal([]byte(strings.TrimSpace(invitation)), &lan) != nil {
+			return errors.New("invalid private LAN invitation. Ask for a new file")
+		}
+		origin, token, ok = lan.Controller, lan.Token, true
+	}
 	u, err := Origin(origin)
-	if err != nil || !ok || token == "" || len(token) > 128 {
+	if err != nil || !ok || token == "" || len(token) > 128 || strings.ContainsAny(token, "#\r\n") {
 		return errors.New("use the invitation issued by the Controller")
 	}
 	if err := privateDir(dir); err != nil {
@@ -137,8 +146,20 @@ func Enrol(ctx context.Context, invitation, dir string) error {
 	req.Header.Set("Authorization", "Join "+token)
 	req.Header.Set("Content-Type", "application/pkcs10")
 	client := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if private {
+		roots, err := lanRoots(lan.Issuer, u.Hostname())
+		if err != nil {
+			return err
+		}
+		transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}}
+		defer transport.CloseIdleConnections()
+		client.Transport = transport
+	}
 	response, err := client.Do(req)
 	if err != nil {
+		if private {
+			return errors.New("could not verify the private Controller. Check the network, clock and invitation file")
+		}
 		return fmt.Errorf("connect to the Controller. Check its hostname and HTTPS certificate: %w", err)
 	}
 	defer response.Body.Close()
@@ -164,12 +185,21 @@ func Enrol(ctx context.Context, invitation, dir string) error {
 	if err := checkAgentCertificate(cert); err != nil {
 		return err
 	}
+	if private {
+		issuer, err := x509.ParseCertificate(lan.Issuer)
+		if err != nil || cert.CheckSignatureFrom(issuer) != nil {
+			return errors.New("Agent credential does not match this invitation")
+		}
+	}
 	bundle, err := keyPairPEM(result.Certificate, priv)
 	if err != nil {
 		return err
 	}
 	saved := agentFile{Address: net.JoinHostPort(u.Hostname(), strconv.Itoa(result.Port)), APIPort: u.Port(), PEM: bundle}
-	if saved.APIPort == "" {
+	if private {
+		saved.LANIssuer = lan.Issuer
+		saved.APIPort = ""
+	} else if saved.APIPort == "" {
 		saved.APIPort = "443"
 	}
 	data, err = json.Marshal(saved)
@@ -183,6 +213,7 @@ func Enrol(ctx context.Context, invitation, dir string) error {
 type AgentInfo struct {
 	Address, APIBaseURL, EnrolmentID string
 	ExpiresAt                        time.Time
+	PrivateLAN                       bool
 }
 
 func checkAgentCertificate(cert *x509.Certificate) error {
@@ -225,8 +256,15 @@ func AgentIdentity(dir string) (AgentInfo, *tls.Config, error) {
 		return AgentInfo{}, nil, err
 	}
 	info := AgentInfo{Address: saved.Address, EnrolmentID: pair.Leaf.Subject.CommonName, ExpiresAt: pair.Leaf.NotAfter}
-	if saved.APIPort != "" {
+	var roots *x509.CertPool
+	if saved.LANIssuer != nil {
+		roots, err = lanRoots(saved.LANIssuer, target.Hostname())
+		if err != nil {
+			return AgentInfo{}, nil, err
+		}
+		info.PrivateLAN = true
+	} else if saved.APIPort != "" {
 		info.APIBaseURL = "https://" + net.JoinHostPort(target.Hostname(), saved.APIPort) + "/v1"
 	}
-	return info, &tls.Config{MinVersion: tls.VersionTLS13, ServerName: target.Hostname(), Certificates: []tls.Certificate{pair}}, nil
+	return info, &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, ServerName: target.Hostname(), Certificates: []tls.Certificate{pair}}, nil
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/discovery"
 	"github.com/AbhinavSingh95/mica-mesh/internal/doctor"
 	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
+	"github.com/AbhinavSingh95/mica-mesh/internal/remote"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
 )
@@ -23,6 +24,7 @@ import (
 // roleHandle holds only the owned effects the session uses. Production adapts
 // app.Process; tests can hold startup and shutdown without launching a runtime.
 type roleHandle struct {
+	pairing               *remote.Authority
 	endpoint, dialAddress string
 	apiBaseURL            string // Empty for Agent.
 	advertiseErr          error  // Why Agents cannot discover this Controller.
@@ -61,7 +63,7 @@ func productionEffects() sessionEffects {
 				return nil, err
 			}
 			return &roleHandle{
-				endpoint: p.AdvertisedControllerAddress(), dialAddress: p.ControllerAddress(),
+				pairing: p.Pairing(), endpoint: p.AdvertisedControllerAddress(), dialAddress: p.ControllerAddress(),
 				apiBaseURL: p.APIBaseURL(), advertiseErr: p.AdvertiseError(),
 				snapshot: p.AgentStatus, requests: p.ControllerRequests,
 				reconnect: p.Reconnect, wait: p.Wait, close: p.Close,
