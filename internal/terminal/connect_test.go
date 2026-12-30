@@ -1061,6 +1061,117 @@ func TestOpenRecoversWithoutAutomaticLaunch(t *testing.T) {
 	}
 }
 
+func TestOpenOffersReadyModelsWithoutChangingAppOrController(t *testing.T) {
+	useAppHome(t)
+	p := connect.Profile{App: "aider", Base: connect.LocalURL, Model: "unavailable"}
+	layout := setup.Layout{}
+	if err := layout.SaveAppProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	m := &connectScreen{display: display{width: 40, height: 12}, profile: p, jobs: make(chan connectJob, 1)}
+	m.setTheme(true)
+	m.openSaved()
+	press := func(key rune) string {
+		m.Update(tea.KeyPressMsg{Code: key})
+		return ansi.Strip(m.View().Content)
+	}
+	reply := func(models ...connect.Model) {
+		t.Helper()
+		if len(m.jobs) != 1 {
+			t.Fatal("expected one check")
+		}
+		job := <-m.jobs
+		if job.model != "" {
+			t.Fatal("model change sent a prompt")
+		}
+		m.Update(connectResult{stop: job.stop, models: models, link: connect.Loopback})
+	}
+	ready := &connect.Capacity{Ready: 1, ReadyContext: 2048}
+	a, b := connect.Model{ID: "first", Capacity: ready}, connect.Model{ID: "second", Capacity: ready}
+	reply(connect.Model{ID: "busy", Capacity: &connect.Capacity{Busy: 1}}, a, connect.Model{ID: "unlisted"},
+		connect.Model{ID: "unsafe/id", Capacity: ready}, b)
+	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "M Change model") || !strings.Contains(v, "Model offline") {
+		t.Fatal(v)
+	}
+	if v := press('m'); !strings.Contains(v, "1/2") || !strings.Contains(v, "first") || !strings.Contains(v, "S Update") {
+		t.Fatal(v)
+	}
+	m.Update(refreshModels{})
+	if len(m.jobs) != 0 {
+		t.Fatal("live changes could move the selection during review")
+	}
+	press(tea.KeyEscape)
+	if saved, err := layout.AppProfile(p.App); err != nil || saved != p {
+		t.Fatal("cancel changed profile")
+	}
+	reply(a, b)
+	press('m')
+	if v := press(tea.KeyDown); !strings.Contains(v, "second") || !strings.Contains(v, "unavailable") {
+		t.Fatal(v)
+	}
+	press('s')
+	p.Model = b.ID
+	if saved, err := layout.AppProfile(p.App); err != nil || saved != p {
+		t.Fatal("wrong profile after update", err)
+	}
+	reply(a)
+	press('o')
+	if m.launch != nil || len(m.jobs) != 0 {
+		t.Fatal("opened despite loss of capacity")
+	}
+	m.Update(refreshModels{})
+	reply(b)
+	if m.launch != nil {
+		t.Fatal("refresh launched the app")
+	}
+	press('o')
+	reply(b)
+	if m.launch == nil || m.launch.Profile != p {
+		t.Fatal("Open did not use the reviewed model")
+	}
+}
+
+func TestOpenCodexReviewsSmallerWindowAndProtectsConcurrentChange(t *testing.T) {
+	useAppHome(t)
+	layout := setup.Layout{}
+	p := connect.Profile{App: "codex", Base: connect.LocalURL, Model: "qwen2.5-coder-7b-instruct-q4_k_m", Context: 32768}
+	if err := layout.SaveAppProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	m := &connectScreen{display: display{width: 40, height: 12}, profile: p, jobs: make(chan connectJob, 1)}
+	m.setTheme(true)
+	m.openSaved()
+	for _, tc := range []struct {
+		id    string
+		tools bool
+		size  int
+		want  bool
+	}{{"other", true, 8192, false}, {p.Model, false, 8192, false}, {p.Model, true, 9000, false}, {p.Model, true, 8192, true}} {
+		m.Update(refreshModels{})
+		if len(m.jobs) != 1 {
+			t.Fatal("expected one model check")
+		}
+		model := connect.Model{ID: tc.id, ResponseTools: tc.tools, Context: 32768, Capacity: &connect.Capacity{Ready: 1, Busy: 1, ReadyContext: tc.size}}
+		m.Update(connectResult{stop: (<-m.jobs).stop, models: []connect.Model{model}})
+		if v := ansi.Strip(m.View().Content); strings.Contains(v, "M Reduce context") != tc.want || m.launch != nil {
+			t.Fatal(v)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: 'm'})
+	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "32K tokens") || !strings.Contains(v, "8K tokens") || !strings.Contains(v, "S Update") {
+		t.Fatal(v)
+	}
+	other := p
+	other.Context = 16384
+	if err := layout.UpdateAppProfile(p, other); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(tea.KeyPressMsg{Code: 's'})
+	if saved, err := layout.AppProfile(p.App); err != nil || saved != other || !strings.Contains(ansi.Strip(m.View().Content), "Could not update") {
+		t.Fatal("overwrote a concurrent edit or failed to explain it")
+	}
+}
+
 func TestControllerChoicesFitAndConfirmLAN(t *testing.T) {
 	useAppHome(t)
 	m := &connectScreen{savedBase: "https://remote.example/v1", jobs: make(chan connectJob, 1)}

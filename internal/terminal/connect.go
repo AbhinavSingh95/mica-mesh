@@ -37,6 +37,7 @@ const (
 	previewFiles
 	savedApp
 	waitApp
+	changeAppModel
 	disconnectApp
 	confirmLLMKey
 	confirmRoute
@@ -77,6 +78,7 @@ type connectScreen struct {
 	apps               []appChoice
 	app                int
 	profile            connect.Profile
+	alternatives       []connect.Profile
 	keyTarget          connect.Profile // Empty App selects the Controller Keychain item.
 	page               int
 	guide              []connect.Step
@@ -490,7 +492,7 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.browseModels()
 				}
 			}
-		case previewApp, savedApp, waitApp, disconnectApp, confirmLLMKey, confirmRoute:
+		case previewApp, savedApp, waitApp, changeAppModel, disconnectApp, confirmLLMKey, confirmRoute:
 			return m, m.profileKey(key)
 		case appGuide, previewFiles, chatFields:
 			switch key {
@@ -647,6 +649,11 @@ func (m *connectScreen) showModels(models []connect.Model) {
 
 func (m *connectScreen) escape(exit bool) tea.Cmd {
 	m.stopPoll()
+	if !exit && m.step == changeAppModel {
+		m.step, m.notice, m.scroll = waitApp, "", 0
+		m.refresh()
+		return nil
+	}
 	if m.opening {
 		if m.pending != nil {
 			notifyModel(m.pending)
@@ -889,7 +896,7 @@ func (m *connectScreen) chatFieldsView() string {
 
 func (m *connectScreen) scrollable() bool {
 	switch m.step {
-	case enterKey, manageKey, forgetKey, appPrivacy, appSettings, appGuide, previewFiles, chatFields, previewApp, savedApp, waitApp, disconnectApp, confirmLLMKey, confirmRoute:
+	case enterKey, manageKey, forgetKey, appPrivacy, appSettings, appGuide, previewFiles, chatFields, previewApp, savedApp, waitApp, changeAppModel, disconnectApp, confirmLLMKey, confirmRoute:
 		return true
 	}
 	return false
@@ -1027,7 +1034,7 @@ func (m *connectScreen) content() (string, int) {
 		}
 	case chooseApp:
 		body, footer = m.appsView()
-	case previewApp, savedApp, waitApp, disconnectApp, confirmLLMKey, confirmRoute:
+	case previewApp, savedApp, waitApp, changeAppModel, disconnectApp, confirmLLMKey, confirmRoute:
 		body, footer = m.profileContent()
 	case chatFields:
 		body = m.chatFieldsView()

@@ -120,15 +120,43 @@ func (p Profile) ReadyCapacity(models []Model) (*Capacity, error) {
 		case p.App == "codex" && !m.ResponseTools:
 			return nil, errors.New("Codex needs function calls. Check the Controller version.")
 		case m.Context < p.Context:
-			return nil, fmt.Errorf("Codex needs %dK context. Start a larger Agent or update the profile in mica-mesh connect.", p.Context/1024)
+			return nil, fmt.Errorf("Codex needs %dK context. Start an Agent with that window.", p.Context/1024)
 		case m.Capacity == nil:
 			return nil, errors.New("Cannot check Agent availability. Update the Controller.")
 		case m.Capacity.ReadyContext >= p.Context && m.Capacity.Ready > 0:
 			return m.Capacity, nil
 		case m.Capacity.Busy > 0:
-			return nil, errors.New("The matching Agents are busy. Try again when one is free.")
+			return nil, errors.New("All matching Agents are busy.")
 		}
 		break
 	}
-	return nil, errors.New("Model offline. Start a matching Agent or change the saved model.")
+	return nil, errors.New("Model offline. Start an Agent with this model.")
+}
+
+// ReadyAlternatives keeps the saved app and Controller. Codex can only
+// reduce its context to a supported size available on the same model.
+func (p Profile) ReadyAlternatives(models []Model) []Profile {
+	var options []Profile
+	for _, m := range models {
+		if m.Capacity == nil || m.Capacity.Ready == 0 {
+			continue
+		}
+		next := p
+		if p.App == "codex" {
+			if m.ID != p.Model || !m.ResponseTools || m.Capacity.ReadyContext >= p.Context {
+				continue
+			}
+			next.Context = m.Capacity.ReadyContext
+			if _, err := next.Content(); err != nil {
+				continue
+			}
+		} else {
+			if m.ID == p.Model || !appModel.MatchString(m.ID) {
+				continue
+			}
+			next.Model = m.ID
+		}
+		options = append(options, next)
+	}
+	return options
 }

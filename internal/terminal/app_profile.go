@@ -75,7 +75,7 @@ func (m *connectScreen) checkingApp() bool {
 // refreshes can offer Open again, but cannot start an app.
 func (m *connectScreen) appCheckResult(v connectResult, confirmed bool) tea.Cmd {
 	open := m.pending != nil
-	m.pending, m.poll = nil, nil
+	m.pending, m.poll, m.alternatives = nil, nil, nil
 	if v.err != nil {
 		m.step, m.scroll, m.models = waitApp, 0, nil
 		m.notice = v.err.Error()
@@ -86,10 +86,13 @@ func (m *connectScreen) appCheckResult(v connectResult, confirmed bool) tea.Cmd 
 	} else {
 		m.showModels(v.models)
 	}
-	if !open {
+	if _, err := m.profile.ReadyCapacity(v.models); err != nil {
+		if m.step == waitApp {
+			m.alternatives = m.profile.ReadyAlternatives(v.models)
+		}
 		return nil
 	}
-	if _, err := m.profile.ReadyCapacity(v.models); err != nil {
+	if !open {
 		return nil
 	}
 	return m.handoff(confirmed)
@@ -129,8 +132,36 @@ func (m *connectScreen) profileKey(key string) tea.Cmd {
 			m.start("")
 		}
 	case waitApp:
-		if _, err := m.profile.ReadyCapacity(m.models); err == nil && strings.EqualFold(key, "o") {
-			m.start("")
+		switch key {
+		case "m", "M":
+			if len(m.alternatives) > 0 {
+				// Freeze the choices during review. Open checks live capacity again.
+				m.stopPoll()
+				m.step, m.page, m.scroll, m.notice = changeAppModel, 0, 0, ""
+			}
+		case "o", "O":
+			if _, err := m.profile.ReadyCapacity(m.models); err == nil {
+				m.start("")
+			}
+		}
+	case changeAppModel:
+		switch key {
+		case "up":
+			m.page, m.scroll = max(0, m.page-1), 0
+		case "down":
+			m.page, m.scroll = min(len(m.alternatives)-1, m.page+1), 0
+		case "s", "S":
+			next := m.alternatives[m.page]
+			if err := layout.UpdateAppProfile(m.profile, next); err != nil {
+				m.scroll, m.notice = 0, "Could not update. Reopen the profile in Connect."
+				return nil
+			}
+			m.profile, m.alternatives = next, nil
+			if len(m.apps) > 0 {
+				m.apps[m.app].saved = next
+			}
+			m.step, m.scroll, m.notice = waitApp, 0, "Profile updated."
+			m.refresh()
 		}
 	case previewApp:
 		switch key {
@@ -225,6 +256,25 @@ func (m *connectScreen) profileContent() (string, string) {
 		return m.heading("Open "+p.Title()+"?", "Privacy") + "\n" + m.styles.waiting.Render(m.routeWarning()) +
 			"\n" + hint + "\n" + p.Base, "Y Open once · Esc Cancel"
 	}
+	if m.step == changeAppModel {
+		next := m.alternatives[m.page]
+		action, footer := "Change model", "S Update · Esc Back"
+		oldLabel, newLabel := modelName(p.Model), modelName(next.Model)
+		if p.App == "codex" {
+			action = "Reduce context"
+			oldLabel = fmt.Sprintf("%dK tokens", p.Context/1024)
+			newLabel = fmt.Sprintf("%dK tokens", next.Context/1024)
+		}
+		if len(m.alternatives) > 1 {
+			action += fmt.Sprintf(" · %d/%d", m.page+1, len(m.alternatives))
+			footer = "↑/↓ Select · " + footer
+		}
+		body = m.heading(action, p.Title()) +
+			"\n\nSaved  " + oldLabel +
+			"\nNew    " + m.styles.selected.Bold(true).Render(newLabel) +
+			"\n" + m.styles.muted.Render(p.Base)
+		return body, footer
+	}
 	if m.step == waitApp {
 		if m.models == nil {
 			return m.heading("Controller unavailable", p.Title()) + body, "R Retry · Esc Cancel"
@@ -232,7 +282,15 @@ func (m *connectScreen) profileContent() (string, string) {
 		capacity, err := p.ReadyCapacity(m.models)
 		if err != nil {
 			checks := "Checking every " + modelRefreshInterval.String()
-			return m.heading(checks, p.Title()) + body + "\n" + m.styles.waiting.Render(err.Error()), "R Refresh · Esc Cancel"
+			footer := "R Refresh · Esc Cancel"
+			if len(m.alternatives) > 0 {
+				action := "M Change model"
+				if p.App == "codex" {
+					action = "M Reduce context"
+				}
+				footer = action + " · " + footer
+			}
+			return m.heading(checks, p.Title()) + body + "\n" + m.styles.waiting.Render(err.Error()), footer
 		}
 		return m.heading("Ready to open", p.Title()) + body + "\n" + m.availability(capacity), "O Open · Esc Cancel"
 	}
