@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -109,6 +110,9 @@ func (c *Client) Models(ctx context.Context) ([]Model, AgentLink, error) {
 		return nil, "", err
 	}
 	defer resp.Body.Close()
+	if err := responseError(resp); err != nil {
+		return nil, "", err
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
 	if err != nil {
 		return nil, "", connectionError(ctx, err)
@@ -170,35 +174,40 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (*
 	if err != nil {
 		return nil, connectionError(ctx, err)
 	}
+	return resp, nil
+}
+
+// Report only known errors. An HTTP error body may contain private data.
+func responseError(resp *http.Response) error {
 	if resp.StatusCode == http.StatusOK {
-		return resp, nil
+		return nil
 	}
-	resp.Body.Close()
+	method := resp.Request.Method
 	if method == http.MethodGet {
 		switch resp.StatusCode {
 		case 502, 503, 504:
 			if resp.Header.Get("Retry-After") != "" {
-				return nil, errors.New("Controller unavailable. Wait before refreshing.")
+				return errors.New("Controller unavailable. Wait before refreshing.")
 			}
-			return nil, ErrUnavailable
+			return ErrUnavailable
 		}
 	}
 	switch resp.StatusCode {
 	case 401, 403:
-		return nil, ErrAccessDenied
+		return ErrAccessDenied
 	case 404:
 		if method == http.MethodPost {
-			return nil, errors.New("Model unavailable. Refresh the model list.")
+			return errors.New("Model unavailable. Refresh the model list.")
 		}
-		return nil, errors.New("Model list not found. Check the base URL.")
+		return errors.New("Model list not found. Check the base URL.")
 	case 429:
-		return nil, errors.New("All matching Agents are busy. Wait, then test again.")
+		return errors.New("All matching Agents are busy. Wait, then test again.")
 	case 503:
-		return nil, errors.New("No Agent available. Check the Controller and refresh.")
+		return errors.New("No Agent available. Check the Controller and refresh.")
 	case 504:
-		return nil, errors.New("Test timed out. Check the Agent.")
+		return errors.New("Test timed out. Check the Agent.")
 	default:
-		return nil, fmt.Errorf("HTTP %d. Check the base URL and Controller logs.", resp.StatusCode)
+		return fmt.Errorf("HTTP %d. Check the base URL and Controller logs.", resp.StatusCode)
 	}
 }
 
@@ -223,7 +232,12 @@ type Result struct {
 	FirstText, Total time.Duration
 }
 
+// Accept a single bounded identifier for display and copying. Never echo a
+// credential returned in place of an ID.
+var requestID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
+
 // Test sends one short, fixed prompt. A partial response cannot pass.
+// On failure the result can still identify the request in Controller logs.
 func (c *Client) Test(ctx context.Context, model string) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
@@ -239,8 +253,12 @@ func (c *Client) Test(ctx context.Context, model string) (Result, error) {
 	}
 	defer resp.Body.Close()
 	var result Result
-	if id := resp.Header.Get("X-Request-Id"); printable(id) {
-		result.RequestID = id
+	ids := resp.Header.Values("X-Request-Id")
+	if len(ids) == 1 && requestID.MatchString(ids[0]) && (c.key == "" || !strings.Contains(ids[0], c.key)) {
+		result.RequestID = ids[0]
+	}
+	if err := responseError(resp); err != nil {
+		return result, err
 	}
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if media != "text/event-stream" {
@@ -293,5 +311,8 @@ func (c *Client) Test(ctx context.Context, model string) (Result, error) {
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
-	return result, errors.New("Stream incomplete. Check the Agent and start a new test.")
+	if result.FirstText > 0 {
+		return result, errors.New("Stream incomplete after first text. Check the Agent.")
+	}
+	return result, errors.New("Stream incomplete. No valid text received. Check the Agent.")
 }

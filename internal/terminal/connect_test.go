@@ -411,6 +411,53 @@ func TestConnectRecoversSelectionWithoutRepeatingTest(t *testing.T) {
 	}
 }
 
+func TestConnectKeepsFailedRequestIDDuringOutage(t *testing.T) {
+	useAppHome(t)
+	m := &connectScreen{display: display{width: 40, height: 12}, jobs: make(chan connectJob, 1), base: connect.LocalURL}
+	m.setTheme(true)
+	models := []connect.Model{{ID: "coder", Context: 8192}}
+	m.Update(connectResult{models: models, link: connect.Loopback})
+	m.Update(tea.KeyPressMsg{Code: 'm'})
+	m.Update(tea.KeyPressMsg{Code: 't'})
+	if len(m.jobs) != 1 {
+		t.Fatal("expected one stream test")
+	}
+	const id = "0590a5cc-f1e0-4f2c-98e0-9968d131a792"
+	m.Update(connectResult{stop: (<-m.jobs).stop, test: connect.Result{RequestID: id}, err: fmt.Errorf("Stream incomplete. Check the Agent.")})
+	checkID := func() {
+		t.Helper()
+		if v := ansi.Strip(m.View().Content); !strings.Contains(v, "[I] Copy ID") || !strings.Contains(v, id) || strings.Contains(v, "Stream verified") {
+			t.Fatal(v)
+		}
+		_, copyID := m.Update(tea.KeyPressMsg{Code: 'i'})
+		if copyID == nil || fmt.Sprint(copyID()) != id || len(m.jobs) != 0 {
+			t.Fatal("request ID copy failed or sent a request")
+		}
+	}
+	checkID()
+	m.Update(refreshModels{})
+	if len(m.jobs) != 1 {
+		t.Fatal("missing poll")
+	}
+	m.Update(connectResult{stop: (<-m.jobs).stop, err: connect.ErrUnavailable})
+	checkID()
+	m.Update(refreshModels{})
+	if len(m.jobs) != 1 {
+		t.Fatal("missing reconnect")
+	}
+	m.Update(connectResult{stop: (<-m.jobs).stop, models: models, link: connect.Loopback})
+	checkID()
+	m.Update(tea.KeyPressMsg{Code: 't'})
+	if len(m.jobs) != 1 {
+		t.Fatal("expected a fresh test")
+	}
+	m.Update(connectResult{stop: (<-m.jobs).stop, test: connect.Result{Total: time.Second, RequestID: "fresh"}})
+	_, copyID := m.Update(tea.KeyPressMsg{Code: 'i'})
+	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "Stream verified") || copyID == nil || fmt.Sprint(copyID()) != "fresh" {
+		t.Fatal(v)
+	}
+}
+
 func TestConnectReconnectionStopsOnRejectionOrEscape(t *testing.T) {
 	useAppHome(t)
 	m := &connectScreen{display: display{width: 80, height: 24}, step: enterKey, base: "https://mesh.example/v1", jobs: make(chan connectJob, 2)}

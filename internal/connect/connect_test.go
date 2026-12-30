@@ -155,6 +155,37 @@ func TestDiscoveryRetriesOnlyOutages(t *testing.T) {
 	}
 }
 
+func TestFailedTestReportsOnlyASafeRequestID(t *testing.T) {
+	for _, tc := range []struct {
+		ids  []string
+		want string
+	}{
+		{[]string{"request-123"}, "request-123"},
+		{[]string{"one", "two"}, ""},
+		{[]string{"unsafe;command"}, ""},
+		{[]string{"echo-session-key"}, ""},
+		{[]string{strings.Repeat("a", 129)}, ""},
+	} {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			for _, id := range tc.ids {
+				w.Header().Add("X-Request-Id", id)
+			}
+			http.Error(w, "private details", http.StatusServiceUnavailable)
+		}))
+		client, err := New(server.URL, "session-key")
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.http.Transport = server.Client().Transport
+		result, err := client.Test(t.Context(), "test-model")
+		server.Close()
+		if err == nil || !strings.Contains(err.Error(), "Agent") || strings.Contains(err.Error(), "private") ||
+			result.RequestID != tc.want || result.Total != 0 {
+			t.Fatalf("unexpected failure details: %+v %v", result, err)
+		}
+	}
+}
+
 func TestPartialStreamCannotPass(t *testing.T) {
 	for name, body := range map[string]string{
 		"truncated":                delta + finish,

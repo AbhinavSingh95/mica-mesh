@@ -287,7 +287,11 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !testing && (errors.Is(v.err, connect.ErrUnavailable) || errors.Is(v.err, context.DeadlineExceeded)) {
 			m.resume, m.step = m.step, reconnecting
 			m.pending, m.poll = nil, nil
-			m.scroll, m.notice, m.result = 0, "", connect.Result{}
+			m.scroll, m.notice = 0, ""
+			// Keep the failed request ID while the Controller is down.
+			if m.resume != appSettings || m.result.Total > 0 {
+				m.result = connect.Result{}
+			}
 			break
 		}
 		// Consent applies to one foreground check of the displayed route.
@@ -315,8 +319,9 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if refresh && m.models != nil {
 			m.step, m.models, m.selection = chooseModel, nil, 0
 			m.scroll, m.result = 0, connect.Result{}
-		} else if m.step == appSettings {
+		} else if testing {
 			m.models[m.selection].Capacity = nil
+			m.result = v.test
 		}
 		switch {
 		case errors.Is(v.err, context.Canceled):
@@ -325,6 +330,7 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = "Timed out. Check the Controller."
 		case keyRejected:
 			m.key, m.models, m.step = "", nil, enterKey
+			m.result = connect.Result{}
 			m.notice = "Key rejected. Enter a new key."
 		default:
 			m.notice = v.err.Error()
@@ -364,6 +370,10 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.scroll = max(0, m.scroll-max(1, m.height-10))
 				return m, nil
 			}
+		}
+		if (m.step == appSettings || m.step == reconnecting) && m.result.RequestID != "" && strings.EqualFold(key, "i") {
+			m.scroll, m.notice = 0, "Copy requested · Request ID"
+			return m, tea.SetClipboard(m.result.RequestID)
 		}
 		if m.canRefresh() && strings.EqualFold(key, "r") {
 			m.scroll, m.notice = 0, ""
@@ -809,6 +819,22 @@ func (m *connectScreen) availability(c *connect.Capacity) string {
 	}
 }
 
+func (m *connectScreen) requestIDView() string {
+	if m.result.RequestID == "" {
+		return ""
+	}
+	label := m.shortcut("I", "Copy request ID")
+	if m.result.Total == 0 {
+		label = m.styles.waiting.Render("Last failure") + "  " + m.shortcut("I", "Copy ID")
+	}
+	// A Controller UUID fits on one row even at the minimum terminal width.
+	sep := "  "
+	if lipgloss.Width(label)+len(sep)+len(m.result.RequestID) > min(m.contentWidth(), 76)-4 {
+		sep = "\n"
+	}
+	return "\n" + label + sep + m.styles.muted.Render(m.result.RequestID)
+}
+
 func (m *connectScreen) settingsView() string {
 	model := m.models[m.selection]
 	name := m.styles.accent.Bold(true).Render(modelName(model.ID))
@@ -834,6 +860,7 @@ func (m *connectScreen) settingsView() string {
 	if m.result.Total > 0 {
 		body += "\n" + m.styles.ready.Render("✓ Stream verified") + fmt.Sprintf(" · First text %s · Total %s", duration(m.result.FirstText), duration(m.result.Total))
 	}
+	body += m.requestIDView()
 	hint := "Send one short prompt."
 	if c := model.Capacity; c != nil && c.Ready == 0 {
 		hint = "Start an Agent first."
@@ -868,9 +895,6 @@ func (m *connectScreen) settingsView() string {
 	}
 	if !m.roomy() {
 		body += "\n" + limits
-	}
-	if m.result.RequestID != "" {
-		body += "\n" + m.styles.muted.Render("Request  "+m.result.RequestID)
 	}
 	return body
 }
@@ -942,6 +966,7 @@ func (m *connectScreen) content() (string, int) {
 		} else {
 			body += "\nCheck the Controller and network."
 		}
+		body += m.requestIDView()
 	case appPrivacy:
 		body = m.connectionPrivacy()
 		footer = "Esc Back"
