@@ -166,6 +166,8 @@ If either link crosses a network without encryption or the Agent link is unknown
 
 If the model is busy or offline, leave the terminal open. Mica checks every five seconds. Checks resume automatically after a connection loss. Press **O** when the model is ready or **Esc** to cancel. A background check never starts an app.
 
+**Use a ready model.** If **M Change model** appears while you wait, press **M** to review ready models on the same Controller. Use the arrow keys to select one. For Codex, **M Reduce context** keeps Coder 7B and shows a smaller window. Press **S** to update the saved profile or **Esc** to keep waiting with the original settings. **O** checks availability again before launch.
+
 Profiles live under `~/Library/Application Support/Mica Mesh/Apps/`. They hold the URL and model. The app keeps its own history. Your usual app commands keep their defaults.
 
 - **LLM** uses `llm/extra-openai-models.yaml` and a separate [LLM_USER_PATH](https://llm.datasette.io/en/stable/setup.html). For HTTPS, LLM needs its own key. **S** at the **LLM key** prompt saves or replaces the key for this URL in `llm/keys.json`. This file contains plain text and has mode `0600`. **Esc** cancels without saving. On later launches, press **Ctrl-L** at the key prompt to reuse it. Close LLM before you [forget its key](#saved-https-keys).
