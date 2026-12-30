@@ -605,6 +605,81 @@ func TestConnectSaveAndDisconnectOffline(t *testing.T) {
 	}
 }
 
+func TestForgetLLMKeyOffline(t *testing.T) {
+	useAppHome(t)
+	t.Setenv("PATH", "")
+	layout := setup.Layout{}
+	p := connect.Profile{App: "llm", Base: "https://chat.example/v1", Model: "coder"}
+	if err := layout.SaveAppProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := layout.SaveLLMKey(p, "private-key"); err != nil {
+		t.Fatal(err)
+	}
+	m := &connectScreen{display: display{width: 40, height: 12}, jobs: make(chan connectJob, 1)}
+	m.setTheme(true)
+	press := func(key rune, want string) {
+		t.Helper()
+		m.Update(tea.KeyPressMsg{Code: key})
+		v := ansi.Strip(m.View().Content)
+		if !strings.Contains(v, want) || strings.Contains(v, "private-key") || len(m.jobs) != 0 {
+			t.Fatalf("expected %q without a connection or key disclosure", want)
+		}
+	}
+	press('p', "Saved apps")
+	press(tea.KeyEnter, "K Key")
+	press('k', "F Forget")
+	press('f', "Y Forget")
+	press(tea.KeyEscape, "F Forget")
+	if key, err := layout.LLMKey(p); err != nil || key != "private-key" {
+		t.Fatal("cancel removed a key")
+	}
+	press('f', p.Base)
+	press('y', "Key removed")
+	press(tea.KeyEscape, "D Disconnect")
+	if key, err := layout.LLMKey(p); err != nil || key != "" {
+		t.Fatal("key still present")
+	}
+	if saved, err := layout.AppProfile("llm"); err != nil || saved != p {
+		t.Fatal("forget changed the app profile")
+	}
+}
+
+func TestAppKeyScope(t *testing.T) {
+	const base = "https://mesh.example:8443/v1"
+	seen := map[string]bool{base: true}
+	for _, app := range []string{"codex", "aider"} {
+		for _, url := range []string{base, "https://mesh.example:8444/v1"} {
+			p := connect.Profile{App: app, Base: url}
+			account := appAccount(p)
+			if seen[account] || account == url {
+				t.Fatal("Keychain account shared across profiles")
+			}
+			seen[account] = true
+			m := &connectScreen{display: display{width: 80, height: 24}, base: url, profile: p, key: "session-secret", models: []connect.Model{}}
+			m.setTheme(true)
+			if m.canRecallAppKey() {
+				t.Fatal("a multi-app session offered an app key")
+			}
+			if !canManageAppKey(p) {
+				continue // Native Keychain unavailable in this build.
+			}
+			m.openKeys(p)
+			if v := m.View().Content; !strings.Contains(v, "S Save") || !strings.Contains(v, url) || strings.Contains(v, m.key) {
+				t.Fatal("incorrect save prompt")
+			}
+			m.base = "https://different.example/v1"
+			if v := m.View().Content; strings.Contains(v, "S Save") || !strings.Contains(v, "F Forget") {
+				t.Fatal("offered to save a different Controller's key")
+			}
+			m.openSaved()
+			if v := m.View().Content; !strings.Contains(v, "Ctrl-A") || !strings.Contains(v, "Ctrl-R") || m.key != "" {
+				t.Fatal("an app launch must offer an explicit choice")
+			}
+		}
+	}
+}
+
 func TestCodexPreviewSaveAndOfflineDisconnect(t *testing.T) {
 	apps := useAppHome(t)
 	bin := t.TempDir()

@@ -228,8 +228,21 @@ func llmKeys(dir *os.File) (map[string]string, error) {
 
 // SaveLLMKey needs separate consent. LLM cannot use an environment key for
 // custom endpoints. Keep its other aliases and never edit the default store.
-func (l Layout) SaveLLMKey(p connect.Profile, key string) (err error) {
-	if p.App != "llm" || !strings.HasPrefix(p.Base, "https://") || key == "" {
+func (l Layout) SaveLLMKey(p connect.Profile, key string) error {
+	if key == "" {
+		return errors.New("Enter the API key.")
+	}
+	return l.updateLLMKey(p, key)
+}
+
+// ForgetLLMKey removes only the current profile's alias. A missing key is
+// already forgotten. Never create a file during removal.
+func (l Layout) ForgetLLMKey(p connect.Profile) error {
+	return l.updateLLMKey(p, "")
+}
+
+func (l Layout) updateLLMKey(p connect.Profile, key string) (err error) {
+	if p.App != "llm" || !strings.HasPrefix(p.Base, "https://") {
 		return errors.New("Choose an HTTPS Controller for LLM.")
 	}
 	dir, err := l.appDirectory("llm", false)
@@ -249,10 +262,18 @@ func (l Layout) SaveLLMKey(p connect.Profile, key string) (err error) {
 		return err
 	}
 	replace := keys != nil
-	if !replace {
-		keys = make(map[string]string)
+	name := p.LLMKeyName()
+	if key == "" {
+		if _, exists := keys[name]; !exists {
+			return nil
+		}
+		delete(keys, name)
+	} else {
+		if !replace {
+			keys = make(map[string]string)
+		}
+		keys[name] = key
 	}
-	keys[p.LLMKeyName()] = key
 	data, err := json.MarshalIndent(keys, "", "  ")
 	if err != nil || len(data) > 8<<10 {
 		return errors.New("Check the size of Apps/llm/keys.json.")

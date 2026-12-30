@@ -31,7 +31,7 @@ Give each remote app its own [API key](docs/api.md#app-keys). Each key allows fu
 
 Mica keeps no chat history. Operations can record request IDs, model IDs, device details, timing, token counts, status and error codes. The remote Controller saves aggregate usage counts. Model runtimes may cache data in memory. Applications can store their own history, credentials and project files. Check the app before sharing private data.
 
-Connect asks before saving a key in macOS Keychain or in LLM's private `keys.json` file. The LLM file contains the key in plain text. Protect the device and the private state directories. The model runtime listens on loopback. Managed downloads use HTTPS and a pinned size and SHA-256 digest.
+Connect asks before [saving a key](docs/cli.md#saved-https-keys) in macOS Keychain or in LLM's private `keys.json` file. Separate local entries do not limit what an API key can do. Issue a different key for each app so you can revoke it independently. The LLM file contains the key in plain text. Protect the device and the private state directories. The model runtime listens on loopback. Managed downloads use HTTPS and a pinned size and SHA-256 digest.
 
 ## Report a vulnerability
 

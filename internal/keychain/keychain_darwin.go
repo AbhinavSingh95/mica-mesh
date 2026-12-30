@@ -18,7 +18,7 @@ import (
 // Supported indicates that this build includes macOS Keychain access.
 const Supported = true
 
-// Read looks up one HTTPS base URL, including its port.
+// Read looks up an HTTPS Controller account or an app-specific account.
 func Read(base string) (string, error) {
 	account := C.CString(base)
 	defer C.free(unsafe.Pointer(account))
@@ -40,7 +40,7 @@ func Save(base, key string) error {
 	return check(C.micaAddKey(account, value))
 }
 
-// Forget removes only the Mica item for the selected Controller.
+// Forget removes only the selected Mica account.
 func Forget(base string) error {
 	account := C.CString(base)
 	defer C.free(unsafe.Pointer(account))
@@ -52,7 +52,7 @@ func check(status C.int) error {
 	case C.errSecSuccess:
 		return nil
 	case C.errSecItemNotFound:
-		return errors.New("No saved key for this Controller.")
+		return errors.New("No key saved here. Paste an API key.")
 	case C.errSecDuplicateItem:
 		return errors.New("Key already saved. Forget it first to replace it.")
 	default:

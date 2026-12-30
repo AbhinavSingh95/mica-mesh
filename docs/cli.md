@@ -124,9 +124,21 @@ Run `mica-mesh connect` on the device where you use your app. Connect needs no r
 
 **Esc** goes back. **Ctrl-C** exits Connect. During a test, either key cancels the request. Connect never repeats a test automatically.
 
-**macOS Keychain.** After you connect over HTTPS, press **K** in **Applications**. Check the address. Press **S** to save this key on your Mac. At the next key prompt, press **Ctrl-R** to use it for the same URL and port. If Keychain is locked, paste the API key instead.
+### Saved HTTPS keys
 
-To replace a key, connect with the new one. Press **K**, **F**, then **Y** to forget the old key. Press **S** to save the new one. Forgetting a Keychain item keeps your session, LLM keys and private key files.
+You can give each app a [separate API key](api.md#app-keys). Connect with the key you want to save. Check the app and URL before you press **S**. Mica never chooses another saved key automatically.
+
+| Where to save | Where Mica keeps the key | Use at the key prompt |
+| --- | --- | --- |
+| **K** in a saved Codex CLI or Aider Ask profile, then **S** | macOS Keychain, for this app and Controller URL | **Ctrl-A** in `mica-mesh open codex` or `mica-mesh open aider` |
+| **K** in **Applications**, then **S** | macOS Keychain, for the Controller URL | **Ctrl-R** |
+| **S** at the LLM key prompt | LLM's private `keys.json` file in plain text | **Ctrl-L** in `mica-mesh open llm` |
+
+**O** in an already connected profile shares the current session key with the app. To choose a different key, use `mica-mesh open APP`. Each URL includes its port.
+
+**Forget a key.** In a saved profile, press **K**, **F**, then **Y**. This also works offline through **P** on the Controller picker. To forget the Controller entry, use **K** in **Applications** instead. To replace a Keychain entry, connect with the new key, forget the old entry and press **S**.
+
+Forgetting removes one local copy. It keeps the profile, other keys and the current session. To block a key on the Controller, [revoke it](api.md#app-keys).
 
 **Optional key file.** On the enrolled Mac, **Ctrl-K** reads `~/Library/Application Support/Mica Mesh/Controllers/<host>/owner.key` for the Agent’s exact HTTPS app URL. Use the hostname or IP address without the port for `<host>`. The file must be a private regular file (mode `0600`) containing only the API key. Connect never creates it. The Agent invitation cannot replace the API key.
 
@@ -154,7 +166,7 @@ If the model is busy or offline, leave the terminal open. Mica checks every five
 
 Profiles live under `~/Library/Application Support/Mica Mesh/Apps/`. They hold the URL and model. The app keeps its own history. Your usual app commands keep their defaults.
 
-- **LLM** uses `llm/extra-openai-models.yaml` and a separate [LLM_USER_PATH](https://llm.datasette.io/en/stable/setup.html). For HTTPS, LLM needs its own key. **S** at the **LLM key** prompt saves or replaces the key for this URL in `llm/keys.json`. This file contains plain text and has mode `0600`. **Esc** cancels without saving. On later launches, press **Ctrl-L** at the key prompt to reuse it. To remove these keys, close LLM and remove only this dedicated `keys.json` file. This removes every Controller key in that file.
+- **LLM** uses `llm/extra-openai-models.yaml` and a separate [LLM_USER_PATH](https://llm.datasette.io/en/stable/setup.html). For HTTPS, LLM needs its own key. **S** at the **LLM key** prompt saves or replaces the key for this URL in `llm/keys.json`. This file contains plain text and has mode `0600`. **Esc** cancels without saving. On later launches, press **Ctrl-L** at the key prompt to reuse it. Close LLM before you [forget its key](#saved-https-keys).
 - **Aider Ask** uses `aider/mica-aider.env`. It starts in the private `aider` folder with a separate home, Git off and the repository map off. For HTTPS the app receives the key in its process environment. Use **G** for the manual guide if you want to run Aider elsewhere.
 
 **Change a profile.** Connect to the Controller you want to use. Open the saved app and press **M** when a change is available. Choose a model if prompted. Review the new and previous settings. Press **S** to update or **Esc** to cancel. Restart the app with the saved profile to use the change.
