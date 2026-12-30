@@ -67,17 +67,34 @@ func TestAuthenticatedDiscoveryAndTest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Models(t.Context()); err == nil || !strings.Contains(err.Error(), "certificate") {
+	if _, _, err := c.Models(t.Context()); err == nil || !strings.Contains(err.Error(), "certificate") {
 		t.Fatalf("untrusted certificate: %v", err)
 	}
 	c.http.Transport = server.Client().Transport
-	models, err := c.Models(t.Context())
+	models, _, err := c.Models(t.Context())
 	if err != nil || len(models) != 1 || models[0] != (Model{ID: "test-model", Context: 8192, InputBytes: 16384, Output: 512}) {
 		t.Fatalf("discovery=%v err=%v", models, err)
 	}
 	result, err := c.Test(t.Context(), models[0].ID)
 	if err != nil || result.RequestID != "request-1" || result.FirstText <= 0 || result.Total < result.FirstText {
 		t.Fatalf("test=%v err=%v", result, err)
+	}
+}
+
+func TestUnknownAgentLinkKeepsDiscoveryUsable(t *testing.T) {
+	for _, values := range [][]string{nil, {"unrecognised"}, {"loopback", "mtls"}, {"mtls, open-lan"}} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			for _, value := range values {
+				w.Header().Add("Mica-Agent-Link", value)
+			}
+			io.WriteString(w, list)
+		}))
+		c, _ := New(server.URL, "")
+		models, link, err := c.Models(t.Context())
+		server.Close()
+		if err != nil || len(models) != 1 || link != "" {
+			t.Fatalf("header %q returned %q, %v, %v", values, link, models, err)
+		}
 	}
 }
 
@@ -104,7 +121,7 @@ func TestDiscoveryErrors(t *testing.T) {
 			}))
 			defer server.Close()
 			c, _ := New(server.URL, "")
-			_, err := c.Models(t.Context())
+			_, _, err := c.Models(t.Context())
 			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "secret") || errors.Is(err, ErrAccessDenied) != (tc.code == 401 || tc.code == 403) {
 				t.Fatalf("unsafe or unclear error: %v", err)
 			}

@@ -769,9 +769,9 @@ func TestOpenChecksFreshCapacityAndRequiresLLMConsent(t *testing.T) {
 		t.Fatal(view())
 	}
 	m.Update(refreshModels{})
-	m.Update(connectResult{stop: job(), models: ready})
+	m.Update(connectResult{stop: job(), models: ready, link: connect.MutualTLS})
 	press('o')
-	m.Update(connectResult{stop: job(), models: ready})
+	m.Update(connectResult{stop: job(), models: ready, link: connect.MutualTLS})
 	if !strings.Contains(view(), "plain text") || m.launch != nil {
 		t.Fatal(view())
 	}
@@ -780,9 +780,9 @@ func TestOpenChecksFreshCapacityAndRequiresLLMConsent(t *testing.T) {
 		t.Fatal("wrote a key without consent")
 	}
 	press('o')
-	m.Update(connectResult{stop: job(), models: ready})
+	m.Update(connectResult{stop: job(), models: ready, link: connect.MutualTLS})
 	press('s')
-	m.Update(connectResult{stop: job(), models: ready})
+	m.Update(connectResult{stop: job(), models: ready, link: connect.MutualTLS})
 	if m.launch == nil || m.launch.Profile.Model != "coder" || m.launch.Profile.App != "llm" {
 		t.Fatal("did not launch checked profile")
 	}
@@ -860,7 +860,7 @@ func TestOpenRecoversWithoutAutomaticLaunch(t *testing.T) {
 		if job.model != "" {
 			t.Fatal("discovery sent a prompt")
 		}
-		m.Update(connectResult{stop: job.stop, models: models, err: err})
+		m.Update(connectResult{stop: job.stop, models: models, link: connect.MutualTLS, err: err})
 	}
 	check := func(want string) {
 		t.Helper()
@@ -934,24 +934,75 @@ func TestControllerChoicesFitAndConfirmLAN(t *testing.T) {
 	}
 }
 
-func TestConnectPrivacyDescribesOnlyTheAppLink(t *testing.T) {
-	for _, tc := range []struct{ base, want string }{
-		{connect.LocalURL, "Local API"}, {"http://192.168.1.2:8081/v1", "Unencrypted LAN"}, {"https://mesh.test/v1", "HTTPS"},
+func TestConnectPrivacySeparatesAppAndAgentLinks(t *testing.T) {
+	for _, tc := range []struct {
+		base                string
+		link                connect.AgentLink
+		app, agent, warning string
+	}{
+		{connect.LocalURL, connect.Loopback, "Local API", "On the Controller device", ""},
+		{connect.LocalURL, connect.OpenLAN, "Local API", "Open LAN", "Unencrypted Agent link"},
+		{connect.LocalURL, connect.MutualTLS, "Local API", "mutual TLS", ""},
+		{"http://192.168.1.2:8081/v1", connect.MutualTLS, "Unencrypted LAN", "mutual TLS", "Unencrypted LAN"},
+		{"https://mesh.test/v1", connect.MutualTLS, "HTTPS", "mutual TLS", ""},
+		{"https://mesh.test/v1", "", "HTTPS", "Unknown", "Agent link unknown"},
 	} {
-		m := &connectScreen{display: display{width: 80, height: 24}, base: tc.base, step: chooseApp, models: []connect.Model{}, key: "private-key"}
+		m := &connectScreen{display: display{width: 80, height: 24}, base: tc.base, key: "private-key"}
 		m.setTheme(true)
-		m.openApps()
-		if view := m.View().Content; !strings.Contains(view, "P Privacy") || tc.want == "Unencrypted LAN" && !strings.Contains(view, tc.want) {
+		m.Update(connectResult{models: []connect.Model{}, link: tc.link})
+		view := ansi.Strip(m.View().Content)
+		if !strings.Contains(view, "P Privacy") || !strings.Contains(view, tc.warning) {
 			t.Fatal(view)
 		}
 		m.Update(tea.KeyPressMsg{Code: 'p'})
-		view := ansi.Strip(m.View().Content)
-		if !strings.Contains(view, tc.want) || !strings.Contains(view, "serving Agent") || strings.Contains(view, m.key) {
+		view = ansi.Strip(m.View().Content)
+		if !strings.Contains(view, tc.app) || !strings.Contains(view, tc.agent) || !strings.Contains(view, "serving Agent") || strings.Contains(view, m.key) {
 			t.Fatal(view)
 		}
 		m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 		if m.step != chooseApp {
 			t.Fatal("did not return to Apps")
 		}
+	}
+}
+
+func TestOpenApprovalAppliesOnlyToTheCheckedRoute(t *testing.T) {
+	p := connect.Profile{App: "aider", Base: connect.LocalURL, Model: "coder"}
+	m := &connectScreen{display: display{width: 40, height: 12}, profile: p, jobs: make(chan connectJob, 1)}
+	m.setTheme(true)
+	m.openSaved()
+	press := func(key rune) { m.Update(tea.KeyPressMsg{Code: key}) }
+	reply := func(link connect.AgentLink) {
+		t.Helper()
+		if len(m.jobs) != 1 {
+			t.Fatal("expected a fresh check")
+		}
+		job := <-m.jobs
+		if job.model != "" {
+			t.Fatal("opening an app sent a prompt")
+		}
+		models := []connect.Model{{ID: p.Model, Capacity: &connect.Capacity{Ready: 1, ReadyContext: 8192}}}
+		m.Update(connectResult{stop: job.stop, models: models, link: link})
+	}
+	for _, tc := range []struct {
+		link connect.AgentLink
+		want string
+	}{{"", "Agent link unknown"}, {connect.OpenLAN, "Unencrypted Agent link"}} {
+		reply(tc.link)
+		view := ansi.Strip(m.View().Content)
+		if !strings.Contains(view, tc.want) || !strings.Contains(view, "Y Open once") || m.launch != nil {
+			t.Fatal(view)
+		}
+		m.Update(refreshModels{})
+		press(tea.KeyEnter)
+		if len(m.jobs) != 0 {
+			t.Fatal("approval must be explicit")
+		}
+		press('y')
+	}
+	press(tea.KeyEscape)
+	reply(connect.OpenLAN)
+	if m.launch != nil {
+		t.Fatal("late reply launched an app after cancel")
 	}
 }

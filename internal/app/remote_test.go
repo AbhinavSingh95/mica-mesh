@@ -607,7 +607,10 @@ func TestRemoteLargeContext(t *testing.T) {
 			t.Fatal(err)
 		}
 		m.waitReady(agent, "")
-		models, err := c.Models(m.ctx)
+		models, link, err := c.Models(m.ctx)
+		if link != connect.MutualTLS {
+			t.Fatalf("remote Agent link = %q, %v", link, err)
+		}
 		if err != nil || len(models) != 1 || models[0].ID != coder.ID || models[0].Context != 32768 || models[0].InputBytes != mesh.MaxInputBytes {
 			t.Fatalf("remote app settings: %+v, %v", models, err)
 		}
@@ -659,7 +662,7 @@ func TestRemoteModelRoutingAndRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		list, err := c.Models(m.ctx)
+		list, _, err := c.Models(m.ctx)
 		if err != nil || len(list) != 2 {
 			t.Fatalf("busy model list = %+v, %v", list, err)
 		}
@@ -855,6 +858,13 @@ func TestPrivateLANPairing(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusNotFound || res.TLS.Version != tls.VersionTLS13 {
 		t.Fatal("LAN exposed the application API or used weak TLS")
+	}
+	appClient, err := connect.New(p.APIBaseURL(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, link, err := appClient.Models(ctx); err != nil || link != connect.MutualTLS {
+		t.Fatalf("private LAN Agent link = %q, %v", link, err)
 	}
 	m := remoteMesh{t: t, ctx: ctx, dir: dir, cfg: cfg, controller: p}
 	rt := fakeruntime.New()

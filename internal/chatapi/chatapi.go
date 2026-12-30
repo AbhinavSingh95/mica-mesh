@@ -48,9 +48,9 @@ const (
 // derives from base, so canceling base cancels in-flight generations and
 // reports 503 to clients that are still connected. The caller serves it,
 // shuts it down, and then closes c.
-func NewServer(base context.Context, c *client.Client, modelsForApp func() []meshcontroller.ModelStatus) *http.Server {
+func NewServer(base context.Context, c *client.Client, agentLink string, modelsForApp func() []meshcontroller.ModelStatus) *http.Server {
 	return &http.Server{
-		Handler:           &handler{client: c, modelsForApp: modelsForApp, created: time.Now().Unix(), base: base},
+		Handler:           &handler{client: c, agentLink: agentLink, modelsForApp: modelsForApp, created: time.Now().Unix(), base: base},
 		BaseContext:       func(net.Listener) context.Context { return base },
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -74,6 +74,7 @@ func RequireKey(next http.Handler, key remote.OwnerKey, dir string) http.Handler
 }
 
 type handler struct {
+	agentLink    string
 	client       *client.Client
 	modelsForApp func() []meshcontroller.ModelStatus
 	created      int64           // Unix time the server started; reported as the model's creation time.
@@ -242,6 +243,7 @@ func (h *handler) models(w http.ResponseWriter, rest string) {
 	}
 	// A cached list or 404 can hide a change in Agent membership.
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Mica-Agent-Link", h.agentLink)
 	available := h.modelsForApp()
 	served := make([]model, 0, len(available))
 	for _, m := range available {

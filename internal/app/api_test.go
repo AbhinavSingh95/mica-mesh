@@ -16,6 +16,7 @@ import (
 
 	"github.com/AbhinavSingh95/mica-mesh/internal/client"
 	"github.com/AbhinavSingh95/mica-mesh/internal/config"
+	"github.com/AbhinavSingh95/mica-mesh/internal/connect"
 	mesh "github.com/AbhinavSingh95/mica-mesh/internal/runtime"
 	"github.com/AbhinavSingh95/mica-mesh/internal/testutil/fakeruntime"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
@@ -154,6 +155,31 @@ func TestControllerExplainsRejectedChatRequests(t *testing.T) {
 			strings.Contains(got, tc.detail) || strings.Contains(got, "private-") {
 			t.Errorf("HTTP %d, request %q, log %q", r.StatusCode, id, got)
 		}
+	}
+}
+
+func TestLoopbackAPIReportsAgentLink(t *testing.T) {
+	for _, tc := range []struct {
+		mode NetworkMode
+		want connect.AgentLink
+	}{{Local, connect.Loopback}, {LAN, connect.OpenLAN}} {
+		t.Run(string(tc.want), func(t *testing.T) {
+			cfg := localConfig()
+			cfg.AgentModels = true
+			p, err := startWithDiscovery(t.Context(), cfg, config.RoleController, nil,
+				localListener(t, cfg.ControllerListen), nil, localListener(t, cfg.HTTPListen), Options{Network: tc.mode}, testDiscovery())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			c, err := connect.New(p.APIBaseURL(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if models, link, err := c.Models(t.Context()); err != nil || link != tc.want || len(models) != 0 {
+				t.Fatalf("empty mesh reported %q, %v, %v", link, models, err)
+			}
+		})
 	}
 }
 

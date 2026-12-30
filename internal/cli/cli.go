@@ -260,7 +260,7 @@ func connectPlain(ctx context.Context, c command, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	models, err := client.Models(ctx)
+	models, _, err := client.Models(ctx)
 	if err != nil {
 		return err
 	}

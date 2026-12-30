@@ -38,6 +38,7 @@ const (
 	waitApp
 	disconnectApp
 	confirmLLMKey
+	confirmRoute
 	manageKey
 	forgetKey
 	appPrivacy
@@ -52,6 +53,7 @@ type connectJob struct {
 type connectResult struct {
 	stop   chan struct{} // Identifies the request even if a canceled refresh finishes late.
 	models []connect.Model
+	link   connect.AgentLink
 	test   connect.Result
 	err    error
 }
@@ -68,6 +70,7 @@ type connectScreen struct {
 	appControllers     []controllerChoice
 	endpoint           int
 	models             []connect.Model
+	link               connect.AgentLink
 	lastOpened         string
 	selection, scroll  int
 	apps               []appChoice
@@ -187,7 +190,7 @@ func (job connectJob) run(parent context.Context) connectResult {
 	go func() {
 		var r connectResult
 		if job.model == "" {
-			r.models, r.err = job.client.Models(ctx)
+			r.models, r.link, r.err = job.client.Models(ctx)
 		} else {
 			r.test, r.err = job.client.Test(ctx, job.model)
 		}
@@ -271,9 +274,17 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if v.stop != nil && v.stop != m.pending && v.stop != m.poll {
 			break
 		}
+		// Consent applies to one foreground check of the displayed route.
+		confirmed := m.step == confirmRoute && v.link == m.link
+		if v.models != nil {
+			if m.link != v.link {
+				m.result = connect.Result{}
+			}
+			m.link = v.link
+		}
 		keyRejected := errors.Is(v.err, connect.ErrAccessDenied) && strings.HasPrefix(m.base, "https://")
-		if !keyRejected && (m.opening || m.step == waitApp || m.step == savedApp && m.canOpen()) {
-			return m, m.appCheckResult(v)
+		if !keyRejected && m.checkingApp() {
+			return m, m.appCheckResult(v, confirmed)
 		}
 		refresh := m.poll != nil
 		m.pending, m.poll = nil, nil
@@ -462,7 +473,7 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.browseModels()
 				}
 			}
-		case previewApp, savedApp, waitApp, disconnectApp, confirmLLMKey:
+		case previewApp, savedApp, waitApp, disconnectApp, confirmLLMKey, confirmRoute:
 			return m, m.profileKey(key)
 		case appGuide, previewFiles, chatFields:
 			switch key {
@@ -664,7 +675,7 @@ func (m *connectScreen) escape(exit bool) tea.Cmd {
 	}
 	if m.pending != nil {
 		notifyModel(m.pending)
-		if m.step == savedApp || m.step == waitApp {
+		if m.checkingApp() {
 			// A completed check may already be queued. Esc revokes launch.
 			m.pending, m.notice = nil, "Open canceled."
 		}
@@ -688,7 +699,7 @@ func (m *connectScreen) escape(exit bool) tea.Cmd {
 		m.step = chooseApp
 	case forgetKey:
 		m.step = manageKey
-	case disconnectApp, confirmLLMKey:
+	case disconnectApp, confirmLLMKey, confirmRoute:
 		m.step = savedApp
 	case previewApp, chooseAppModel:
 		if saved := m.apps[m.app].saved; saved.App != "" {
@@ -769,7 +780,7 @@ func (m *connectScreen) View() tea.View {
 	}
 	if m.pending != nil {
 		action := "Looking for models…"
-		if m.opening || m.step == savedApp || m.step == waitApp {
+		if m.checkingApp() {
 			action = "Checking model availability…"
 		}
 		detail := m.base
@@ -887,7 +898,7 @@ func (m *connectScreen) chatFieldsView() string {
 
 func (m *connectScreen) scrollable() bool {
 	switch m.step {
-	case enterKey, manageKey, forgetKey, appPrivacy, appSettings, appGuide, previewFiles, chatFields, previewApp, savedApp, waitApp, disconnectApp, confirmLLMKey:
+	case enterKey, manageKey, forgetKey, appPrivacy, appSettings, appGuide, previewFiles, chatFields, previewApp, savedApp, waitApp, disconnectApp, confirmLLMKey, confirmRoute:
 		return true
 	}
 	return false
@@ -1003,6 +1014,9 @@ func (m *connectScreen) content() (string, int) {
 		}
 	case appSettings:
 		body = m.settingsView()
+		if warning := m.routeWarning(); warning != "" {
+			body = m.styles.waiting.Render(warning) + "\n" + body
+		}
 		back := "Esc Back"
 		if len(m.models) > 1 {
 			back = fmt.Sprintf("Esc Models (%d)", len(m.models))
@@ -1013,7 +1027,7 @@ func (m *connectScreen) content() (string, int) {
 		}
 	case chooseApp:
 		body, footer = m.appsView()
-	case previewApp, savedApp, waitApp, disconnectApp, confirmLLMKey:
+	case previewApp, savedApp, waitApp, disconnectApp, confirmLLMKey, confirmRoute:
 		body, footer = m.profileContent()
 	case chatFields:
 		body = m.chatFieldsView()
@@ -1063,15 +1077,41 @@ func openLAN(base string) bool {
 	return err == nil && u.Scheme == "http" && net.ParseIP(u.Hostname()).IsPrivate()
 }
 
-func (m *connectScreen) connectionPrivacy() string {
-	text := m.styles.accent.Bold(true).Render("Privacy") + "\n" + m.styles.muted.Render(m.base) + "\n\n"
+// An encrypted app connection says nothing about how the Controller reaches
+// Agents. Likewise a paired Agent cannot protect a plaintext app connection.
+func (m *connectScreen) routeWarning() string {
 	switch {
-	case strings.HasPrefix(m.base, "https://"):
-		text += "HTTPS · Encrypted to the Controller. Use a separate API key for each app."
 	case openLAN(m.base):
-		text += m.styles.waiting.Render("Unencrypted LAN · Other devices may read or change traffic. Use HTTPS.")
+		return "Unencrypted LAN · App to Controller"
+	case m.link == connect.OpenLAN:
+		return "Open LAN · Unencrypted Agent link"
+	case m.link == connect.Loopback || m.link == connect.MutualTLS:
+		return ""
 	default:
-		text += "Local API · The Controller may still send your request to another device."
+		return "Agent link unknown"
 	}
-	return text + "\n\nThe Controller and serving Agent can read prompts, code, tool results and replies. Check /privacy on the Controller for the Agent connection.\n\nApps can save history and keys. Mica keeps no chat history."
+}
+
+func (m *connectScreen) connectionPrivacy() string {
+	appLink := "Local API"
+	if openLAN(m.base) {
+		appLink = m.styles.waiting.Render("Unencrypted LAN · Use HTTPS.")
+	} else if strings.HasPrefix(m.base, "https://") {
+		appLink = "HTTPS · Encrypted"
+	}
+	var agentLink string
+	switch m.link {
+	case connect.Loopback:
+		agentLink = "On the Controller device"
+	case connect.MutualTLS:
+		agentLink = "Paired · Encrypted with mutual TLS"
+	case connect.OpenLAN:
+		agentLink = m.styles.waiting.Render("Open LAN · Unencrypted") + "\nUse Private LAN to pair devices."
+	default:
+		agentLink = m.styles.waiting.Render("Unknown · Check the Controller.") + "\nUse /privacy or update Mica."
+	}
+	return m.styles.accent.Bold(true).Render("Privacy") + "\n" + m.styles.muted.Render(m.base) +
+		"\n\nApp → Controller\n" + appLink +
+		"\n\nController → Agent (reported)\n" + agentLink +
+		"\n\nThe Controller and serving Agent can read prompts, code, tool results and replies. Apps can save history and keys. Mica keeps no chat history."
 }
