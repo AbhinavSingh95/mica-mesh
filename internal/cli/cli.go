@@ -404,8 +404,9 @@ Press O to open. Later runs check the saved model and open the app.
   llm     Chat with a separate history
   aider   Ask mode in a private folder with Git off
 
-For HTTPS, use an app key. LLM asks before saving a key
-in its own private keys.json. Press Ctrl-L to reuse it next time.
+For HTTPS, paste an app key. On macOS, Ctrl-A uses the Codex or Aider
+key for this URL. Ctrl-R uses the Controller key.
+LLM asks before saving its own private keys.json. Ctrl-L uses that key.
 `,
 	"connect": `Usage: mica-mesh connect [--base-url URL] [--plain [--test MODEL_ID]]
        mica-mesh connect [--base-url URL] --plain --app NAME --model ID
@@ -413,7 +414,8 @@ in its own private keys.json. Press Ctrl-L to reuse it next time.
 Choose this device or the Agent’s saved Controller (R).
 Paste a base URL or the full Chat Completions or Responses URL.
 For HTTPS, paste an app key or use Ctrl-K for a private key file.
-On macOS, K in Applications manages Keychain. Ctrl-R uses a saved key.
+On macOS, K in Applications manages the Controller key. Ctrl-R uses it.
+Press K in a saved HTTPS profile to manage the app’s own key.
 Choose an app. Connect selects a single compatible model for review.
 Press S to save a separate profile for Codex, LLM or Aider Ask.
 Press O to open the app or use mica-mesh open APP later.

@@ -76,6 +76,7 @@ type connectScreen struct {
 	apps               []appChoice
 	app                int
 	profile            connect.Profile
+	keyTarget          connect.Profile // Empty App selects the Controller Keychain item.
 	page               int
 	guide              []connect.Step
 	notice             string
@@ -384,8 +385,12 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.start("")
 			}
 		case enterKey:
-			if key == "ctrl+r" && m.canRecall() {
-				value, err := keychain.Read(m.base)
+			if m.canRecall() && (key == "ctrl+r" || key == "ctrl+a" && m.canRecallAppKey()) {
+				account := m.base
+				if key == "ctrl+a" {
+					account = appAccount(m.profile)
+				}
+				value, err := keychain.Read(account)
 				if err != nil {
 					m.notice = err.Error()
 					break
@@ -446,7 +451,7 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case manageKey, forgetKey:
-			m.keychainAction(key)
+			m.manageKeyAction(key)
 		case chooseApp:
 			switch key {
 			case "p", "P":
@@ -456,8 +461,7 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			case "k", "K":
 				if m.canManageKey() {
-					m.stopPoll()
-					m.step, m.notice, m.scroll = manageKey, "", 0
+					m.openKeys(connect.Profile{Base: m.base})
 				}
 			case "up", "down":
 				m.notice = ""
@@ -502,38 +506,6 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
-}
-
-func (m *connectScreen) canRecall() bool {
-	return keychain.Supported && m.key == "" && strings.HasPrefix(m.base, "https://")
-}
-
-func (m *connectScreen) canManageKey() bool {
-	return keychain.Supported && m.key != "" && m.models != nil && strings.HasPrefix(m.base, "https://")
-}
-
-func (m *connectScreen) keychainAction(key string) {
-	if !m.canManageKey() {
-		return
-	}
-	var err error
-	switch {
-	case m.step == manageKey && strings.EqualFold(key, "s"):
-		err = keychain.Save(m.base, m.key)
-		m.notice = "Key saved. Use Ctrl-R next time."
-	case m.step == manageKey && strings.EqualFold(key, "f"):
-		m.step, m.notice, m.scroll = forgetKey, "", 0
-		return
-	case m.step == forgetKey && strings.EqualFold(key, "y"):
-		err = keychain.Forget(m.base)
-		m.notice = "Key removed. This session stays connected."
-	default:
-		return
-	}
-	m.step, m.scroll = manageKey, 0
-	if err != nil {
-		m.notice = err.Error()
-	}
 }
 
 func (m *connectScreen) canUseFile() bool {
@@ -695,8 +667,13 @@ func (m *connectScreen) escape(exit bool) tea.Cmd {
 		} else {
 			m.step, m.guide = chooseApp, nil
 		}
-	case manageKey, appPrivacy:
+	case appPrivacy:
 		m.step = chooseApp
+	case manageKey:
+		m.step = chooseApp
+		if m.keyTarget.App != "" {
+			m.step = savedApp
+		}
 	case forgetKey:
 		m.step = manageKey
 	case disconnectApp, confirmLLMKey, confirmRoute:
@@ -945,14 +922,8 @@ func (m *connectScreen) content() (string, int) {
 			body += "\n" + m.styles.waiting.Render("Unencrypted LAN · Use HTTPS")
 		}
 		footer = "Enter Continue · Ctrl-U Clear · Esc Back"
-	case manageKey:
-		body = m.heading("Keychain", "This Mac") + "\n" + m.base
-		body += "\n\nSave this Controller’s API key.\nPress Ctrl-R at the key prompt to use it."
-		footer = "S Save · F Forget · Esc Back"
-	case forgetKey:
-		body = m.heading("Forget saved key?", "Keychain") + "\n" + m.base
-		body += "\n\nThis keeps app keys and the current session."
-		footer = "Y Forget · Esc Cancel"
+	case manageKey, forgetKey:
+		body, footer = m.keysView()
 	case enterKey:
 		body = m.heading("API key", "Session only") + "\n" + m.styles.muted.Render(m.base)
 		if m.roomy() {
@@ -964,7 +935,10 @@ func (m *connectScreen) content() (string, int) {
 			footer = "Enter Open · Ctrl-U Clear · Esc Cancel"
 		}
 		if m.canRecall() {
-			body += "\n" + m.shortcut("Ctrl-R", "Use Keychain")
+			if m.canRecallAppKey() {
+				body += "\n" + m.shortcut("Ctrl-A", "Use "+m.profile.Title()+" key")
+			}
+			body += "\n" + m.shortcut("Ctrl-R", "Use Controller key")
 		}
 		if m.opening && m.profile.App == "llm" && m.key == "" {
 			body += "\n" + m.shortcut("Ctrl-L", "Use LLM key")

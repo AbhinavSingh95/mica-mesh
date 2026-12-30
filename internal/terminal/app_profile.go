@@ -157,6 +157,10 @@ func (m *connectScreen) profileKey(key string) tea.Cmd {
 		}
 	case savedApp:
 		switch key {
+		case "k", "K":
+			if canManageAppKey(m.profile) {
+				m.openKeys(m.profile)
+			}
 		case "m", "M":
 			if m.canChangeProfile() {
 				m.pickAppModel()
@@ -274,6 +278,9 @@ func (m *connectScreen) profileContent() (string, string) {
 		return m.heading(title, "Review") + body, footer + " · G Guide · Esc Back"
 	case disconnectApp:
 		body += "\n\n" + m.styles.muted.Render(path) + "\nRemove this profile. Keep app history and keys."
+		if canManageAppKey(p) {
+			body += "\nTo forget the key first, press Esc then K."
+		}
 		return m.heading("Disconnect "+app.title+"?", "Confirm") + body, "Y Remove · Esc Cancel"
 	default:
 		footer := "C Copy command"
@@ -305,10 +312,13 @@ func (m *connectScreen) profileContent() (string, string) {
 			}
 		}
 		if m.canOpen() && m.key != "" && p.App != "llm" {
-			body += "\nOpen gives " + app.title + " the key."
+			body += "\nOpen shares this session’s key with " + app.title + "."
 		}
 		if m.canChangeProfile() {
 			footer += " · M Change"
+		}
+		if canManageAppKey(p) {
+			footer += " · K Key"
 		}
 		return m.heading(app.title, "Profile saved") + body, footer + " · D Disconnect · Esc Back"
 	}

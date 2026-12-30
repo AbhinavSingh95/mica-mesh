@@ -139,6 +139,12 @@ func TestLLMKeyScopeAndFileOwnership(t *testing.T) {
 	if key, err := l.LLMKey(p); err != nil || key != "" {
 		t.Fatal("saved a key with the profile")
 	}
+	if l.SaveLLMKey(p, "") == nil || l.ForgetLLMKey(p) != nil {
+		t.Fatal("empty save or missing key not handled")
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("forget created a key file")
+	}
 	if err := l.SaveLLMKey(p, "first"); err != nil {
 		t.Fatal(err)
 	}
@@ -159,13 +165,22 @@ func TestLLMKeyScopeAndFileOwnership(t *testing.T) {
 	if err := l.SaveLLMKey(other, "second"); err != nil {
 		t.Fatal(err)
 	}
+	if l.ForgetLLMKey(p) == nil {
+		t.Fatal("accepted a stale profile")
+	}
+	if err := l.ForgetLLMKey(other); err != nil {
+		t.Fatal(err)
+	}
+	if key, err := l.LLMKey(other); err != nil || key != "" {
+		t.Fatal("current alias still present")
+	}
 	if key, err := l.LLMKey(p); err != nil || key != "first" {
 		t.Fatal("lost previous alias")
 	}
 	if err := os.Chmod(file, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.LLMKey(other); err == nil || l.SaveLLMKey(other, "third") == nil {
+	if _, err := l.LLMKey(other); err == nil || l.SaveLLMKey(other, "third") == nil || l.ForgetLLMKey(other) == nil {
 		t.Fatal("accepted a shared file")
 	}
 	if err := os.Rename(file, file+".old"); err != nil {
@@ -174,7 +189,7 @@ func TestLLMKeyScopeAndFileOwnership(t *testing.T) {
 	if err := os.Symlink(file+".old", file); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.LLMKey(other); err == nil || l.SaveLLMKey(other, "third") == nil {
+	if _, err := l.LLMKey(other); err == nil || l.SaveLLMKey(other, "third") == nil || l.ForgetLLMKey(other) == nil {
 		t.Fatal("accepted a symlink")
 	}
 }
