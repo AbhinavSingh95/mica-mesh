@@ -211,29 +211,26 @@ func TestRuntimeVersionRefreshesAfterLoading(t *testing.T) {
 		t.Fatalf("loading version=%q", first.RuntimeVersion)
 	}
 	close(start)
-	// Start publishes its verified capabilities before readiness; its owner is
-	// allowed to finish asynchronously without a guessed pre-start version.
-	deadline := time.After(2 * time.Second)
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for rt.Capabilities().RuntimeVersion == "" {
-		select {
-		case <-ticker.C:
-		case <-deadline:
-			t.Fatal("startup did not publish capabilities")
-		}
+	// Complete startup before the first heartbeat. The Controller may have
+	// already admitted this Agent on its first reverse health check.
+	signalWait(t, s.idle)
+	health, err := s.Health(t.Context(), &meshv1.HealthRequest{})
+	if err != nil || health.WorkerId != first.WorkerId || health.Report.RuntimeState != meshv1.RuntimeState_RUNTIME_STATE_READY {
+		t.Fatalf("health=%v err=%v", health, err)
+	}
+	if health.RuntimeVersion != "fake" {
+		t.Errorf("ready probe did not report the loaded version: %q", health.RuntimeVersion)
 	}
 	tick(t, r, 2*time.Second)
-	updated := registration(t, c)
-	if updated.RuntimeVersion != "fake" || updated.WorkerId != first.WorkerId || updated.Endpoint != first.Endpoint {
-		t.Fatalf("metadata refresh=%v", updated)
-	}
-	tick(t, r, 2*time.Second)
-	heartbeat(t, c)
 	select {
 	case extra := <-c.registered:
-		t.Fatalf("unchanged capabilities registered again: %v", extra)
-	default:
+		t.Fatalf("runtime metadata triggered a second registration: %v", extra)
+	case hb := <-c.heartbeat:
+		if hb.WorkerId != first.WorkerId || hb.Report.RuntimeState != meshv1.RuntimeState_RUNTIME_STATE_READY {
+			t.Fatalf("wrong heartbeat after startup: %v", hb)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no heartbeat after startup")
 	}
 	if rt.Counters().Starts != 1 {
 		t.Fatal("metadata refresh restarted runtime")

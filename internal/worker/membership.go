@@ -61,16 +61,6 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 	}
 	defer func() { publish("", false, "") }()
 	var cleanupErr error
-	// The adapter verifies its version during Start, independently of membership.
-	// Refresh only changed metadata through idempotent registration, preserving
-	// this process identity and any controller-owned reservation.
-	runtimeVersion := func() string {
-		version := svc.rt.Capabilities().RuntimeVersion
-		if version == "" {
-			return "unknown"
-		}
-		return version
-	}
 	var conn *grpc.ClientConn
 	var address string
 	defer func() {
@@ -117,10 +107,9 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 			client := meshv1.NewControllerServiceClient(conn)
 			for ctx.Err() == nil {
 				rpc, cancel := context.WithTimeout(ctx, 2*time.Second)
-				version := runtimeVersion()
 				// Idempotent registration may wait for the retained connection,
 				// but only within this RPC's existing two-second deadline.
-				response, registerErr := client.RegisterWorker(rpc, svc.registration(endpoint, protocol.Major, version), grpc.WaitForReady(true))
+				response, registerErr := client.RegisterWorker(rpc, svc.registration(endpoint, protocol.Major), grpc.WaitForReady(true))
 				cancel()
 				if registerErr != nil {
 					err = registerErr
@@ -142,10 +131,6 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 					if timing.wait(ctx, 2*time.Second, svc.idle) != nil {
 						return nil
 					}
-					if runtimeVersion() != version {
-						err = nil
-						break
-					}
 					rpc, cancel := context.WithTimeout(ctx, 2*time.Second)
 					_, err = client.Heartbeat(rpc, &meshv1.HeartbeatRequest{WorkerId: svc.id, Report: svc.Report()})
 					cancel()
@@ -157,9 +142,7 @@ func runMembership(ctx context.Context, svc *Service, endpoint string, resolve f
 					publish("", false, snapshot.Problem)
 					continue
 				}
-				if err != nil {
-					break
-				}
+				break
 			}
 		}
 		if ctx.Err() != nil {
@@ -246,7 +229,8 @@ func membershipJitter(delay time.Duration, random func(int64) int64) time.Durati
 	return delay + time.Duration(random(int64(ceiling-delay)+1))
 }
 
-func (s *Service) registration(endpoint string, major uint32, version string) *meshv1.RegisterWorkerRequest {
+func (s *Service) registration(endpoint string, major uint32) *meshv1.RegisterWorkerRequest {
+	version := s.rt.Capabilities().RuntimeVersion
 	if version == "" {
 		version = "unknown"
 	}
