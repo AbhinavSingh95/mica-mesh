@@ -371,22 +371,49 @@ func (m *screen) agentsView() string {
 	return out
 }
 
-func (m *screen) logsView(budget int) string {
-	label := "Live · recent logs from this process · up to 64 KiB"
-	if m.logsPaused {
-		label = "Paused · End resumes live logs"
+// Match a whole request_id field before wrapping. Show the ID once in
+// the header so a long ID cannot push the result off a small screen.
+func requestLogs(text, id string) string {
+	field := "request_id=" + id
+	var matches strings.Builder
+	for line := range strings.SplitSeq(text, "\n") {
+		before, after, ok := strings.Cut(line, field)
+		if !ok || (before != "" && !strings.HasSuffix(before, " ")) ||
+			(after != "" && !strings.HasPrefix(after, " ")) {
+			continue
+		}
+		matches.WriteString(strings.TrimSuffix(before, " "))
+		matches.WriteString(after)
+		matches.WriteByte('\n')
 	}
-	header := m.wrap(m.section("Logs") + "\n" + m.styles.muted.Render(label))
-	footer := m.detailFooter("PgUp/PgDn Scroll · End Live · / Commands · Esc Back · " + m.exitHint())
+	return matches.String()
+}
+
+func (m *screen) logsView(budget int) string {
+	state := "Live"
+	if m.logsPaused {
+		state = "Paused"
+	}
+	hint, back := "Paste request ID to filter", "Esc Back"
+	text := m.diagnostics
+	if m.logRequest != "" {
+		hint, back = "Filtered by request", "Esc Clear filter"
+		text = requestLogs(text, m.logRequest)
+		if text == "" {
+			text = "No match in recent logs."
+		} else {
+			hint = m.logRequest
+		}
+	} else if text == "" {
+		text = "No session logs yet."
+	}
+	header := m.wrap(m.section("Logs") + m.styles.muted.Render(" · "+state+"\n"+hint))
+	footer := m.detailFooter("PgUp/PgDn Scroll · End Live · / Commands · " + back + " · " + m.exitHint())
 	room := max(0, budget-lipgloss.Height(header)-lipgloss.Height(footer))
 	if room == 0 {
 		return header + "\n" + footer
 	}
-	text := cleanText(m.diagnostics)
-	if text == "" {
-		text = "No session logs yet."
-	}
-	lines := strings.Split(m.wrap(strings.TrimSpace(text)), "\n")
+	lines := strings.Split(m.wrap(strings.TrimSpace(cleanText(text))), "\n")
 	end := max(1, len(lines)-min(m.scroll, max(0, len(lines)-room)))
 	start := max(0, end-room)
 	body := lipgloss.NewStyle().Height(room).Render(strings.Join(lines[start:end], "\n"))

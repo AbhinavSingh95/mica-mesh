@@ -122,7 +122,7 @@ Run `mica-mesh connect` on the device where you use your app. Connect needs no r
 
 **Ready** and **busy** count Agents serving the selected model. If only a smaller window is free, Connect shows how many tokens are available now. **Offline** means a pinned model has no eligible Agent. **Listed** means the Controller supplied no availability data. Press **Esc** to see other models when more are available. When the same model returns on its own, Connect restores its settings. A different model needs your selection.
 
-**Trace a test.** Press **I** to copy the [request ID](api.md#request-id) when it appears. Use it to find the test in the Controller logs. If the Controller rejected the request, the Agent might have no record of it.
+**Trace a test.** Press **I** to copy the [request ID](api.md#request-id) when it appears. Paste it into `/logs` on the Controller or Agent to see matching lines. Press **Esc** to clear the filter. If the Controller rejected the request, the Agent might have no record of it.
 
 **Reconnecting.** If the Controller stops responding, Connect checks the model list again every five seconds. Press **R** to retry now or **Esc** to cancel. Connect restores your selection if the same model returns. If the Controller rejects your key, enter a new one.
 
@@ -463,7 +463,7 @@ In either role, type `/` to open the command menu. Type to filter the list. Use 
 | --- | --- | --- |
 | `/status` | Both | Show role health, addresses and models. The Agent also shows request activity, identity and its data folder. |
 | `/api` | Controller or remote Agent | Show app URLs, model IDs and limits. Only remote connections need an API key. |
-| `/logs` | Both | Show recent logs from this process |
+| `/logs` | Both | Show recent logs from this process. Paste a request ID to filter |
 | `/doctor` | Both | Check local configuration and files (same as **F2**) |
 | `/help` | Both | Show commands and keys (same as **F1**) |
 | `/retry` | Both | Retry the operation that failed (same as **F5**). A setup retry does not start serving. |

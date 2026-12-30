@@ -48,6 +48,8 @@ Type `/doctor` or press **F2** in a guided role. It runs the same checks for the
 
 Type `/logs` to read the recent logs of this process. The view holds up to 64 KiB and starts at the newest line. **Page Up** pauses the view and scrolls back. **Page Down** moves toward newer lines. **End** resumes live logs.
 
+To follow one request, paste its full [request ID](api.md#request-id) into `/logs`. You can copy it with **I** after a Connect test. The filter includes new matching lines. Press **Esc** to clear it. If there is no match, check the Controller first. Older entries can leave the buffer, and the Controller can reject a request before it reaches an Agent.
+
 The logs belong to this terminal only. On two Macs, open `/logs` on each Mac. Logs stay in memory and do not contain prompts or answers. In plain mode, logs go to stderr. To keep them, redirect stderr to a file:
 
 ```sh

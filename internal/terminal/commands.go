@@ -146,7 +146,9 @@ func (m *screen) openPanel(panel panelKind) {
 	m.revokeID = ""
 	m.menu, m.editing, m.logsPaused = false, false, false
 	m.notice = ""
-	if panel == logsPanel && m.console != nil {
+	if panel != logsPanel {
+		m.logRequest = ""
+	} else if m.console != nil {
 		m.diagnostics = m.console.diagnostics.text()
 	}
 }
