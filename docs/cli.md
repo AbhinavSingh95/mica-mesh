@@ -122,6 +122,8 @@ Run `mica-mesh connect` on the device where you use your app. Connect needs no r
 
 **Ready** and **busy** count Agents serving the selected model. If only a smaller window is free, Connect shows how many tokens are available now. **Offline** means a pinned model has no eligible Agent. **Listed** means the Controller supplied no availability data. Press **Esc** to see other models when more are available. When the same model returns on its own, Connect restores its settings. A different model needs your selection.
 
+**Trace a test.** Press **I** to copy the [request ID](api.md#request-id) when it appears. Use it to find the test in the Controller logs. If the Controller rejected the request, the Agent might have no record of it.
+
 **Reconnecting.** If the Controller stops responding, Connect checks the model list again every five seconds. Press **R** to retry now or **Esc** to cancel. Connect restores your selection if the same model returns. If the Controller rejects your key, enter a new one.
 
 **Esc** goes back. **Ctrl-C** exits Connect. During a test, either key cancels the request. Connect never repeats a test automatically.
@@ -213,7 +215,7 @@ mica-mesh connect --plain --app aider --model qwen2.5-coder-7b-instruct-q4_k_m
 mica-mesh connect --plain --base-url https://mesh.example.org/v1
 ```
 
-Plain mode lists the models and their [current capacity](api.md#get-v1models) once as a JSON array. An empty list prints `[]`. With `--test`, Connect looks up the exact ID and prints a single line with the model, stream result, timings and request ID. Discovery and refresh never start inference.
+Plain mode lists the models and their [current capacity](api.md#get-v1models) once as a JSON array. An empty list prints `[]`. With `--test`, Connect looks up the exact ID and prints a single line with the model, stream result, timings and request ID. If the test fails, Connect exits with a nonzero status and writes the error and any available request ID to stderr. Discovery and refresh never start inference.
 
 For `--app`, choose `codex`, `chat`, `curl`, `llm` or `aider`. Pass an exact listed model ID with `--model`. Plain mode skips local app detection. Connect prints a JSON array of steps. Each step has `title`, `hint` and `copy` fields. Review the output before use. You cannot combine `--app` with `--test`.
 

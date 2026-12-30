@@ -280,6 +280,9 @@ func connectPlain(ctx context.Context, c command, out io.Writer) error {
 		}
 		result, err := client.Test(ctx, model.ID)
 		if err != nil {
+			if result.RequestID != "" {
+				return fmt.Errorf("%w request_id=%s", err, result.RequestID)
+			}
 			return err
 		}
 		_, err = fmt.Fprintf(out, "model=%s streaming=ok first_text=%s total=%s request_id=%s\n", model.ID, result.FirstText, result.Total, result.RequestID)

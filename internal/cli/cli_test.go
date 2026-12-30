@@ -193,6 +193,35 @@ data: [DONE]
 	}
 }
 
+func TestConnectPlainReportsFailedRequestOnlyOnStderr(t *testing.T) {
+	for _, tc := range []struct {
+		status     int
+		body, want string
+	}{
+		{http.StatusTooManyRequests, "private response", "busy"},
+		{http.StatusOK, `data: {"model":"coder","choices":[{"delta":{"content":"private text"}}]}` + "\n\n", "after first text"},
+		{http.StatusOK, "private response", "No valid text"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/models" {
+				io.WriteString(w, `{"object":"list","data":[{"id":"coder","context_length":8192,"max_input_bytes":4096,"max_output_tokens":512}]}`)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("X-Request-Id", "failed-test")
+			w.WriteHeader(tc.status)
+			io.WriteString(w, tc.body)
+		}))
+		var out, diag bytes.Buffer
+		code := cli.Main(t.Context(), []string{"connect", "--plain", "--base-url", server.URL, "--test", "coder"}, nil, &out, &diag)
+		server.Close()
+		if code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), tc.want) ||
+			!strings.Contains(diag.String(), "request_id=failed-test") || strings.Contains(diag.String(), "private") {
+			t.Fatalf("exit %d: %s %s", code, &out, &diag)
+		}
+	}
+}
+
 func TestAppKeyCommands(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "controller")
 	run := func(want int, args ...string) string {
