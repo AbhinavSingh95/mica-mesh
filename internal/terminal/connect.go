@@ -26,6 +26,7 @@ const (
 	chooseEndpoint connectStep = iota
 	enterBase
 	enterKey
+	reconnecting
 	chooseModel
 	appSettings
 	chooseApp
@@ -64,7 +65,7 @@ type refreshModels struct{}
 
 type connectScreen struct {
 	display
-	step               connectStep
+	step, resume       connectStep
 	base, key          string
 	savedBase, keyFile string
 	appControllers     []controllerChoice
@@ -243,7 +244,7 @@ func (m *connectScreen) start(model string) {
 
 func (m *connectScreen) canRefresh() bool {
 	switch m.step {
-	case chooseModel, appSettings, chooseAppModel, waitApp:
+	case chooseModel, appSettings, chooseAppModel, waitApp, reconnecting:
 		return true
 	case chooseApp, savedApp:
 		return m.models != nil
@@ -268,11 +269,23 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case diagnosticsMsg:
 		m.notice = "Input too long. Paste a single value."
 	case refreshModels:
-		if m.models != nil {
+		if m.models != nil || m.step == reconnecting {
 			m.refresh()
 		}
 	case connectResult:
 		if v.stop != nil && v.stop != m.pending && v.stop != m.poll {
+			break
+		}
+		if m.step == reconnecting {
+			m.step, m.notice = m.resume, ""
+		}
+		// Keep the selection for a fresh list, but block all actions on stale
+		// capacity. Recovery always runs as a poll, without launch permission.
+		testing := m.pending != nil && m.step == appSettings
+		if !testing && (errors.Is(v.err, connect.ErrUnavailable) || errors.Is(v.err, context.DeadlineExceeded)) {
+			m.resume, m.step = m.step, reconnecting
+			m.pending, m.poll = nil, nil
+			m.scroll, m.notice, m.result = 0, "", connect.Result{}
 			break
 		}
 		// Consent applies to one foreground check of the displayed route.
@@ -297,7 +310,7 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
-		if refresh {
+		if refresh && m.models != nil {
 			m.step, m.models, m.selection = chooseModel, nil, 0
 			m.scroll, m.result = 0, connect.Result{}
 		} else if m.step == appSettings {
@@ -352,7 +365,7 @@ func (m *connectScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.canRefresh() && strings.EqualFold(key, "r") {
 			m.scroll, m.notice = 0, ""
-			if m.models == nil {
+			if m.models == nil && m.step != reconnecting {
 				m.notice = "Refreshing…"
 			}
 			if m.step == chooseApp {
@@ -647,9 +660,10 @@ func (m *connectScreen) escape(exit bool) tea.Cmd {
 	}
 	if m.pending != nil {
 		notifyModel(m.pending)
+		// A completed check may already be queued. Drop it even if it failed.
+		m.pending, m.notice = nil, "Canceled."
 		if m.checkingApp() {
-			// A completed check may already be queued. Esc revokes launch.
-			m.pending, m.notice = nil, "Open canceled."
+			m.notice = "Open canceled."
 		}
 		return nil
 	}
@@ -908,6 +922,18 @@ func (m *connectScreen) content() (string, int) {
 		footer = "↑/↓ Select · Enter Continue · P Saved apps · Esc Exit"
 		if !m.roomy() && len(choices) > 4 {
 			footer = "↑/↓ Select · Enter · P Apps · Esc"
+		}
+	case reconnecting:
+		status := "Every " + modelRefreshInterval.String()
+		footer = "R Retry now · Esc Cancel"
+		if m.poll != nil {
+			status, footer = "Checking now…", "Esc Cancel"
+		}
+		body = m.heading("Reconnecting", status) + "\n\n" + m.styles.muted.Render(m.base)
+		if m.base == connect.LocalURL {
+			body += "\nStart the Controller on this device."
+		} else {
+			body += "\nCheck the Controller and network."
 		}
 	case appPrivacy:
 		body = m.connectionPrivacy()

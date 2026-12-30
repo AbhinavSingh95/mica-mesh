@@ -1,7 +1,6 @@
 package terminal
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -80,9 +79,6 @@ func (m *connectScreen) appCheckResult(v connectResult, confirmed bool) tea.Cmd 
 	if v.err != nil {
 		m.step, m.scroll, m.models = waitApp, 0, nil
 		m.notice = v.err.Error()
-		if errors.Is(v.err, context.DeadlineExceeded) {
-			m.notice = "Timed out. Check the Controller."
-		}
 		return nil
 	}
 	if m.opening || m.step == waitApp || m.step == confirmRoute {

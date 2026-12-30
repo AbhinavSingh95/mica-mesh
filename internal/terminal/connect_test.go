@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -55,11 +56,12 @@ func TestConnectKeepsKeysPrivateAndTestsOnlyOnRequest(t *testing.T) {
 	if len(m.jobs) != 1 || (<-m.jobs).model != "second" {
 		t.Fatal("test changed model or ran twice")
 	}
+	test := m.pending
 	press(tea.KeyEscape)
-	if len(m.pending) != 1 {
-		t.Fatal("test was not canceled")
+	m.Update(connectResult{stop: test, test: connect.Result{Total: time.Second}})
+	if len(test) != 1 || m.result.Total != 0 {
+		t.Fatal("canceled test showed a late result")
 	}
-	m.Update(connectResult{})
 	press(tea.KeyEscape)
 	press(tea.KeyEscape)
 	press(tea.KeyEscape)
@@ -363,6 +365,82 @@ func TestConnectRefreshNeverSubstitutesATestTarget(t *testing.T) {
 	m.Update(refreshModels{})
 	if m.step != chooseEndpoint || len(m.jobs) != 0 {
 		t.Fatal("stale timer started discovery after leaving the Controller")
+	}
+}
+
+func TestConnectRecoversSelectionWithoutRepeatingTest(t *testing.T) {
+	useAppHome(t)
+	m := &connectScreen{display: display{width: 40, height: 12}, jobs: make(chan connectJob, 2), base: connect.LocalURL}
+	m.setTheme(true)
+	press := func(key rune) { m.Update(tea.KeyPressMsg{Code: key}) }
+	view := func() string { return ansi.Strip(m.View().Content) }
+	model := connect.Model{ID: "coder", Context: 8192, Capacity: &connect.Capacity{Ready: 1, ReadyContext: 8192}}
+	m.Update(connectResult{models: []connect.Model{model}, link: connect.Loopback})
+	press('m')
+	press('t')
+	if len(m.jobs) != 1 || (<-m.jobs).model != model.ID {
+		t.Fatal("expected one explicit test")
+	}
+	m.Update(connectResult{stop: m.pending, err: connect.ErrUnavailable})
+	if !strings.Contains(view(), "Cannot reach") {
+		t.Fatal(view())
+	}
+	m.Update(refreshModels{})
+	if len(m.jobs) != 1 || (<-m.jobs).model != "" {
+		t.Fatal("test was repeated")
+	}
+	m.Update(connectResult{stop: m.poll, err: connect.ErrUnavailable})
+	if v := view(); !strings.Contains(v, "Reconnecting") || !strings.Contains(v, "5s") || !strings.Contains(v, "Esc Cancel") || strings.Contains(v, "ready") {
+		t.Fatal(v)
+	}
+	press('t')
+	press(tea.KeyEnter)
+	m.Update(tea.PasteMsg{Content: "https://other.example"})
+	m.Update(refreshModels{})
+	press('r')
+	if len(m.jobs) != 1 || (<-m.jobs).model != "" || m.base != connect.LocalURL {
+		t.Fatal("expected only one discovery on the same Controller")
+	}
+	m.Update(connectResult{stop: m.poll, link: connect.OpenLAN, models: []connect.Model{{ID: "other"}, model}})
+	if v := view(); !strings.Contains(v, "coder") || !strings.Contains(v, "Open LAN") || strings.Contains(v, "Stream verified") {
+		t.Fatal(v)
+	}
+	press('t')
+	if len(m.jobs) != 1 || (<-m.jobs).model != model.ID {
+		t.Fatal("recovery changed the selected model")
+	}
+}
+
+func TestConnectReconnectionStopsOnRejectionOrEscape(t *testing.T) {
+	useAppHome(t)
+	m := &connectScreen{display: display{width: 80, height: 24}, step: enterKey, base: "https://mesh.example/v1", jobs: make(chan connectJob, 2)}
+	m.setTheme(true)
+	retry := func() chan struct{} {
+		t.Helper()
+		m.Update(tea.PasteMsg{Content: "secret"})
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if len(m.jobs) != 1 {
+			t.Fatal("expected a key check")
+		}
+		m.Update(connectResult{stop: (<-m.jobs).stop, err: connect.ErrUnavailable})
+		m.Update(refreshModels{})
+		if len(m.jobs) != 1 || strings.Contains(m.View().Content, "secret") {
+			t.Fatal("expected a private retry")
+		}
+		return (<-m.jobs).stop
+	}
+	stop := retry()
+	m.Update(connectResult{stop: stop, err: connect.ErrAccessDenied})
+	m.Update(refreshModels{})
+	if m.step != enterKey || m.key != "" || len(m.jobs) != 0 {
+		t.Fatal("kept retrying a rejected key")
+	}
+	stop = retry()
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m.Update(connectResult{stop: stop, models: []connect.Model{{ID: "late"}}})
+	m.Update(refreshModels{})
+	if len(stop) != 1 || m.step != chooseEndpoint || m.key != "" || len(m.jobs) != 0 {
+		t.Fatal("a canceled retry reopened the connection")
 	}
 }
 
@@ -959,9 +1037,14 @@ func TestOpenRecoversWithoutAutomaticLaunch(t *testing.T) {
 	result([]connect.Model{other, busy}, nil)
 	check("busy")
 	m.Update(refreshModels{})
-	result(nil, fmt.Errorf("Cannot reach the Controller."))
+	result(nil, connect.ErrUnavailable)
+	check("R Retry now")
 	m.Update(refreshModels{})
-	check("R Retry")
+	result([]connect.Model{ready}, nil)
+	check("O Open")
+	press('o')
+	result(nil, context.DeadlineExceeded)
+	check("Reconnecting")
 	press('r')
 	result([]connect.Model{ready}, nil)
 	check("O Open")
@@ -1075,6 +1158,18 @@ func TestOpenApprovalAppliesOnlyToTheCheckedRoute(t *testing.T) {
 		}
 		press('y')
 	}
+	if len(m.jobs) != 1 {
+		t.Fatal("approval did not request a check")
+	}
+	m.Update(connectResult{stop: (<-m.jobs).stop, err: connect.ErrUnavailable})
+	m.Update(refreshModels{})
+	reply(connect.OpenLAN)
+	press('o')
+	reply(connect.OpenLAN)
+	if m.launch != nil || !strings.Contains(ansi.Strip(m.View().Content), "Y Open once") {
+		t.Fatal("approval survived a connection loss")
+	}
+	press('y')
 	press(tea.KeyEscape)
 	reply(connect.OpenLAN)
 	if m.launch != nil {

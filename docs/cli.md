@@ -122,6 +122,8 @@ Run `mica-mesh connect` on the device where you use your app. Connect needs no r
 
 **Ready** and **busy** count Agents serving the selected model. If only a smaller window is free, Connect shows how many tokens are available now. **Offline** means a pinned model has no eligible Agent. **Listed** means the Controller supplied no availability data. Press **Esc** to see other models when more are available. When the same model returns on its own, Connect restores its settings. A different model needs your selection.
 
+**Reconnecting.** If the Controller stops responding, Connect checks the model list again every five seconds. Press **R** to retry now or **Esc** to cancel. Connect restores your selection if the same model returns. If the Controller rejects your key, enter a new one.
+
 **Esc** goes back. **Ctrl-C** exits Connect. During a test, either key cancels the request. Connect never repeats a test automatically.
 
 ### Saved HTTPS keys
@@ -162,7 +164,7 @@ The next `open` checks the saved model and live capacity before it starts the ap
 
 If either link crosses a network without encryption or the Agent link is unknown, Mica asks before launch. Press **Esc** to cancel or **Y** to open once. Mica checks the model and connection again. It never saves this approval. For private code, check `/privacy` on the Controller first. Use **Private LAN** for two devices on the same network.
 
-If the model is busy or offline, leave the terminal open. Mica checks every five seconds. Press **O** when the model is ready or **Esc** to cancel. If the Controller is unreachable, checks pause. Restore the connection and press **R** to retry.
+If the model is busy or offline, leave the terminal open. Mica checks every five seconds. Checks resume automatically after a connection loss. Press **O** when the model is ready or **Esc** to cancel. A background check never starts an app.
 
 Profiles live under `~/Library/Application Support/Mica Mesh/Apps/`. They hold the URL and model. The app keeps its own history. Your usual app commands keep their defaults.
 
