@@ -343,6 +343,56 @@ func TestLogsPauseWhileReadingAndResumeLatestOutput(t *testing.T) {
 	}
 }
 
+func TestLogsFilterByPastedRequestID(t *testing.T) {
+	const id = "0590a5cc-f1e0-4f2c-98e0-9968d131a792"
+	m := readyScreen()
+	m.console = &Console{}
+	fmt.Fprintln(m.console.Diagnostics(), "unrelated worker_id="+id+" active_request_id="+id)
+	fmt.Fprintln(m.console.Diagnostics(), "other request_id="+id+"0")
+	m.activateCommand("logs")
+	view := func() string { return ansi.Strip(m.View().Content) }
+	if text := view(); !strings.Contains(text, "Paste request ID") || !strings.Contains(text, "unrelated") {
+		t.Fatal(text)
+	}
+
+	m.Update(tea.PasteMsg{Content: id + "\n"})
+	if text := view(); !strings.Contains(text, "No match") || strings.Contains(text, "unrelated") || strings.Contains(text, "other") {
+		t.Fatal(text)
+	}
+	fmt.Fprintln(m.console.Diagnostics(), "request_id="+id+" result=OK")
+	m.Update(diagnosticsMsg{})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	fmt.Fprintln(m.console.Diagnostics(), "done request_id="+id)
+	m.Update(diagnosticsMsg{})
+	if text := view(); !strings.Contains(text, "result=OK") || strings.Contains(text, "done") {
+		t.Fatal(text)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	if text := view(); !strings.Contains(text, "done") || !strings.Contains(text, "result=OK") || strings.Contains(text, "unrelated") {
+		t.Fatal(text)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	fmt.Fprintln(m.console.Diagnostics(), "time=15:57:59.274 level=WARN msg=\"chat request failed\" http_status=503 code=mesh_unavailable request_id="+id)
+	m.Update(diagnosticsMsg{})
+	if text := view(); strings.Count(text, id) != 1 || !strings.Contains(text, "http_status=503") || lipgloss.Height(text) > 12 {
+		t.Fatal(text)
+	}
+	m.Update(tea.PasteMsg{Content: "private-key"})
+	if text := view(); !strings.Contains(text, "full request ID") || strings.Contains(text, "private-key") ||
+		!strings.Contains(text, "Esc Clear filter") || lipgloss.Height(text) > 12 {
+		t.Fatal(text)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if text := view(); !strings.Contains(text, "unrelated") || strings.Contains(text, "Clear filter") {
+		t.Fatal(text)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if text := view(); strings.Contains(text, "unrelated") {
+		t.Fatal(text)
+	}
+}
+
 func TestCommandMenuCanReachLastItemByKeyboard(t *testing.T) {
 	m := readyScreen()
 	typeKeys(m, "/")

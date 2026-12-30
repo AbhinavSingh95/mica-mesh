@@ -17,6 +17,7 @@ import (
 	"github.com/AbhinavSingh95/mica-mesh/internal/hardware"
 	"github.com/AbhinavSingh95/mica-mesh/internal/setup"
 	meshv1 "github.com/AbhinavSingh95/mica-mesh/protocol/mesh/v1"
+	"github.com/google/uuid"
 )
 
 type flow uint8
@@ -171,6 +172,7 @@ type screen struct {
 	contextTokens       int // Uncommitted model picker choice. Zero is automatic.
 	connectionIndex     int
 	logsPaused          bool
+	logRequest          string
 	input               actionKind
 	editing             bool
 	notice, diagnostics string
@@ -395,6 +397,11 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.menuSelection = 0
 			m.command.Reset()
 			m.notice = ""
+			break
+		}
+		if m.panelKind == logsPanel && key == "esc" && m.logRequest != "" {
+			m.logRequest = ""
+			m.openPanel(logsPanel)
 			break
 		}
 		if m.panelKind == logsPanel && key == "end" {
@@ -632,6 +639,16 @@ func (m *screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.PasteMsg:
 		if m.menu {
 			m.updateCommand(v)
+			break
+		}
+		if m.panelKind == logsPanel {
+			id := strings.TrimSpace(v.Content)
+			if len(id) != 36 || uuid.Validate(id) != nil {
+				m.notice = "Paste the full request ID."
+				break
+			}
+			m.logRequest = id
+			m.openPanel(logsPanel)
 			break
 		}
 		if m.editing {
