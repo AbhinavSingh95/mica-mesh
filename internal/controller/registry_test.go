@@ -445,6 +445,23 @@ func TestHeartbeatRefreshDoesNotProbeOrLoseReservation(t *testing.T) {
 	state(t, r, receipt.Add(19*time.Second), meshv1.WorkerState_WORKER_STATE_UNAVAILABLE)
 }
 
+func TestReadyProbePublishesLoadedVersionWithoutNewRegistration(t *testing.T) {
+	r := newRegistry()
+	register(t, r, 1)
+	p, _ := r.ProbeTarget(id(1))
+	health := &meshv1.HealthResponse{WorkerId: id(1), Report: report(), RuntimeVersion: "loaded"}
+	if !r.ApplyProbe(p, health, nil) {
+		t.Fatal("ready probe rejected")
+	}
+	if err := r.Heartbeat(id(1), report(), receipt); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(t, r, receipt, meshv1.WorkerState_WORKER_STATE_READY).RuntimeVersion; got != "loaded" {
+		t.Fatalf("runtime version = %q", got)
+	}
+	reserve(t, r, 101, receipt)
+}
+
 func TestUnchangedHeartbeatPreservesInFlightProbe(t *testing.T) {
 	r := newRegistry()
 	register(t, r, 1)

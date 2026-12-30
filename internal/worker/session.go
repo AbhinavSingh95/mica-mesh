@@ -120,7 +120,7 @@ func (s *Service) remoteAttempt(parent context.Context, client meshv1.AgentSessi
 			return ctx.Err()
 		}
 	}
-	info := s.registration("", protocol.RemoteMajor, s.rt.Capabilities().RuntimeVersion)
+	info := s.registration("", protocol.RemoteMajor)
 	if err := send(ctx, &meshv1.AgentFrame{Payload: &meshv1.AgentFrame_Register{Register: info}}); err != nil {
 		return err
 	}
@@ -156,17 +156,16 @@ func (s *Service) remoteAttempt(parent context.Context, client meshv1.AgentSessi
 		expiry.Reset(10 * time.Second)
 		switch msg := cmd.Payload.(type) {
 		case *meshv1.ControllerFrame_ProbeRevision:
-			report := s.Report()
+			health := s.healthResponse()
 			// A received dispatch owns this link's slot even before the generation
 			// goroutine acquires the runtime. A concurrent probe must see it busy.
 			if current != nil {
 				select {
 				case <-current.done:
 				default:
-					report.Active = true
+					health.Report.Active = true
 				}
 			}
-			health := &meshv1.HealthResponse{WorkerId: s.id, Report: report, RuntimeVersion: s.rt.Capabilities().RuntimeVersion}
 			if err := send(ctx, &meshv1.AgentFrame{Payload: &meshv1.AgentFrame_Health{Health: &meshv1.ProbeReply{Revision: msg.ProbeRevision, Health: health}}}); err != nil {
 				return err
 			}

@@ -89,7 +89,13 @@ func (s *Service) Health(ctx context.Context, _ *meshv1.HealthRequest) (*meshv1.
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
-	return &meshv1.HealthResponse{WorkerId: s.id, Report: s.Report()}, nil
+	return s.healthResponse(), nil
+}
+
+// The runtime can finish loading after registration. Report its version here
+// so a metadata update never resets the Controller's proof of idle capacity.
+func (s *Service) healthResponse() *meshv1.HealthResponse {
+	return &meshv1.HealthResponse{WorkerId: s.id, Report: s.Report(), RuntimeVersion: s.rt.Capabilities().RuntimeVersion}
 }
 
 // Dispatch verifies the reserved process before claiming local capacity.

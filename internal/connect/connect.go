@@ -50,6 +50,9 @@ func BaseURL(raw string) (string, error) {
 // ErrAccessDenied lets guided clients request a new key without retrying inference.
 var ErrAccessDenied = errors.New("Access denied. Check the API key.")
 
+// ErrUnavailable indicates an interruption. Only model discovery may be repeated.
+var ErrUnavailable = errors.New("Cannot reach the Controller. Check the URL and network.")
+
 // Client binds a key to one validated base URL. It never follows redirects.
 type Client struct {
 	base, key string
@@ -171,6 +174,15 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (*
 		return resp, nil
 	}
 	resp.Body.Close()
+	if method == http.MethodGet {
+		switch resp.StatusCode {
+		case 502, 503, 504:
+			if resp.Header.Get("Retry-After") != "" {
+				return nil, errors.New("Controller unavailable. Wait before refreshing.")
+			}
+			return nil, ErrUnavailable
+		}
+	}
 	switch resp.StatusCode {
 	case 401, 403:
 		return nil, ErrAccessDenied
@@ -192,13 +204,16 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (*
 
 func connectionError(ctx context.Context, err error) error {
 	var cert *tls.CertificateVerificationError
+	var op *net.OpError
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case errors.As(err, &cert):
 		return errors.New("Certificate check failed. Verify the HTTPS host and certificate.")
+	case errors.As(err, &op), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return ErrUnavailable
 	default:
-		return errors.New("Cannot reach the Controller. Check the URL and network.")
+		return errors.New("Connection failed. Check the Controller URL and protocol.")
 	}
 }
 

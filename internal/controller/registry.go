@@ -437,7 +437,7 @@ func (r *Registry) ApplyProbe(probe Probe, health *meshv1.HealthResponse, probeE
 		w.probeError = "Agent health check returned an invalid report. Check that both devices use matching releases."
 	default:
 		w.info.Report = proto.Clone(health.Report).(*meshv1.WorkerReport)
-		if r.authority != nil && health.RuntimeVersion != "" {
+		if health.RuntimeVersion != "" {
 			w.info.RuntimeVersion = health.RuntimeVersion
 		}
 		w.probeError = ""

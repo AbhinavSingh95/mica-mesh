@@ -119,7 +119,7 @@ At registration, the Agent sends a random process UUID (`worker_id`), its endpoi
 
 By default, a local or LAN Controller checks each model ID, digest and context size against the release list. An explicit Controller model restricts registration to that descriptor. The Controller routes requests only to Agents serving the requested ID. See [model discovery](api.md#get-v1models) for the listing rules in each mode.
 
-After registration and each regular heartbeat, the Controller probes the Agent's `Health` RPC at the registered endpoint. The probe checks that the same process answers. An Agent can receive requests only after a probe confirms that its runtime is ready and idle. If the probe fails, the Agent stays visible as unhealthy, with a reason in the status view.
+After registration and each regular heartbeat, the Controller probes the Agent's `Health` RPC at the registered endpoint. The probe checks that the same process answers. If the runtime was still loading at registration, the probe also supplies its version. The Agent stays registered throughout startup. An Agent can receive requests only after a probe confirms that its runtime is ready and idle. If the probe fails, the Agent stays visible as unhealthy, with a reason in the status view.
 
 | Agent state | Meaning |
 | --- | --- |

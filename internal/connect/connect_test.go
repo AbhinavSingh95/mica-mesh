@@ -103,7 +103,7 @@ func TestDiscoveryErrors(t *testing.T) {
 		code       int
 		body, want string
 	}{
-		{401, "secret", "API key"}, {403, "secret", "API key"}, {429, "secret", "busy"}, {503, "secret", "Agent"}, {302, "secret", "302"},
+		{401, "secret", "API key"}, {403, "secret", "API key"}, {429, "secret", "busy"}, {502, "secret", "Controller"}, {503, "secret", "Controller"}, {504, "secret", "Controller"}, {302, "secret", "302"},
 		{200, strings.Replace(list, `"id"`, `"capacity":{"ready":1,"ready_context_length":16384},"id"`, 1), "Invalid"},
 		{200, strings.Replace(list, `"id"`, `"capacity":{"busy":-1},"id"`, 1), "Invalid"},
 		{200, strings.Replace(list, `"id"`, `"capacity":{"ready":1},"id"`, 1), "Invalid"},
@@ -122,10 +122,36 @@ func TestDiscoveryErrors(t *testing.T) {
 			defer server.Close()
 			c, _ := New(server.URL, "")
 			_, _, err := c.Models(t.Context())
+			if errors.Is(err, ErrUnavailable) != (tc.code == 502 || tc.code == 503 || tc.code == 504) {
+				t.Fatalf("wrong retry decision for HTTP %d: %v", tc.code, err)
+			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "secret") || errors.Is(err, ErrAccessDenied) != (tc.code == 401 || tc.code == 403) {
 				t.Fatalf("unsafe or unclear error: %v", err)
 			}
 		})
+	}
+}
+
+func TestDiscoveryRetriesOnlyOutages(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	c, _ := New(server.URL, "")
+	_, _, err := c.Models(t.Context())
+	server.Close()
+	if err == nil || errors.Is(err, ErrUnavailable) {
+		t.Fatal("must not poll against a retry delay", err)
+	}
+	if _, _, err := c.Models(t.Context()); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("expected connection failure", err)
+	}
+
+	tlsServer := httptest.NewTLSServer(http.NotFoundHandler())
+	defer tlsServer.Close()
+	c, _ = New(tlsServer.URL, "")
+	if _, _, err := c.Models(t.Context()); err == nil || errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "Certificate") {
+		t.Fatal("must stop on an untrusted certificate", err)
 	}
 }
 
