@@ -213,8 +213,8 @@ func (m *connectScreen) appsView() (string, string) {
 		}
 	}
 	var b strings.Builder
-	if m.models != nil && openLAN(m.base) {
-		b.WriteString(m.styles.waiting.Render("Unencrypted LAN · Use HTTPS") + "\n")
+	if warning := m.routeWarning(); m.models != nil && warning != "" {
+		b.WriteString(m.styles.waiting.Render(warning) + "\n")
 	}
 	if m.roomy() {
 		if m.models != nil {

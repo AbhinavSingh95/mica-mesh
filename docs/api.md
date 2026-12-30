@@ -64,6 +64,16 @@ For example, when the 32K Agent is busy and the 8K Agent is free, `context_lengt
 
 Discovery reserves no capacity. Another request can take the last slot before your app sends a prompt. Both model endpoints send `Cache-Control: no-store`. Refresh the model list in your app after an Agent connects or changes models. Some apps keep manually saved IDs.
 
+Both model endpoints also return the `Mica-Agent-Link` response header. It describes the Controller's policy even when no Agents are online.
+
+| Value | Controller to Agent |
+| --- | --- |
+| `loopback` | Only Agents on the Controller device |
+| `mtls` | Paired Agents over mutual TLS, on Private LAN or remote |
+| `open-lan` | Unencrypted connections to unverified Agents |
+
+Treat a missing, repeated or unrecognised value as unknown. Check the app connection separately. HTTPS protects the app connection. It does not verify the Controller's report about its Agents.
+
 The following rules apply when an Agent is offline.
 
 - When you stop a local or LAN Agent, the Controller removes its capacity as soon as it receives the shutdown notice. If the Agent goes offline without warning, its membership expires 10 seconds after the last heartbeat. An unpinned model disappears when its last eligible Agent leaves.

@@ -81,6 +81,21 @@ func state(t *testing.T, r *controller.Registry, now time.Time, want meshv1.Work
 	return workers[0]
 }
 
+func TestLocalRegistryOnlyProbesLoopback(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		release := config.ReleaseModels()[0]
+		r := controller.NewLocalRegistry(release.Model, auto)
+		info := registration(1)
+		info.Model = &meshv1.ModelDescriptor{Id: release.ID, Sha256: release.SHA256, ContextTokens: uint32(release.ContextTokens)}
+		code(t, r.Register(info, receipt), codes.PermissionDenied)
+		if _, ok := r.ProbeTarget(info.WorkerId); ok {
+			t.Fatal("local Controller queued a non-local probe")
+		}
+		info.Endpoint = "127.0.0.1:50052"
+		code(t, r.Register(info, receipt), codes.OK)
+	}
+}
+
 func TestAgentModelsRequireLiveVerifiedMembership(t *testing.T) {
 	r := controller.NewAgentRegistry()
 	now := time.Now()

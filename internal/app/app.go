@@ -241,6 +241,8 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 		switch {
 		case authority != nil:
 			registry = controller.NewRemoteRegistry(cfg.ModelDescriptor, authority)
+		case options.Network == Local:
+			registry = controller.NewLocalRegistry(cfg.ModelDescriptor, cfg.AgentModels)
 		case cfg.AgentModels:
 			registry = controller.NewAgentRegistry()
 		default:
@@ -262,7 +264,7 @@ func startWithDiscovery(ctx context.Context, cfg config.Config, roles config.Rol
 			launch(func() error { return serve(ctx, sessionServer, sl) })
 		}
 		if apiClient != nil {
-			api := chatapi.NewServer(ctx, apiClient, registry.Models)
+			api := chatapi.NewServer(ctx, apiClient, registry.AgentLink(), registry.Models)
 			stopAPI = func() error { return shutdownAPI(api, apiClient) }
 			if authority != nil {
 				routes := http.NewServeMux()

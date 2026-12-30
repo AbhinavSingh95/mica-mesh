@@ -70,14 +70,15 @@ type worker struct {
 // Callers supply controller receipt times and must not mutate protobuf inputs
 // during a call. Registry methods perform no network work or cancellation.
 type Registry struct {
-	mu          sync.Mutex
-	model       runtime.Model
-	agentModels bool
-	authority   *remote.Authority
-	workers     map[string]*worker
-	order       []string
-	next        int
-	sequence    uint64
+	mu           sync.Mutex
+	model        runtime.Model
+	agentModels  bool
+	loopbackOnly bool
+	authority    *remote.Authority
+	workers      map[string]*worker
+	order        []string
+	next         int
+	sequence     uint64
 }
 
 // NewRegistry uses an already validated configured model, including its context.
@@ -88,6 +89,26 @@ func NewRegistry(model runtime.Model) *Registry {
 // NewAgentRegistry accepts any release model with its pinned digest and context.
 func NewAgentRegistry() *Registry {
 	return &Registry{agentModels: true, workers: make(map[string]*worker)}
+}
+
+// NewLocalRegistry restricts reverse connections to this device, even when
+// a local process advertises an Agent address on another machine.
+func NewLocalRegistry(model runtime.Model, agentModels bool) *Registry {
+	r := NewRegistry(model)
+	r.agentModels, r.loopbackOnly = agentModels, true
+	return r
+}
+
+// AgentLink reports the admission policy even when no Agent is online.
+func (r *Registry) AgentLink() string {
+	switch {
+	case r.authority != nil:
+		return "mtls"
+	case r.loopbackOnly:
+		return "loopback"
+	default:
+		return "open-lan"
+	}
 }
 
 func NewRemoteRegistry(model runtime.Model, authority *remote.Authority) *Registry {
@@ -474,6 +495,9 @@ func (r *Registry) validateRegistration(info *meshv1.RegisterWorkerRequest, remo
 		ip := net.ParseIP(host)
 		if err != nil || portErr != nil || port < 1 || port > 65535 || ip == nil || ip.To4() == nil || ip.IsUnspecified() || ip.IsMulticast() {
 			return status.Error(codes.InvalidArgument, "endpoint must be a concrete IPv4 address with a port between 1 and 65535")
+		}
+		if r.loopbackOnly && !ip.IsLoopback() {
+			return status.Error(codes.PermissionDenied, "this Controller accepts only loopback Agents. Use Private LAN for another device")
 		}
 	}
 	if info.ProtocolMajor != major {

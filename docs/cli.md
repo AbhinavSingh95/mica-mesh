@@ -108,7 +108,7 @@ Start accepts `--model ID`, `--context-tokens N`, `--mains-only` and `--pause-on
 
 ## Connect
 
-In **Applications**, press **P** for privacy details. Connect can verify the connection to the Controller. Check `/privacy` on the Controller to see how it connects to Agents. For HTTPS, ask for a [separate key for each app](api.md#app-keys).
+In **Applications**, press **P** for **Privacy**. Check both connections. The app can reach a local Controller that sends requests to another device. Connect shows the app connection and the [Agent link reported by the Controller](api.md#get-v1models). For HTTPS, ask for a [separate key for each app](api.md#app-keys).
 
 Run `mica-mesh connect` on the device where you use your app. Connect needs no runtime, configuration file or Agent invitation. It keeps your default app settings unchanged.
 
@@ -147,6 +147,8 @@ Run `mica-mesh open llm`, `mica-mesh open aider` or `mica-mesh open codex`. On f
 3. Send a short message in the app. Check the request count on the Agent.
 
 The next `open` checks the saved model and live capacity before it starts the app. This check sends no prompt and reserves no capacity. Mica never substitutes another model. Only open apps you trust. For HTTPS, verify the Controller address before giving the app your API key.
+
+If either link crosses a network without encryption or the Agent link is unknown, Mica asks before launch. Press **Esc** to cancel or **Y** to open once. Mica checks the model and connection again. It never saves this approval. For private code, check `/privacy` on the Controller first. Use **Private LAN** for two devices on the same network.
 
 If the model is busy or offline, leave the terminal open. Mica checks every five seconds. Press **O** when the model is ready or **Esc** to cancel. If the Controller is unreachable, checks pause. Restore the connection and press **R** to retry.
 

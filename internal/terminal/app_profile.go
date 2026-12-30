@@ -68,9 +68,13 @@ func (m *connectScreen) canOpen() bool {
 	return m.models != nil && m.base == m.profile.Base && m.apps[m.app].detected
 }
 
+func (m *connectScreen) checkingApp() bool {
+	return m.opening || m.step == waitApp || m.step == confirmRoute || m.step == savedApp && m.canOpen()
+}
+
 // Only a foreground check carries permission to launch. Once it fails,
 // refreshes can offer Open again, but cannot start an app.
-func (m *connectScreen) appCheckResult(v connectResult) tea.Cmd {
+func (m *connectScreen) appCheckResult(v connectResult, confirmed bool) tea.Cmd {
 	open := m.pending != nil
 	m.pending, m.poll = nil, nil
 	if v.err != nil {
@@ -81,7 +85,7 @@ func (m *connectScreen) appCheckResult(v connectResult) tea.Cmd {
 		}
 		return nil
 	}
-	if m.opening || m.step == waitApp {
+	if m.opening || m.step == waitApp || m.step == confirmRoute {
 		m.step, m.models, m.selection, m.notice = waitApp, v.models, 0, ""
 	} else {
 		m.showModels(v.models)
@@ -92,11 +96,11 @@ func (m *connectScreen) appCheckResult(v connectResult) tea.Cmd {
 	if _, err := m.profile.ReadyCapacity(v.models); err != nil {
 		return nil
 	}
-	return m.handoff()
+	return m.handoff(confirmed)
 }
 
 // A successful preflight can hand off only the exact profile that was checked.
-func (m *connectScreen) handoff() tea.Cmd {
+func (m *connectScreen) handoff(confirmed bool) tea.Cmd {
 	if m.profile.App == "llm" && m.key != "" {
 		saved, err := (setup.Layout{}).LLMKey(m.profile)
 		if err != nil {
@@ -113,6 +117,10 @@ func (m *connectScreen) handoff() tea.Cmd {
 			return nil
 		}
 	}
+	if !confirmed && m.routeWarning() != "" {
+		m.step, m.scroll, m.notice = confirmRoute, 0, ""
+		return nil
+	}
 	m.launch = &Launch{Profile: m.profile, Key: m.key}
 	return tea.Quit
 }
@@ -120,6 +128,10 @@ func (m *connectScreen) handoff() tea.Cmd {
 func (m *connectScreen) profileKey(key string) tea.Cmd {
 	layout := setup.Layout{}
 	switch m.step {
+	case confirmRoute:
+		if strings.EqualFold(key, "y") {
+			m.start("")
+		}
 	case waitApp:
 		if _, err := m.profile.ReadyCapacity(m.models); err == nil && strings.EqualFold(key, "o") {
 			m.start("")
@@ -202,6 +214,17 @@ func profileModelLabel(p connect.Profile) string {
 func (m *connectScreen) profileContent() (string, string) {
 	p := m.profile
 	body := "\n" + m.styles.accent.Render(profileModelLabel(p)) + "\n" + p.Base
+	if m.step == confirmRoute {
+		hint := "Check /privacy on the Controller\nbefore sharing code."
+		switch {
+		case openLAN(m.base):
+			hint = "Others could read your requests.\nUse HTTPS for the app."
+		case m.link == connect.OpenLAN:
+			hint = "Others could read your requests.\nUse Private LAN for Agents."
+		}
+		return m.heading("Open "+p.Title()+"?", "Privacy") + "\n" + m.styles.waiting.Render(m.routeWarning()) +
+			"\n" + hint + "\n" + p.Base, "Y Open once · Esc Cancel"
+	}
 	if m.step == waitApp {
 		if m.models == nil {
 			return m.heading("Controller unavailable", p.Title()) + body, "R Retry · Esc Cancel"
@@ -219,6 +242,9 @@ func (m *connectScreen) profileContent() (string, string) {
 	}
 	if m.step == confirmLLMKey {
 		body = "\n" + p.Base + "\n\nSave this key in plain text?\nApps/llm/keys.json · Private file\nReplaces the key for this URL."
+		if warning := m.routeWarning(); warning != "" {
+			return m.heading("LLM key", "HTTPS") + body + "\n" + m.styles.waiting.Render(warning), "S Save key · Esc Cancel"
+		}
 		return m.heading("LLM key", "HTTPS") + body, "S Save and open · Esc Cancel"
 	}
 	app := m.apps[m.app]

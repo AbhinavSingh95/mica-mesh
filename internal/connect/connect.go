@@ -87,39 +87,56 @@ type Model struct {
 
 const responseLimit = 1 << 20
 
-// Models refreshes discovery without sending an inference request.
-func (c *Client) Models(ctx context.Context) ([]Model, error) {
+// AgentLink is the Controller's reported transport to Agents. The empty
+// value means the Controller did not report a recognised policy.
+type AgentLink string
+
+const (
+	Loopback  AgentLink = "loopback"
+	OpenLAN   AgentLink = "open-lan"
+	MutualTLS AgentLink = "mtls"
+)
+
+// Models checks capacity and the Agent link in one request, without inference.
+func (c *Client) Models(ctx context.Context) ([]Model, AgentLink, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	resp, err := c.do(ctx, http.MethodGet, "/models", nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
 	if err != nil {
-		return nil, connectionError(ctx, err)
+		return nil, "", connectionError(ctx, err)
 	}
 	var list struct {
 		Object string
 		Data   []Model
 	}
 	if len(data) > responseLimit || json.Unmarshal(data, &list) != nil || list.Object != "list" || list.Data == nil {
-		return nil, errors.New("Invalid model list. Check the Controller base URL.")
+		return nil, "", errors.New("Invalid model list. Check the Controller base URL.")
 	}
 	seen := make(map[string]bool)
 	for _, m := range list.Data {
 		if !printable(m.ID) || seen[m.ID] || m.Context <= 0 || m.InputBytes <= 0 || m.Output <= 0 {
-			return nil, errors.New("Invalid model settings. Check the Controller version.")
+			return nil, "", errors.New("Invalid model settings. Check the Controller version.")
 		}
 		if c := m.Capacity; c != nil {
 			if c.Ready < 0 || c.Busy < 0 || c.ReadyContext < 0 || c.ReadyContext > m.Context || (c.Ready == 0) != (c.ReadyContext == 0) {
-				return nil, errors.New("Invalid model capacity. Check the Controller version.")
+				return nil, "", errors.New("Invalid model capacity. Check the Controller version.")
 			}
 		}
 		seen[m.ID] = true
 	}
-	return list.Data, nil
+	var link AgentLink
+	if values := resp.Header.Values("Mica-Agent-Link"); len(values) == 1 {
+		switch candidate := AgentLink(values[0]); candidate {
+		case Loopback, OpenLAN, MutualTLS:
+			link = candidate
+		}
+	}
+	return list.Data, link, nil
 }
 
 // Only visible identifiers can reach a terminal, clipboard or script.

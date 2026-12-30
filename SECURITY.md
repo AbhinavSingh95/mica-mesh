@@ -17,6 +17,8 @@ Trust the Controller operator and every Agent you invite. The Controller and the
 
 Private LAN and named app keys require the latest development build. Select **Private LAN** explicitly for two devices. Older LAN commands and scripts still use Open LAN. Never expose Open LAN to the internet. Local processes can access the loopback API or administration port. Restrict host access to trusted users.
 
+In [Connect](docs/cli.md#connect), press **P** to check both links. Mica uses the Controller's report about Agents. This check applies at launch. It cannot monitor traffic after another app takes over. Only use Controllers and Agents you trust.
+
 ### Invitations and keys
 
 Transfer a single invitation file through a private channel that verifies the sender. The file works once for ten minutes. A private LAN invitation also identifies the Controller's certificate issuer. Mica trusts it only for that connection. It leaves the system trust store unchanged. Each Agent generates its own private key.

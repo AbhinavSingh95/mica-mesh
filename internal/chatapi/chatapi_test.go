@@ -58,7 +58,7 @@ func serve(t *testing.T, c *controller) (string, context.CancelFunc) {
 		t.Fatal(err)
 	}
 	base, cancel := context.WithCancel(context.Background())
-	api := NewServer(base, mesh, func() []meshcontroller.ModelStatus {
+	api := NewServer(base, mesh, "loopback", func() []meshcontroller.ModelStatus {
 		return []meshcontroller.ModelStatus{{ID: model, ResponseTools: c.tools, ContextTokens: 32768, Ready: 1, Busy: 2, ReadyContextTokens: 8192}}
 	})
 	served := make(chan struct{})

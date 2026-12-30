@@ -13,12 +13,17 @@ import (
 // Exercise both terminal processes with a stand-in executable. It can only
 // succeed after Mica has restored the PTY and selected the isolated profile.
 func TestOpenFromSavedProfile(t *testing.T) {
-	var offline atomic.Bool
+	var offline, openLAN atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "" {
 			t.Error("unexpected request during setup or launch")
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		if openLAN.Load() {
+			w.Header().Set("Mica-Agent-Link", "open-lan")
+		} else {
+			w.Header().Set("Mica-Agent-Link", "loopback")
 		}
 		if offline.Load() {
 			fmt.Fprint(w, `{"object":"list","data":[]}`)
@@ -80,6 +85,7 @@ read -r line
 			c.await("Client ready")
 			c.finish(nil, "\r")
 			offline.Store(tc.app == "aider")
+			openLAN.Store(tc.app == "aider")
 			app := startTerminal(t, binary, []string{"open", tc.app}, env)
 			if offline.Load() {
 				app.resize(40, 12)
@@ -88,6 +94,9 @@ read -r line
 				app.send("r")
 				app.await("O Open")
 				app.send("o")
+				app.await("Unencrypted Agent link")
+				app.await("Y Open once")
+				app.send("y")
 			}
 			app.await("Client ready")
 			app.finish(nil, "\r")
